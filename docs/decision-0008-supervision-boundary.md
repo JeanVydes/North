@@ -32,8 +32,9 @@ concrete `Supervisor` as a universal facade. Do not add a `Runtime` object
 that merely forwards to it. Expose the smallest useful capability to a
 consumer: the observer can read the next committed event; the submitter
 can submit; only composition owns startup and drain. Ordinary session work
-goes through the existing session contract at the adapter, not through a
-new manager. Use a small trait or an existing concrete generic dependency
+uses the four existing session methods on the backing store through a
+narrow adapter boundary, not a new manager. No separate session trait is
+implemented in this cut. Use a small trait or an existing concrete generic dependency
 only where it prevents unwanted access or supplies real substitutability.
 Prefer compile-time restrictions over convention.
 
