@@ -80,3 +80,30 @@ This branch does not include the operations, retained-replay or service
 readiness slices from the audit checkpoint. Protected controller responses,
 durable RAEP recovery, bootstrap after a reclaimed gap, additional
 platforms, and live-provider validation are not verified here.
+
+## Open protocol and operation evidence
+
+At RAEP `b086a9bd4074fc854b6373781d1b818ea224f4bb`,
+`OperationSpec::descriptor` requires an
+`OperationDescriptor` with JSON value schema fields. Typed
+`OperationRegistry::register` generates and overwrites both, but North
+cannot supply a typed metadata object that omits those placeholders. Keep
+the gate open pending a compatible RAEP construction API. Do not add
+North placeholders, dynamic registration or another registry. Then test
+two heterogeneous synthetic typed handlers in one bounded RAEP registry
+through the production binding path: filtered discovery, exact-version
+dispatch, and denial before dispatch for invalid input, wrong resource,
+missing authority and revocation after discovery.
+
+North's current volatile RAEP journal, one-shot CLI and storage recovery
+without another provider send do not establish a durable RAEP resume.
+Test a new official client after disconnection using the same retained
+execution, stream and confirmed cursor, including the exhausted-retention
+response. With today's volatile journal, verify that restart does not
+advertise durable resume. When a durable journal exists, separately verify
+process-restart replay without resubmission.
+Protected interaction responses remain closed. The RAEP candidate
+controller admission primitive is not in North's pin and would order
+only local admission against authority turnover; host authorization,
+effect ownership and durable deduplication remain separate. Do not
+change the pin or extend the wire to unblock this evidence.

@@ -4,6 +4,7 @@ mod cancellation;
 mod dispatcher;
 mod execution;
 mod observe;
+pub use observe::ObservationReader;
 
 use crate::{
     ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store, StoreError, Submission,

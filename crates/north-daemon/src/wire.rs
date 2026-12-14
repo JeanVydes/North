@@ -12,6 +12,8 @@ use axum::{
     response::Response,
 };
 pub(crate) use host::Host;
+use north_runtime::Store;
+pub(crate) use observe::Observations;
 use raep_server::{OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig};
 use std::{future::Future, num::NonZeroUsize, sync::Arc};
 use tokio::net::TcpListener;
@@ -54,21 +56,27 @@ async fn websocket_only(request: Request, next: Next) -> Result<Response, Status
 
 /// Bind the official, bounded volatile RAEP journal. No durable replay offer.
 /// Shutdown closes new admissions independently of upgraded socket lifetimes.
-pub(crate) async fn serve(
+pub(crate) async fn serve<S: Store + Send + Sync + 'static>(
     listener: TcpListener,
     bearer: String,
-    host: Arc<Host>,
+    host: Arc<Host<S>>,
+    observations: Observations<S>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), WireError> {
     if !listener.local_addr()?.ip().is_loopback() {
         return Err(WireError::InvalidEndpoint);
     }
-    let access = Access::new(bearer, host.clone())?;
+    let access = Access::new(
+        bearer,
+        host.agent.clone(),
+        host.principal.clone(),
+        host.stopping.clone(),
+    )?;
     let runtime = RuntimeBinding::new(
         host.clone(),
         host.clone(),
         host.clone(),
-        host.clone(),
+        Arc::new(observations),
         host.clone(),
         host.clone(),
         OperationRegistry::new(0, 16_384, 16_384),

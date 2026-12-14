@@ -41,13 +41,17 @@ struct Settings {
     provider: ProviderConfig,
 }
 
-pub(crate) struct Instance {
+pub(crate) struct RuntimeSettings {
     pub(crate) listen: SocketAddr,
-    pub(crate) database: PathBuf,
     pub(crate) bearer: String,
     pub(crate) owner: Owner,
     pub(crate) parallelism: NonZeroUsize,
     pub(crate) recovery_bound: NonZeroUsize,
+}
+
+pub(crate) struct Instance {
+    pub(crate) runtime: RuntimeSettings,
+    pub(crate) database: PathBuf,
     pub(crate) provider: ProviderConfig,
 }
 
@@ -78,12 +82,14 @@ impl Instance {
             return Err(ConfigError::Credential);
         }
         Ok(Self {
-            listen: config.listen,
+            runtime: RuntimeSettings {
+                listen: config.listen,
+                bearer,
+                owner: Owner::new(principal, scope),
+                parallelism: config.parallelism,
+                recovery_bound: config.recovery_bound,
+            },
             database,
-            bearer,
-            owner: Owner::new(principal, scope),
-            parallelism: config.parallelism,
-            recovery_bound: config.recovery_bound,
             provider: config.provider,
         })
     }

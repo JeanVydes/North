@@ -1,26 +1,41 @@
 //! Single configured owner. RAEP validates attachments; host checks membership.
 
-use super::{Host, WireError};
+use super::WireError;
 use raep_http::auth::AuthError;
 use raep_ports::{Authentication, Authenticator, Authorization, Authorizer, BoxFuture, ScopeCheck};
-use raep_types::{Principal, ResourceRef, Scope, StandardScope};
-use std::{convert::Infallible, sync::Arc};
+use raep_types::{AgentId, Principal, ResourceRef, Scope, StandardScope};
+use std::{
+    convert::Infallible,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 use subtle::ConstantTimeEq;
 
 #[derive(Clone)]
 pub(super) struct Access {
     bearer: Arc<str>,
-    host: Arc<Host>,
+    agent: AgentId,
+    principal: Principal,
+    stopping: Arc<AtomicBool>,
 }
 
 impl Access {
-    pub(super) fn new(bearer: String, host: Arc<Host>) -> Result<Self, WireError> {
+    pub(super) fn new(
+        bearer: String,
+        agent: AgentId,
+        principal: Principal,
+        stopping: Arc<AtomicBool>,
+    ) -> Result<Self, WireError> {
         if !(32..=256).contains(&bearer.len()) || !bearer.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(WireError::InvalidEndpoint);
         }
         Ok(Self {
             bearer: bearer.into(),
-            host,
+            agent,
+            principal,
+            stopping,
         })
     }
 
@@ -37,9 +52,7 @@ impl Access {
                 ),
                 ResourceRef::Session(_),
             ) => true,
-            (Scope::Standard(StandardScope::Control), ResourceRef::Agent(id)) => {
-                id == &self.host.agent
-            }
+            (Scope::Standard(StandardScope::Control), ResourceRef::Agent(id)) => id == &self.agent,
             _ => false,
         }
     }
@@ -53,13 +66,13 @@ impl Authenticator for Access {
         credential: &'a str,
     ) -> BoxFuture<'a, Result<Authentication, Self::Error>> {
         Box::pin(async move {
-            if !self.host.accepting()
+            if self.stopping.load(Ordering::Acquire)
                 || !bool::from(self.bearer.as_bytes().ct_eq(credential.as_bytes()))
             {
                 return Err(AuthError::Invalid);
             }
             Ok(Authentication {
-                principal: self.host.principal.clone(),
+                principal: self.principal.clone(),
                 expires_at_millis: None,
             })
         })
@@ -83,7 +96,9 @@ impl Authorizer for Access {
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
         Box::pin(async move {
             Ok(
-                if self.host.accepting() && principal == &self.host.principal && self.permits(check)
+                if !self.stopping.load(Ordering::Acquire)
+                    && principal == &self.principal
+                    && self.permits(check)
                 {
                     Authorization::Allowed
                 } else {
