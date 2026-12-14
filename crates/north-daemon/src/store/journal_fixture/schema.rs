@@ -5,7 +5,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, li
 use std::path::Path;
 
 const APPLICATION: i64 = 0x4e52_4a46; // NRJF
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 const DDL: &str = "
 CREATE TABLE clock (
     slot INTEGER PRIMARY KEY CHECK(slot=1),
@@ -16,8 +16,44 @@ CREATE TABLE resources (
     principal TEXT NOT NULL, scope TEXT NOT NULL, session TEXT NOT NULL,
     holder TEXT, token INTEGER NOT NULL UNIQUE CHECK(token>0),
     deadline INTEGER, stream TEXT UNIQUE,
+    high_water BLOB NOT NULL DEFAULT X'0000000000000000' CHECK(length(high_water)=8),
     CHECK((holder IS NULL)=(deadline IS NULL)),
+    CHECK(stream IS NOT NULL OR high_water=X'0000000000000000'),
     PRIMARY KEY(principal,scope,session)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE journal_events (
+    principal TEXT NOT NULL, scope TEXT NOT NULL, session TEXT NOT NULL,
+    sequence BLOB NOT NULL CHECK(length(sequence)=8 AND sequence<>X'0000000000000000'),
+    entry BLOB NOT NULL CHECK(length(entry) BETWEEN 1 AND 98304),
+    PRIMARY KEY(principal,scope,session,sequence),
+    FOREIGN KEY(principal,scope,session) REFERENCES resources
+) STRICT, WITHOUT ROWID;
+CREATE TABLE pending_executions (
+    principal TEXT NOT NULL, scope TEXT NOT NULL, session TEXT NOT NULL,
+    execution TEXT NOT NULL,
+    pending BLOB NOT NULL CHECK(length(pending) BETWEEN 1 AND 98304),
+    PRIMARY KEY(principal,scope,session,execution),
+    FOREIGN KEY(principal,scope,session) REFERENCES resources
+) STRICT, WITHOUT ROWID;
+CREATE TABLE operations (
+    principal TEXT NOT NULL, scope TEXT NOT NULL, session TEXT NOT NULL,
+    op_key BLOB NOT NULL CHECK(length(op_key) BETWEEN 1 AND 16384),
+    fingerprint BLOB NOT NULL CHECK(length(fingerprint)=32),
+    state TEXT NOT NULL CHECK(state IN ('in_flight','indeterminate','terminal')),
+    kind TEXT NOT NULL CHECK(kind IN ('command','submission')),
+    outcome BLOB CHECK(length(outcome) BETWEEN 1 AND 98304),
+    recorded_at INTEGER CHECK(recorded_at>=0),
+    CHECK((state='terminal')=(recorded_at IS NOT NULL)),
+    CHECK((state='terminal')=(outcome IS NOT NULL)),
+    PRIMARY KEY(principal,scope,op_key),
+    FOREIGN KEY(principal,scope,session) REFERENCES resources
+) STRICT, WITHOUT ROWID;
+CREATE INDEX operation_session ON operations(principal,scope,session);
+CREATE TABLE prepared_submissions (
+    principal TEXT NOT NULL, scope TEXT NOT NULL, op_key BLOB NOT NULL,
+    input BLOB NOT NULL CHECK(length(input) BETWEEN 1 AND 98304),
+    PRIMARY KEY(principal,scope,op_key),
+    FOREIGN KEY(principal,scope,op_key) REFERENCES operations ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;";
 
 pub(super) fn open(path: &Path) -> ResultOf<Connection> {

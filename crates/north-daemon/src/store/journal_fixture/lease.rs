@@ -35,7 +35,11 @@ fn check_capacity(
     // test directory. They do not own the token floor.
     tx.execute(
         "DELETE FROM resources WHERE principal=? AND scope=? AND stream IS NULL
-         AND (holder IS NULL OR deadline<=?)",
+         AND (holder IS NULL OR deadline<=?)
+         AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.principal=resources.principal
+                         AND o.scope=resources.scope AND o.session=resources.session)
+         AND NOT EXISTS(SELECT 1 FROM pending_executions p WHERE p.principal=resources.principal
+                         AND p.scope=resources.scope AND p.session=resources.session)",
         params![
             namespace.principal().as_str(),
             namespace.scope().as_str(),

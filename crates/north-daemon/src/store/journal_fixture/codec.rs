@@ -1,4 +1,4 @@
-//! Codec for one retained RAEP event in the isolated journal fixture.
+//! Bounded typed records in the isolated journal fixture.
 //!
 //! The journal owns the original BLOB until eviction. Read it in place; never
 //! reconstruct a retained event from a host observation or write a projection.
@@ -8,25 +8,26 @@
 use super::ResultOf;
 use raep_ports::{DurableStorageError, JournalEntry};
 use raep_types::{Sequence, SessionId, StreamId};
+use serde::{Serialize, de::DeserializeOwned};
 use std::io::{self, Write};
 
 // Leave 32 KiB below the 131_072-byte SQLite length ceiling for the record
 // header, keys and other columns. This is a per-BLOB budget, not proof that an
 // arbitrary row fits: the schema must also bound the combined record and indexes.
-const ENTRY_BYTES: usize = 96 * 1024;
+const RECORD_BYTES: usize = 96 * 1024;
 
-struct EntryWriter(Vec<u8>);
+struct RecordWriter(Vec<u8>);
 
-impl Write for EntryWriter {
+impl Write for RecordWriter {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let required = self
             .0
             .len()
             .checked_add(bytes.len())
-            .filter(|n| *n <= ENTRY_BYTES)
+            .filter(|n| *n <= RECORD_BYTES)
             .ok_or(io::ErrorKind::FileTooLarge)?;
         if required > self.0.capacity() {
-            let capacity = required.next_power_of_two().min(ENTRY_BYTES);
+            let capacity = required.next_power_of_two().min(RECORD_BYTES);
             let extra = capacity
                 .checked_sub(self.0.len())
                 .ok_or(io::ErrorKind::InvalidData)?;
@@ -47,19 +48,33 @@ fn invalid_entry() -> DurableStorageError {
     super::invalid("invalid retained event")
 }
 
-/// Validate before serialization and bound the actual escaped bytes as written.
-/// Never propagate diagnostics carrying a field value, body or identifier.
-pub(super) fn encode_entry(entry: &JournalEntry) -> ResultOf<Vec<u8>> {
-    entry.validate().map_err(|_| invalid_entry())?;
-    let mut writer = EntryWriter(Vec::new());
-    serde_json::to_writer(&mut writer, entry).map_err(|error| match error.io_error_kind() {
-        Some(io::ErrorKind::FileTooLarge) => DurableStorageError::Capacity { max: ENTRY_BYTES },
+/// Bound the escaped representation as written. No payload in diagnostics.
+/// Callers must check ownership, type-specific invariants and aggregate budgets.
+pub(super) fn encode_record<T: Serialize>(record: &T) -> ResultOf<Vec<u8>> {
+    let mut writer = RecordWriter(Vec::new());
+    serde_json::to_writer(&mut writer, record).map_err(|error| match error.io_error_kind() {
+        Some(io::ErrorKind::FileTooLarge) => DurableStorageError::Capacity { max: RECORD_BYTES },
         Some(io::ErrorKind::OutOfMemory) => {
-            DurableStorageError::Backend("cannot allocate event".into())
+            DurableStorageError::Backend("cannot allocate journal record".into())
         }
-        _ => invalid_entry(),
+        _ => super::invalid("invalid journal record"),
     })?;
     Ok(writer.0)
+}
+
+/// Reject oversized borrowed BLOBs before decoding. Consume one complete typed
+/// value; the caller must still validate its semantics against trusted state.
+pub(super) fn decode_record<T: DeserializeOwned>(bytes: &[u8]) -> ResultOf<T> {
+    if bytes.len() > RECORD_BYTES {
+        return Err(super::invalid("oversized journal record"));
+    }
+    serde_json::from_slice(bytes).map_err(|_| super::invalid("invalid journal record"))
+}
+
+/// Persist only an original validated event.
+pub(super) fn encode_entry(entry: &JournalEntry) -> ResultOf<Vec<u8>> {
+    entry.validate().map_err(|_| invalid_entry())?;
+    encode_record(entry)
 }
 
 /// The expected coordinates come from the fenced read, never from this BLOB.
@@ -69,10 +84,7 @@ pub(super) fn decode_entry(
     stream: &StreamId,
     sequence: Sequence,
 ) -> ResultOf<JournalEntry> {
-    if bytes.len() > ENTRY_BYTES {
-        return Err(invalid_entry());
-    }
-    let entry: JournalEntry = serde_json::from_slice(bytes).map_err(|_| invalid_entry())?;
+    let entry: JournalEntry = decode_record(bytes).map_err(|_| invalid_entry())?;
     entry.validate().map_err(|_| invalid_entry())?;
     if entry.session() != session || entry.stream() != stream || entry.sequence() != sequence.get()
     {
@@ -126,10 +138,27 @@ mod tests {
         db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 131_072)?;
         db.execute_batch("CREATE TABLE fixture (event BLOB NOT NULL, other BLOB NOT NULL) STRICT")?;
         db.execute("INSERT INTO fixture VALUES (?1, zeroblob(32700))", [bytes])?;
-        let stored: Vec<u8> = db.query_row("SELECT event FROM fixture", [], |row| row.get(0))?;
+        let mut statement = db.prepare("SELECT event FROM fixture")?;
+        let mut rows = statement.query([])?;
+        let stored = rows.next()?.ok_or("missing event")?.get_ref(0)?.as_blob()?;
         assert_eq!(stored, bytes);
-        let decoded = decode_entry(&stored, entry.session(), entry.stream(), Sequence::MAX)?;
+        let decoded = decode_entry(stored, entry.session(), entry.stream(), Sequence::MAX)?;
         assert_eq!(&decoded, entry);
+        Ok(())
+    }
+
+    #[test]
+    fn typed_record_rejects_trailing_data_and_redacts_private_fields() -> Check {
+        let id = SessionId::generate();
+        let mut bytes = encode_record(&id)?;
+        assert_eq!(decode_record::<SessionId>(&bytes)?, id);
+        bytes.extend_from_slice(b" null");
+        for malformed in [bytes.as_slice(), br#"{"secret":"private"}"#] {
+            assert_eq!(
+                decode_record::<SessionId>(malformed),
+                Err(super::super::invalid("invalid journal record"))
+            );
+        }
         Ok(())
     }
 
@@ -142,7 +171,7 @@ mod tests {
     #[test]
     fn encoded_size_at_limit_and_one_byte_over() -> Check {
         let overhead = encode_entry(&fragment(String::new())?)?.len();
-        let available = ENTRY_BYTES
+        let available = RECORD_BYTES
             .checked_sub(overhead)
             .ok_or("fixture too large")?;
         // Each NUL costs six bytes in JSON; the pre-encoding text is much smaller.
@@ -150,7 +179,7 @@ mod tests {
         text.push_str(&"a".repeat(available % 6));
         let entry = fragment(text.clone())?;
         let mut bytes = encode_entry(&entry)?;
-        assert_eq!(bytes.len(), ENTRY_BYTES);
+        assert_eq!(bytes.len(), RECORD_BYTES);
         round_trip(&entry, &bytes)?;
         bytes.push(b' ');
         assert_eq!(
@@ -160,7 +189,7 @@ mod tests {
         text.push('a');
         assert_eq!(
             encode_entry(&fragment(text)?),
-            Err(DurableStorageError::Capacity { max: ENTRY_BYTES })
+            Err(DurableStorageError::Capacity { max: RECORD_BYTES })
         );
         Ok(())
     }

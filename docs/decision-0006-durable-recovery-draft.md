@@ -283,3 +283,23 @@ full schema. Withheld is rejected as a projection, never stored. This
 covers transport types and transaction prerequisites only: no trait
 implementation, replay tail, receipt settlement, production migration,
 recovery generation bridge or DurableRecovery advertisement is installed.
+
+## Fenced transaction rehearsal
+
+The disposable journal now stores a contiguous suffix and typed
+prepared reservations under the same fence. Append validates the stream
+and next unsigned sequence, advances the pending cursor via upstream
+`PendingExecution::advance`, removes terminal pending work, and bounds
+the retained suffix in the same transaction. Recovery rejects oversized
+operation or pending sets before allocating them. It validates a selected
+tail against the matching latest visible pending checkpoints before
+changing an in-flight reservation to indeterminate, without changing
+original negotiation or input. That comparison cannot prove the contents
+of an evicted prefix or defend against whole-database rollback.
+
+Typed commands and submissions can reserve and be looked up in this
+fixture. Terminal response lookup is tested using seeded rows; generic
+settlement, interaction claims, protected host admission, retention
+expiry for terminal receipts and full port conformance are not yet
+implemented. Stable-key reclamation here is only a journal transition;
+there is no runtime callback or provider send on this path.

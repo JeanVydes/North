@@ -10,7 +10,10 @@ use rusqlite::{Connection, TransactionBehavior, params};
 use std::{path::Path, sync::Mutex};
 
 mod codec;
+mod events;
 mod lease;
+mod receipts;
+mod recovery;
 mod schema;
 mod tests;
 
@@ -87,27 +90,29 @@ impl Journal {
     /// Minimal resource identity, deliberately not a recovery snapshot.
     fn stream(&self, resource: &str, token: u64) -> ResultOf<StreamId> {
         let id = session(resource)?;
-        self.fenced(&id, token, |tx| {
-            let key = self.key(&id);
-            let existing: Option<String> = tx
-                .query_row(
-                    "SELECT stream FROM resources WHERE principal=? AND scope=? AND session=?",
-                    key,
-                    |row| row.get(0),
-                )
-                .map_err(|error| sql(&error))?;
-            if let Some(stored) = existing {
-                return StreamId::new(stored).map_err(|_| invalid("invalid stored stream"));
-            }
-            let stream = StreamId::generate();
-            let [principal, scope, session] = key;
-            tx.execute(
-                "UPDATE resources SET stream=? WHERE principal=? AND scope=? AND session=?",
-                params![stream.as_str(), principal, scope, session],
+        self.fenced(&id, token, |tx| self.stream_in(tx, &id))
+    }
+
+    fn stream_in(&self, tx: &Connection, id: &SessionId) -> ResultOf<StreamId> {
+        let key = self.key(id);
+        let existing: Option<String> = tx
+            .query_row(
+                "SELECT stream FROM resources WHERE principal=? AND scope=? AND session=?",
+                key,
+                |row| row.get(0),
             )
             .map_err(|error| sql(&error))?;
-            Ok(stream)
-        })
+        if let Some(stored) = existing {
+            return StreamId::new(stored).map_err(|_| invalid("invalid stored stream"));
+        }
+        let stream = StreamId::generate();
+        let [principal, scope, session] = key;
+        tx.execute(
+            "UPDATE resources SET stream=? WHERE principal=? AND scope=? AND session=?",
+            params![stream.as_str(), principal, scope, session],
+        )
+        .map_err(|error| sql(&error))?;
+        Ok(stream)
     }
 
     /// Retirement clears only the resource state modeled here. The port
@@ -115,11 +120,16 @@ impl Journal {
     fn remove(&self, resource: &str, token: u64) -> ResultOf<()> {
         let id = session(resource)?;
         self.fenced(&id, token, |tx| {
-            tx.execute(
-                "UPDATE resources SET stream=NULL WHERE principal=? AND scope=? AND session=?",
-                self.key(&id),
-            )
-            .map_err(|error| sql(&error))?;
+            let key = self.key(&id);
+            for statement in [
+                "DELETE FROM journal_events WHERE principal=? AND scope=? AND session=?",
+                "DELETE FROM pending_executions WHERE principal=? AND scope=? AND session=?",
+                "DELETE FROM operations WHERE principal=? AND scope=? AND session=?",
+                "UPDATE resources SET stream=NULL,high_water=X'0000000000000000'
+                 WHERE principal=? AND scope=? AND session=?",
+            ] {
+                tx.execute(statement, key).map_err(|error| sql(&error))?;
+            }
             Ok(())
         })
     }
