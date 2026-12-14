@@ -51,6 +51,17 @@ solicitud original. Reproducir con
 build en Linux; comandos, alcance y límites en
 [Decisión 0003](decision-0003-live-retention.md). No cierra W13.
 
+## Descubrimiento desde la CLI (W12 parcial)
+
+`python3 tests/discovery_foreground.py` ejercita ambos binarios en Linux.
+La credencial inválida se rechaza sin stdout; la credencial de diagnóstico
+ve el agente público sin contratos de operación; el propietario recibe el
+descriptor autorizado de estado v1, de lectura y limitado a ejecuciones.
+No se abre una conexión con el proveedor ni se crea una sesión. La CLI
+sólo imprime un documento acotado a partir de los tipos RAEP oficiales;
+el campo negociado es la intersección de la oferta de esa conexión.
+No prueba invocación genérica, revocación viva ni interacciones protegidas.
+
 ## Reinicio del host y exclusión modelada (W13 parcial)
 
 En Linux, dos salidas de proceso omiten el cierre ordenado. El supervisor

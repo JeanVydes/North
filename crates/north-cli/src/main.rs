@@ -1,4 +1,5 @@
 //! North's headless client and foreground service launcher.
+mod discovery;
 mod exchange;
 #[cfg(target_os = "linux")]
 #[path = "../../local_service/client.rs"]
@@ -20,7 +21,7 @@ use std::{
 };
 use thiserror::Error;
 
-const COMMON_USAGE: &str = "Usage: north prompt --endpoint <http[s]://host:port> --token-env <NAME> <text>\n       north service run --config <path>";
+const COMMON_USAGE: &str = "Usage: north prompt --endpoint <http[s]://host:port> --token-env <NAME> <text>\n       north discover --endpoint <http[s]://host:port> --token-env <NAME>\n       north service run --config <path>";
 #[cfg(target_os = "linux")]
 const INSTANCE_USAGE: &str =
     " [--instance <absolute-path>]\n       north service status --instance <absolute-path>";
@@ -41,6 +42,10 @@ enum Error {
     Endpoint(#[from] NetworkError),
     #[error("deadline expired; any submitted execution may still be running")]
     Deadline,
+    #[error("discovery deadline expired; no execution was submitted")]
+    DiscoveryDeadline,
+    #[error("could not write the bounded discovery report")]
+    DiscoveryOutput(#[source] io::Error),
     #[error("local I/O or daemon startup failed")]
     Local(#[from] io::Error),
     #[cfg(target_os = "linux")]
@@ -58,6 +63,7 @@ enum Action {
     },
     #[cfg(target_os = "linux")]
     Status(PathBuf),
+    Discover(Endpoint),
     Prompt {
         endpoint: Endpoint,
         text: String,
@@ -87,6 +93,11 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Error> {
         [service, status, rest @ ..] if service == "service" && status == "status" => {
             Ok(Action::Status(instance_path(rest)?))
         }
+        [cmd, flag, origin, token, name]
+            if cmd == "discover" && flag == "--endpoint" && token == "--token-env" =>
+        {
+            Ok(Action::Discover(endpoint(origin, name)?))
+        }
         [prompt, endpoint, origin, token, name, input]
             if prompt == "prompt" && endpoint == "--endpoint" && token == "--token-env" =>
         {
@@ -115,6 +126,13 @@ fn parse_prompt(
         .to_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= MAX_PROMPT_BYTES)
         .ok_or(Error::Prompt)?;
+    Ok(Action::Prompt {
+        endpoint: endpoint(origin, name)?,
+        text: text.to_owned(),
+    })
+}
+
+fn endpoint(origin: &std::ffi::OsStr, name: &std::ffi::OsStr) -> Result<Endpoint, Error> {
     let origin = origin.to_str().ok_or(Error::Arguments)?;
     let name = name
         .to_str()
@@ -124,10 +142,7 @@ fn parse_prompt(
     if !(32..=256).contains(&bearer.len()) || !bearer.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(Error::Credential);
     }
-    Ok(Action::Prompt {
-        endpoint: Endpoint::new(origin, &bearer)?,
-        text: text.to_owned(),
-    })
+    Ok(Endpoint::new(origin, &bearer)?)
 }
 
 fn valid_env(name: &str) -> bool {
@@ -169,6 +184,14 @@ fn run(action: Action) -> Result<ExitCode, Error> {
             drive(service::status(path))??;
             writeln!(io::stdout().lock(), "ready")?;
         }
+        Action::Discover(endpoint) => {
+            let report =
+                drive(async { tokio::time::timeout(DEADLINE, discovery::fetch(endpoint)).await })?
+                    .map_err(|_| Error::DiscoveryDeadline)??;
+            report
+                .write(io::stdout().lock())
+                .map_err(Error::DiscoveryOutput)?;
+        }
         Action::Prompt { endpoint, text } => {
             drive(async {
                 tokio::time::timeout(DEADLINE, async {
@@ -204,8 +227,11 @@ fn main() -> ExitCode {
                 Error::Status(service::Error::Deadline) => ExitCode::from(124),
                 #[cfg(target_os = "linux")]
                 Error::Status(_) => ExitCode::FAILURE,
-                Error::Deadline => ExitCode::from(124),
-                Error::Endpoint(_) | Error::Communication(_) | Error::Local(_) => ExitCode::FAILURE,
+                Error::Deadline | Error::DiscoveryDeadline => ExitCode::from(124),
+                Error::Endpoint(_)
+                | Error::Communication(_)
+                | Error::DiscoveryOutput(_)
+                | Error::Local(_) => ExitCode::FAILURE,
             }
         }
     }
@@ -243,45 +269,24 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn local_status_has_no_remote_or_owner_fallback() {
-        let args = |args: &[&str]| parse(args.iter().map(OsString::from));
+        let args = |args: &str| parse(args.split_ascii_whitespace().map(OsString::from));
         assert!(matches!(
-            args(&["service", "status", "--instance", "/private/north.instance"]),
+            args("service status --instance /private/north.instance"),
             Ok(Action::Status(_))
         ));
         assert!(matches!(
-            args(&[
-                "service",
-                "run",
-                "--config",
-                "profile",
-                "--instance",
-                "/private/north.instance"
-            ]),
+            args("service run --config profile --instance /private/north.instance"),
             Ok(Action::Serve {
                 instance: Some(_),
                 ..
             })
         ));
         for invalid in [
-            &["service", "status", "--instance", "relative"][..],
-            &["service", "status", "--instance", "http://localhost"],
-            &[
-                "service",
-                "status",
-                "--instance",
-                "/private/north.instance",
-                "--token-env",
-                "OWNER",
-            ],
-            &["service", "status", "--config", "/profile"],
-            &[
-                "service",
-                "run",
-                "--config",
-                "profile",
-                "--instance",
-                "relative",
-            ],
+            "service status --instance relative",
+            "service status --instance http://localhost",
+            "service status --instance /private/north.instance --token-env OWNER",
+            "service status --config /profile",
+            "service run --config profile --instance relative",
         ] {
             assert!(matches!(args(invalid), Err(Error::Arguments)));
         }

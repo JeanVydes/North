@@ -22,4 +22,16 @@ north service status --instance "$HOME/.north-instance/north.instance"
 
 `status` comprueba por RAEP que responde ese arranque; no usa el token del propietario ni ejecuta inferencia. Detén el proceso en foreground con Ctrl-C. El acceso de datos conserva el origen explícito con `north prompt --endpoint …`.
 
+Para consultar el catálogo autorizado de una instancia sin crear una
+sesión, configura el bearer en la variable indicada y ejecuta:
+
+```sh
+north discover --endpoint http://127.0.0.1:8123 --token-env NORTH_DAEMON_TOKEN
+```
+
+La salida JSON incluye los agentes, recursos y contratos visibles con
+sus versiones y schemas. `negotiated` describe la negociación de esta
+conexión, no todas las capacidades del daemon. Descubrir un contrato
+no concede permiso para ejecutarlo.
+
 Los tests no acreditan persistencia del journal RAEP tras reinicio, recuperación desde un cursor reclamado ni fencing para respuestas de controladores. Esas capacidades no están anunciadas. No se incluyen plugins, otras aplicaciones cliente ni compatibilidad RAEP 1.
