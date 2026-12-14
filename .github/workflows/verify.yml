@@ -64,6 +64,9 @@ jobs:
             grep -Fxq -- "test conformance::${engine}_shared_public_store_contract ... ok" "$report"
           done
           grep -Fxq -- 'test store::tests::compatibility::native_payloads_survive_independent_reopen ... ok' "$report"
+          for witness in settled_history_drives_typed_scratch_reopen preflight_rejects_busy_dirty_or_inconsistent_source rejects_damaged_history_without_repair incompatible_depth_fails_without_changing_source; do
+            grep -Fxq -- "test store::tests::compatibility::preflight::${witness} ... ok" "$report"
+          done
           for witness in refuses_legacy_and_runs_sealed_fresh_store hot_journal_recovers_committed_bytes; do
             grep -Fxq -- "test sqlite_open::tests::secure_profile_${witness} ... ok" "$report"
           done

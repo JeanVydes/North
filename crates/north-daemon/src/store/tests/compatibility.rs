@@ -6,6 +6,8 @@ use north_store_sql::sqlite_open::{OpenError, provision, run};
 
 use super::*;
 
+mod preflight;
+
 type Checked<T> = Result<T, Box<dyn StdError + Send + Sync>>;
 
 fn submission() -> Checked<Submission> {
@@ -18,6 +20,24 @@ fn submission() -> Checked<Submission> {
 }
 
 async fn write(db: &(impl Store + Sync), who: &Owner, usage: Usage) -> Checked<Snapshot> {
+    let done = write_events(
+        db,
+        who,
+        [
+            StreamEvent::Usage(usage.clone()),
+            StreamEvent::Finish(FinishReason::Other("vendor-specific finish".into())),
+        ],
+    )
+    .await?;
+    assert_eq!(done.usage(), &usage);
+    Ok(done)
+}
+
+async fn write_events(
+    db: &(impl Store + Sync),
+    who: &Owner,
+    events: [StreamEvent; 2],
+) -> Checked<Snapshot> {
     let job = submission()?;
     let session = job.session().ok_or("missing fixture session")?;
     let id = job.execution();
@@ -33,10 +53,7 @@ async fn write(db: &(impl Store + Sync), who: &Owner, usage: Usage) -> Checked<S
     );
     assert_eq!(db.admit(who, &job).await?, Admission::Fresh(id.clone()));
     let mut at = db.change(who, id, Revision::new(0), Change::Start).await?;
-    for event in [
-        StreamEvent::Usage(usage.clone()),
-        StreamEvent::Finish(FinishReason::Other("vendor-specific finish".into())),
-    ] {
+    for event in events {
         at = db
             .change(who, id, at.revision(), Change::Observe(Box::new(event)))
             .await?;
@@ -44,7 +61,6 @@ async fn write(db: &(impl Store + Sync), who: &Owner, usage: Usage) -> Checked<S
     let done = db
         .change(who, id, at.revision(), Change::Settle(Outcome::Completed))
         .await?;
-    assert_eq!(done.usage(), &usage);
     assert_eq!(done.state(), State::Terminal(Outcome::Completed));
     Ok(done)
 }
@@ -93,6 +109,20 @@ fn payloads(path: &Path, query: &str) -> Checked<Vec<Vec<u8>>> {
     Ok(records)
 }
 
+async fn provision_fixture(fresh: &Path) -> Checked<bool> {
+    match provision(fresh.to_path_buf()).await {
+        Err(OpenError::Limits)
+            if std::env::var_os("NORTH_TEST_SQLITE_ATTESTED").is_none()
+                && std::env::var_os("CI").is_none() =>
+        {
+            assert!(!fresh.exists());
+            return Ok(false);
+        }
+        result => result?,
+    }
+    Ok(true)
+}
+
 #[tokio::test]
 async fn native_payloads_survive_independent_reopen() -> Checked<()> {
     let sandbox = tempfile::Builder::new()
@@ -100,15 +130,8 @@ async fn native_payloads_survive_independent_reopen() -> Checked<()> {
         .tempdir_in(std::env::var_os("HOME").ok_or("private home required")?)?;
     let legacy = sandbox.path().join("legacy.db");
     let fresh = sandbox.path().join("fresh.db");
-    match provision(fresh.clone()).await {
-        Err(OpenError::Limits)
-            if std::env::var_os("NORTH_TEST_SQLITE_ATTESTED").is_none()
-                && std::env::var_os("CI").is_none() =>
-        {
-            assert!(!fresh.exists());
-            return Ok(());
-        }
-        result => result?,
+    if !provision_fixture(&fresh).await? {
+        return Ok(());
     }
     let who = Owner::new(PrincipalId::new("alice")?, ScopeId::new("local")?);
     let usage = native::initial_usage()?;
