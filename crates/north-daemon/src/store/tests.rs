@@ -145,6 +145,20 @@ fn public_contract() -> Check {
     contract::assert_store_contract(&db)
 }
 
+#[tokio::test]
+async fn sqlite_runs_the_same_inference_contract_as_memory() -> Check {
+    let temp = tempfile::tempdir()?;
+    let db = SqliteStore::open(&temp.path().join("state"))?;
+    contract::supervision::assert_supervision_contract(db, || {}).await
+}
+
+#[tokio::test]
+async fn sqlite_runs_the_same_open_cancellation_contract_as_memory() -> Check {
+    let temp = tempfile::tempdir()?;
+    let db = SqliteStore::open(&temp.path().join("state"))?;
+    contract::supervision::assert_open_cancellation(db, || {}).await
+}
+
 #[test]
 fn competing_start_claims_have_one_winner() -> Check {
     let temp = tempfile::tempdir()?;

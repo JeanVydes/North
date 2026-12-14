@@ -29,6 +29,9 @@ tokio-util.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+async-trait = "0.1"
+futures-util.workspace = true
+norte-core = { version = "=0.1.0", default-features = false }
 tempfile.workspace = true
 
 [lints]

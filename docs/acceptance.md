@@ -49,6 +49,13 @@ after failed Start or shutdown before Start. Missing, duplicate, or invalid
 Finish sequences cannot turn into a successful execution. Memory makes
 no restart promise.
 
+The same test-only SDK model and lifecycle oracle also run against the
+daemon's production SQLite adapter via `cargo test --locked -p north-daemon
+sqlite_runs_the_same`. Both backends exercise the identical scoped replay,
+authorization, saturation, ordered stream events, and cancellation after the
+SDK model opens. These store-level tests do not establish durable RAEP replay
+or equivalent recovery across volatile and durable stores.
+
 `python3 tests/first_inference.py` and `--icr` drive the same supervisor
 inside the daemon with SQLite and the real Norte SDK against an SSE fixture.
 `--usage-recovery` holds the stream open after Finish and a committed rich

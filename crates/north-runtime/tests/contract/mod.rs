@@ -1,6 +1,8 @@
 //! Shared behavioral oracle; also compiled by the durable adapter tests.
 use std::num::NonZeroUsize;
 
+pub(crate) mod supervision;
+
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 use north_runtime::{

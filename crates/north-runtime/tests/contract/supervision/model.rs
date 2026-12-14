@@ -1,10 +1,9 @@
 //! Deterministic native SDK model for the supervisor integration tests.
-use super::{Check, Memory};
+use super::Check;
 use norte_core::{
     ContinuityAdapter, FinishReason, GenerationCapabilities, Message, Model, ModelId, ModelRef,
     ModelRequest, ModelStream, ProviderId, StreamEvent, Usage, no_continuity::NoContinuity,
 };
-use north_runtime::{ExecutionId, Owner, State, Store};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -12,24 +11,22 @@ use std::sync::{
 use tokio::sync::Notify;
 
 #[derive(Default)]
-pub(super) struct Control {
-    pub(super) entered: Notify,
-    pub(super) release: Notify,
-    pub(super) calls: AtomicUsize,
+pub(crate) struct Control {
+    pub(crate) entered: Notify,
+    pub(crate) release: Notify,
+    pub(crate) calls: AtomicUsize,
 }
 
-pub(super) struct Probe {
-    db: Memory,
+pub(crate) struct Probe<F> {
+    check_start: F,
     model: ModelRef,
     capabilities: GenerationCapabilities,
-    pub(super) events: Vec<StreamEvent>,
-    owner: Owner,
-    id: ExecutionId,
-    pub(super) control: Arc<Control>,
+    pub(crate) events: Vec<StreamEvent>,
+    pub(crate) control: Arc<Control>,
 }
 
 #[async_trait::async_trait]
-impl Model for Probe {
+impl<F: Fn() + Send + Sync> Model for Probe<F> {
     fn reference(&self) -> &ModelRef {
         &self.model
     }
@@ -43,11 +40,7 @@ impl Model for Probe {
     async fn stream(&self, request: ModelRequest) -> norte_core::Result<ModelStream> {
         assert_eq!(request.model, self.model);
         assert_eq!(request.messages, messages());
-        // This callback is the external-effect boundary. Inspect the store
-        // here rather than relying on the scheduling of the admission reply.
-        assert!(
-            matches!(self.db.snapshot(&self.owner, &self.id), Ok(s) if s.state() == State::Active)
-        );
+        (self.check_start)();
         self.control.calls.fetch_add(1, Ordering::SeqCst);
         self.control.entered.notify_one();
         self.control.release.notified().await;
@@ -57,7 +50,7 @@ impl Model for Probe {
     }
 }
 
-pub(super) fn events() -> [StreamEvent; 5] {
+pub(crate) fn events() -> [StreamEvent; 5] {
     let mut early = Usage::default();
     early.input_tokens = Some(11);
     early.audio_input_tokens = Some(1);
@@ -73,7 +66,7 @@ pub(super) fn events() -> [StreamEvent; 5] {
     ]
 }
 
-pub(super) fn final_usage() -> Usage {
+pub(crate) fn final_usage() -> Usage {
     let mut usage = Usage::default();
     usage.input_tokens = Some(13);
     usage.output_tokens = Some(7);
@@ -83,7 +76,7 @@ pub(super) fn final_usage() -> Usage {
     usage
 }
 
-pub(super) fn model(name: &str) -> Check<ModelRef> {
+pub(crate) fn model(name: &str) -> Check<ModelRef> {
     Ok(ModelRef::new(
         ProviderId::new("fixture")?,
         ModelId::new(name)?,
@@ -98,18 +91,16 @@ fn messages() -> Vec<Message> {
     ]
 }
 
-pub(super) fn generation() -> Check<ModelRequest> {
+pub(crate) fn generation() -> Check<ModelRequest> {
     Ok(ModelRequest::new(model("native")?, messages()))
 }
 
-pub(super) fn probe(db: &Memory, owner: &Owner, id: &ExecutionId) -> Check<Probe> {
+pub(crate) fn probe<F: Fn() + Send + Sync>(check_start: F) -> Check<Probe<F>> {
     Ok(Probe {
         model: model("native")?,
         capabilities: GenerationCapabilities::default(),
-        db: db.clone(),
+        check_start,
         events: events().into(),
-        owner: owner.clone(),
-        id: id.clone(),
         control: Arc::new(Control::default()),
     })
 }

@@ -1,139 +1,61 @@
 //! Check the embeddable runtime through its public API, without the daemon.
-use super::{Memory, ReceiptBarrier};
+use super::{
+    Memory, ReceiptBarrier,
+    contract::supervision::{
+        DEADLINE, assert_open_cancellation, assert_supervision_contract,
+        model::{self, Probe, final_usage, generation},
+        owner, request,
+    },
+};
 use north_runtime::{
-    Admission, Cursor, ExecutionId, Fingerprint, Observation, Outcome, Owner, PrincipalId,
-    RequestKey, ScopeId, State, Store, Submission,
+    Admission, Cursor, ExecutionId, Observation, Outcome, Owner, State, Store,
     supervisor::{SupervisionError, Supervisor},
 };
 use std::{
     error::Error,
     num::NonZeroUsize,
     sync::{Arc, Mutex, atomic::Ordering, mpsc},
-    time::Duration,
 };
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 type Check<T = ()> = Result<T, Box<dyn Error>>;
-const DEADLINE: Duration = Duration::from_secs(5);
 
 #[path = "embedded/incomplete.rs"]
 mod incomplete;
-#[path = "embedded/model.rs"]
-mod model;
-use model::{events, final_usage, generation, model, probe};
-
-fn owner(scope: &str) -> Check<Owner> {
-    Ok(Owner::new(
-        PrincipalId::new("consumer")?,
-        ScopeId::new(scope)?,
-    ))
-}
-
-fn request(key: &str, fp: &str, id: &str) -> Check<Submission> {
-    Ok(Submission::new(
-        None,
-        RequestKey::new(key)?,
-        Fingerprint::new(fp)?,
-        ExecutionId::new(id)?,
-    ))
-}
 
 #[tokio::test]
 async fn embedded_memory_inference_orders_effects_and_replays_under_saturation() -> Check {
     let db = Memory::default();
+    let check = db.clone();
     let user = owner("local")?;
-    let initial = request("key", "exact", "original")?;
-    let id = initial.execution().clone();
-    let provider = probe(&db, &user, &id)?;
-    let control = Arc::clone(&provider.control);
-    let stop = CancellationToken::new();
-    let cap = NonZeroUsize::MIN;
-    let (runtime, worker) =
-        Supervisor::start(db.clone(), provider, &user, cap, cap, stop.clone()).await?;
-    tokio::time::timeout(DEADLINE, async {
-        assert_eq!(runtime.submit(&user, initial, generation()?).await?, id);
-        control.entered.notified().await;
-        saturated(&runtime, &user, &id).await?;
-        control.release.notify_one();
-        trace(&runtime, &user, &id).await?;
-        assert_eq!(db.snapshot(&user, &id)?.usage(), &final_usage());
-        assert_eq!(control.calls.load(Ordering::SeqCst), 1);
-        stop.cancel();
-        worker.await??;
-        Ok(())
-    })
-    .await?
+    let id = request("key", "exact", "original")?.execution().clone();
+    assert_supervision_contract(db, check_active(&check, &user, &id)).await?;
+    assert_eq!(check.snapshot(&user, &id)?.usage(), &final_usage());
+    Ok(())
 }
 
-async fn saturated(runtime: &Supervisor<Memory>, user: &Owner, id: &ExecutionId) -> Check {
-    let prompt = generation()?;
+#[tokio::test]
+async fn cancellation_after_model_open_is_polled_is_indeterminate() -> Check {
+    let db = Memory::default();
+    let read = db.clone();
+    let user = owner("local")?;
+    let id = request("key", "exact", "original")?.execution().clone();
+    assert_open_cancellation(db, check_active(&read, &user, &id)).await?;
     assert_eq!(
-        &runtime
-            .submit(user, request("key", "exact", "other-id")?, prompt.clone())
-            .await?,
-        id
+        read.snapshot(&user, &id)?.state(),
+        State::Terminal(Outcome::Indeterminate)
     );
-    assert!(matches!(
-        runtime
-            .submit(user, request("key", "changed", "other-id")?, prompt.clone())
-            .await,
-        Err(SupervisionError::Conflict)
-    ));
-    assert!(matches!(
-        runtime
-            .submit(user, request("new", "exact", "other-id")?, prompt.clone())
-            .await,
-        Err(SupervisionError::Limit)
-    ));
-    let mut wrong = generation()?;
-    wrong.model = model("different")?;
-    assert!(matches!(
-        runtime
-            .submit(user, request("key", "exact", "other-id")?, wrong)
-            .await,
-        Err(SupervisionError::Binding)
-    ));
-    let mut input = generation()?;
-    input.limits.max_parts = usize::MAX;
-    assert!(matches!(
-        runtime
-            .submit(user, request("key", "exact", "other-id")?, input)
-            .await,
-        Err(SupervisionError::Limits)
-    ));
-    let outside = owner("different-scope")?;
-    assert!(matches!(
-        runtime
-            .submit(&outside, request("key", "exact", "foreign")?, prompt)
-            .await,
-        Err(SupervisionError::Missing)
-    ));
-    assert!(matches!(
-        runtime.next(&outside, id, Cursor::new(0)).await,
-        Err(SupervisionError::Missing)
-    ));
     Ok(())
 }
 
-async fn trace(runtime: &Supervisor<Memory>, user: &Owner, id: &ExecutionId) -> Check {
-    let mut cursor = Cursor::new(0);
-    let native = events().map(|event| Observation::Inference(Box::new(event)));
-    for event in [Observation::Started]
-        .into_iter()
-        .chain(native)
-        .chain([Observation::Terminal(Outcome::Completed)])
-    {
-        let (next, actual) = runtime
-            .next(user, id, cursor)
-            .await?
-            .ok_or("missing lifecycle event")?;
-        assert!(next > cursor);
-        assert_eq!(actual, event);
-        cursor = next;
-    }
-    assert_eq!(runtime.next(user, id, cursor).await?, None);
-    Ok(())
+fn check_active(db: &Memory, owner: &Owner, id: &ExecutionId) -> impl Fn() + use<> {
+    let (db, owner, id) = (db.clone(), owner.clone(), id.clone());
+    move || assert!(matches!(db.snapshot(&owner, &id), Ok(s) if s.state() == State::Active))
+}
+
+fn probe(db: &Memory, owner: &Owner, id: &ExecutionId) -> Check<Probe<impl Fn() + use<>>> {
+    model::probe(check_active(db, owner, id))
 }
 
 #[tokio::test]
