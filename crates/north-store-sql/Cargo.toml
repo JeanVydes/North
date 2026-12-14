@@ -1,0 +1,27 @@
+[package]
+name = "north-store-sql"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+sqlite = ["sea-orm/sqlx-sqlite"]
+postgres = ["sea-orm/sqlx-postgres", "sqlx/tls-rustls-ring-native-roots"]
+mysql = ["sea-orm/sqlx-mysql", "sqlx/tls-rustls-ring-native-roots"]
+
+[dependencies]
+north-runtime.workspace = true
+norte-core = { version = "=0.1.0", default-features = false }
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sea-orm = { version = "=2.0.4", default-features = false, features = ["runtime-tokio"] }
+sqlx = { version = "=0.9.1", default-features = false, optional = true }
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

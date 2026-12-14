@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/north-runtime", "crates/north-daemon", "crates/north-cli", "crates/north-store-memory"]
+members = ["crates/north-runtime", "crates/north-daemon", "crates/north-cli", "crates/north-store-memory", "crates/north-store-sql"]
 resolver = "3"
 
 [workspace.package]

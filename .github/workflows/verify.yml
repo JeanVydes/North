@@ -12,6 +12,28 @@ env:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.7@sha256:030da09481c3876b71a7e49738a932e1c18c398201a1e4ccfdbff1e5a541215b
+        env:
+          POSTGRES_DB: north_conformance
+          POSTGRES_USER: north_test
+          POSTGRES_PASSWORD: north_fixture_only
+        ports: ['127.0.0.1:35432:5432']
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U north_test -d north_conformance"
+          --health-interval 3s --health-timeout 3s --health-retries 30
+      mysql:
+        image: mysql:8.4.7@sha256:6c6706ec58d3ac9e925d5f0435c6a923117f68232551b9c8271a294ea72ee331
+        env:
+          MYSQL_DATABASE: north_conformance
+          MYSQL_USER: north_test
+          MYSQL_PASSWORD: north_fixture_only
+          MYSQL_ROOT_PASSWORD: north_fixture_root_only
+        ports: ['127.0.0.1:33306:3306']
+        options: >-
+          --health-cmd "MYSQL_PWD=north_fixture_only mysql --protocol=TCP -h 127.0.0.1 -u north_test north_conformance -e 'SELECT 1'"
+          --health-interval 3s --health-timeout 4s --health-retries 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,4 +53,11 @@ jobs:
         env:
           NORTH_CHECK_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           NORTH_CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: sh scripts/verify.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$(mktemp)"
+          sh scripts/verify.sh | tee "$report"
+          for engine in sqlite postgres mysql; do
+            grep -Fxq -- "test conformance::${engine}_shared_public_store_contract ... ok" "$report"
+          done
