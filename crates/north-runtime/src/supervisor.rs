@@ -5,8 +5,7 @@ mod execution;
 mod observe;
 
 use crate::{
-    Change, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, State, Store, StoreError,
-    Submission,
+    ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store, StoreError, Submission,
 };
 use norte_core::{Model, ModelRef, ModelRequest};
 use std::{
@@ -265,36 +264,5 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         self.shared
             .access(move |store| store.belongs_to_session(&owner, &id, &session))
             .await
-    }
-
-    /// Commit a cancellation request before signaling the worker.
-    ///
-    /// # Errors
-    /// Reports scope or persistence failures and exhausted revision conflicts.
-    /// Cancellation does not undo external effects.
-    pub async fn cancel(&self, owner: &Owner, id: &ExecutionId) -> Supervised<(), S::Error> {
-        self.shared.authorize(owner)?;
-        let (caller, target) = (owner.clone(), id.clone());
-        self.shared
-            .access(move |store| {
-                for _ in 0..3 {
-                    let current = store.snapshot(&caller, &target)?;
-                    if matches!(current.state(), State::Terminal(_) | State::Cancelling) {
-                        return Ok(());
-                    }
-                    match store.change(&caller, &target, current.revision(), Change::Cancel) {
-                        Ok(_) => return Ok(()),
-                        Err(StoreError::Conflict) => (),
-                        Err(error) => return Err(error),
-                    }
-                }
-                Err(StoreError::Conflict)
-            })
-            .await?;
-        if let Some(token) = self.shared.token(id)? {
-            token.cancel();
-        }
-        self.shared.changed.notify_waiters();
-        Ok(())
     }
 }
