@@ -15,11 +15,17 @@ python3 scripts/test_check_cargo_graph.py
 python3 scripts/check_cargo_graph.py --all-features
 python3 - <<'CHECK_SOURCE'
 from pathlib import Path
+import re
+
 errors = []
 for path in Path("crates").rglob("*.rs"):
     count = len(path.read_bytes().splitlines())
     if count > 300:
         errors.append(f"{path}: {count} physical lines (max 300)")
+domain = Path("crates/north-runtime/src")
+for path in (domain / "identity.rs", domain / "lifecycle.rs", domain / "store.rs"):
+    if re.search(r"\b(?:tokio(?:_util)?|rusqlite|serde(?:_json)?|raep_[a-z_]+)\b", path.read_text()):
+        errors.append(f"{path}: concrete orchestration or adapter dependency in pure domain")
 if errors:
     raise SystemExit("\n".join(errors))
 CHECK_SOURCE
@@ -35,3 +41,7 @@ cargo machete
 cargo build --workspace --locked
 python3 tests/first_inference.py
 python3 tests/first_inference.py --icr
+if [ "$(uname -s)" = Linux ]; then
+    python3 tests/first_inference.py --usage-recovery
+    python3 tests/first_inference.py --fault-then-ok
+fi

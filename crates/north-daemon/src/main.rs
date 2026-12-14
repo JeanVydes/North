@@ -3,7 +3,6 @@
 mod config;
 mod provider;
 mod store;
-mod supervisor;
 mod wire;
 
 use std::{io, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
@@ -12,9 +11,9 @@ use tokio::{net::TcpListener, task, time};
 use tokio_util::sync::CancellationToken;
 
 use config::Instance;
-use provider::Provider;
+use norte::Model;
+use north_runtime::supervisor::{SupervisionError, Supervisor};
 use store::SqliteStore;
-use supervisor::Supervisor;
 use wire::Host;
 
 #[derive(Debug, Error)]
@@ -28,7 +27,7 @@ enum DaemonError {
     #[error("storage initialization failed: {0}")]
     Store(#[from] store::Error),
     #[error("supervisor unavailable: {0}")]
-    Supervisor(#[from] supervisor::SupervisionError),
+    Supervisor(#[from] SupervisionError<store::Error>),
     #[error("protocol carrier unavailable: {0}")]
     Wire(#[from] wire::WireError),
     #[error("daemon task failed")]
@@ -74,7 +73,7 @@ fn config_path() -> Result<PathBuf, DaemonError> {
 enum End {
     Signal(io::Result<()>),
     Carrier(Result<Result<(), wire::WireError>, task::JoinError>),
-    Worker(Result<Result<(), supervisor::SupervisionError>, task::JoinError>),
+    Worker(Result<Result<(), SupervisionError<store::Error>>, task::JoinError>),
 }
 async fn serve() -> Result<(), DaemonError> {
     let path = config_path()?;
@@ -89,12 +88,13 @@ async fn serve() -> Result<(), DaemonError> {
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
     let binding_fingerprint = provider.binding_fingerprint();
     let (provider, store) = task::spawn_blocking(move || -> Result<_, DaemonError> {
-        Ok((Provider::open(provider)?, SqliteStore::open(&database)?))
+        Ok((provider::open(provider)?, SqliteStore::open(&database)?))
     })
     .await??;
     let listener = TcpListener::bind(listen).await?;
     let address = listener.local_addr()?;
     let stop = CancellationToken::new();
+    let model = provider.reference().clone();
     let (supervisor, mut worker) = Supervisor::start(
         store,
         provider,
@@ -104,7 +104,7 @@ async fn serve() -> Result<(), DaemonError> {
         stop.clone(),
     )
     .await?;
-    let host = Arc::new(Host::new(owner, supervisor, binding_fingerprint)?);
+    let host = Arc::new(Host::new(owner, supervisor, model, binding_fingerprint)?);
     let carrier_stop = stop.clone();
     let mut carrier = task::spawn(wire::serve(
         listener,
@@ -125,16 +125,16 @@ async fn serve() -> Result<(), DaemonError> {
                 let (transport, execution) = tokio::join!(carrier, worker);
                 signal?;
                 transport??;
-                execution??;
+                drained_worker(execution)?;
             }
             End::Carrier(result) => {
                 let execution = worker.await;
                 result??;
-                execution??;
+                drained_worker(execution)?;
             }
             End::Worker(result) => {
                 let transport = carrier.await;
-                result??;
+                drained_worker(result)?;
                 transport??;
             }
         }
@@ -142,6 +142,20 @@ async fn serve() -> Result<(), DaemonError> {
     })
     .await;
     drained.map_err(|_| DaemonError::Drain)?
+}
+
+fn drained_worker(
+    result: Result<Result<(), SupervisionError<store::Error>>, task::JoinError>,
+) -> Result<(), DaemonError> {
+    match result? {
+        Err(error) if error.is_settled_inference_failure() => {
+            // Preserve the typed result until the composition has observed it.
+            // Do not expose source diagnostics or fail an otherwise clean drain.
+            eprintln!("northd: {error}");
+            Ok(())
+        }
+        other => other.map_err(DaemonError::from),
+    }
 }
 
 #[cfg(unix)]

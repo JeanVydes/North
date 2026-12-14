@@ -1111,7 +1111,6 @@ name = "north-daemon"
 version = "0.1.0"
 dependencies = [
  "axum",
- "futures-util",
  "icr",
  "norte",
  "north-runtime",
@@ -1135,7 +1134,12 @@ dependencies = [
 name = "north-runtime"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "futures-util",
+ "norte-core",
  "thiserror",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

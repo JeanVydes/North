@@ -5,6 +5,7 @@ use super::{
     Host,
     host::{execution_id, failure},
 };
+use norte::StreamEvent;
 use north_runtime::{Cursor, Observation, Outcome};
 use raep_ports::{ExecutionObservationPort, ObservationCursor, RuntimeError, RuntimeFuture};
 use raep_types::{
@@ -14,6 +15,7 @@ use raep_types::{
 };
 use std::num::NonZeroU64;
 
+#[derive(Clone, Copy)]
 enum Progress {
     BeforeText,
     Opened,
@@ -61,35 +63,35 @@ impl Position {
     }
 
     fn project(
-        self,
+        &self,
         id: &ExecutionId,
         next: Cursor,
         item: Observation,
-    ) -> Result<(ObservationCursor, Event), RuntimeError> {
-        let message = MessageId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)?;
+    ) -> Result<Option<(ObservationCursor, Event)>, RuntimeError> {
         let (cursor, progress, event) = match (item, self.progress) {
             (Observation::Started, Progress::BeforeText) => (
                 next,
                 Progress::BeforeText,
                 lifecycle(id, ExecutionLifecycle::Active),
             ),
-            (Observation::Text(_), Progress::BeforeText) => (
-                self.cursor,
-                Progress::Opened,
-                visible(id, MessageEvent::Opened(message)),
-            ),
-            (Observation::Text(delta), Progress::Opened) => {
-                let (length, part) = fragment(message, delta.into_string(), None)?;
-                (next, Progress::Appending(length), visible(id, part))
-            }
-            (Observation::Text(delta), Progress::Appending(bytes)) => {
-                let (length, part) = fragment(message, delta.into_string(), Some(bytes))?;
-                (next, Progress::Appending(length), visible(id, part))
+            (Observation::Inference(native), _) => {
+                let text = match *native {
+                    StreamEvent::TextDelta { text, .. } => text,
+                    StreamEvent::Part {
+                        part: norte::Part::Text(part),
+                        ..
+                    } => part.text,
+                    _ => return Ok(None),
+                };
+                if text.is_empty() {
+                    return Ok(None);
+                }
+                return self.project_text(id, next, text).map(Some);
             }
             (Observation::Terminal(_), Progress::Appending(_)) => (
                 self.cursor,
                 Progress::Closed,
-                visible(id, MessageEvent::Closed(message)),
+                visible(id, MessageEvent::Closed(message_id(id)?)),
             ),
             (Observation::Terminal(outcome), Progress::Closed | Progress::BeforeText) => {
                 let phase = ExecutionLifecycle::Settled {
@@ -99,8 +101,39 @@ impl Position {
             }
             _ => return Err(RuntimeError::InvalidIdentifier),
         };
-        Self { cursor, progress }.emit(event)
+        Self { cursor, progress }.emit(event).map(Some)
     }
+
+    fn project_text(
+        &self,
+        id: &ExecutionId,
+        next: Cursor,
+        text: String,
+    ) -> Result<(ObservationCursor, Event), RuntimeError> {
+        let message = message_id(id)?;
+        if matches!(self.progress, Progress::BeforeText) {
+            let opened = Self {
+                cursor: self.cursor,
+                progress: Progress::Opened,
+            };
+            return opened.emit(visible(id, MessageEvent::Opened(message)));
+        }
+        let offset = match self.progress {
+            Progress::Opened => None,
+            Progress::Appending(offset) => Some(offset),
+            _ => return Err(RuntimeError::InvalidIdentifier),
+        };
+        let (length, part) = fragment(message, text, offset)?;
+        Self {
+            cursor: next,
+            progress: Progress::Appending(length),
+        }
+        .emit(visible(id, part))
+    }
+}
+
+fn message_id(id: &ExecutionId) -> Result<MessageId, RuntimeError> {
+    MessageId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
 }
 
 fn advance(offset: u64, text: &str) -> Result<NonZeroU64, RuntimeError> {
@@ -180,97 +213,33 @@ impl ExecutionObservationPort for Host {
                     .emit(lifecycle(id, ExecutionLifecycle::Admitted))
                     .map(Some);
             };
-            let position = Position::decode(token)?;
+            let mut position = Position::decode(token)?;
             if matches!(position.progress, Progress::Settled) {
                 return Ok(None);
             }
-            let row = self
-                .supervisor
-                .next(&self.owner, &execution_id(id)?, position.cursor)
-                .await
-                .map_err(|error| failure(&error))?;
-            row.map(|(next, item)| position.project(id, next, item))
-                .transpose()
+            let execution = execution_id(id)?;
+            // Hiding a native event advances only the private host cursor.
+            // It does not create a RAEP frame, delivery position or ACK.
+            for _ in 0..=16_384 {
+                let Some((next, item)) = self
+                    .supervisor
+                    .next(&self.owner, &execution, position.cursor)
+                    .await
+                    .map_err(|error| failure(&error))?
+                else {
+                    return Ok(None);
+                };
+                if let Some(event) = position.project(id, next, item)? {
+                    return Ok(Some(event));
+                }
+                position.cursor = next;
+            }
+            Err(RuntimeError::OutcomeUnknown {
+                message: "observation projection exhausted".into(),
+            })
         })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use north_runtime::Delta;
-
-    fn ready() -> Position {
-        Position {
-            cursor: Cursor::new(1),
-            progress: Progress::BeforeText,
-        }
-    }
-
-    #[test]
-    fn observation_replay_preserves_message_identity_and_utf8_offsets()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let id = ExecutionId::generate();
-        let first = Observation::Text(Delta::new("é")?);
-        let (opened, event) = ready().project(&id, Cursor::new(2), first.clone())?;
-        assert!(matches!(
-            event,
-            Event::Message(Observed {
-                value: MessageEvent::Opened(_),
-                ..
-            })
-        ));
-        let (added, part) =
-            Position::decode(&opened)?.project(&id, Cursor::new(2), first.clone())?;
-        assert_eq!(
-            Position::decode(&opened)?.project(&id, Cursor::new(2), first)?,
-            (added.clone(), part)
-        );
-        let (_, event) = Position::decode(&added)?.project(
-            &id,
-            Cursor::new(3),
-            Observation::Text(Delta::new("!")?),
-        )?;
-        assert!(matches!(
-            event,
-            Event::Message(Observed {
-                value: MessageEvent::PartDelta(PartDelta { offset: 2, .. }),
-                ..
-            })
-        ));
-        Ok(())
-    }
-
-    #[test]
-    fn uncertain_settlement_is_not_a_retryable_failure() -> Result<(), RuntimeError> {
-        let id = ExecutionId::generate();
-        let last_text = Position {
-            cursor: Cursor::new(2),
-            progress: Progress::Appending(NonZeroU64::MIN),
-        };
-        let terminal = Observation::Terminal(Outcome::Indeterminate);
-        let (closed, event) = last_text.project(&id, Cursor::new(3), terminal.clone())?;
-        assert!(matches!(
-            event,
-            Event::Message(Observed {
-                value: MessageEvent::Closed(_),
-                ..
-            })
-        ));
-        let (_, settlement) = Position::decode(&closed)?.project(&id, Cursor::new(3), terminal)?;
-        assert!(matches!(
-            settlement,
-            Event::Execution(ExecutionObservationPayload {
-                observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
-                    outcome: ExecutionOutcome::Failed {
-                        code: ErrorCode::Standard(StandardErrorCode::Indeterminate),
-                        retryable: false,
-                        ..
-                    }
-                }),
-                ..
-            })
-        ));
-        Ok(())
-    }
-}
+mod tests;

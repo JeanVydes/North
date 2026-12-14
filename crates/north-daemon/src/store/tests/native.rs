@@ -1,0 +1,127 @@
+//! Native inference and schema compatibility witnesses.
+use super::*;
+use norte::{FinishReason, StreamEvent, Usage};
+
+fn observe(
+    db: &SqliteStore,
+    who: &Owner,
+    id: &ExecutionId,
+    at: &Snapshot,
+    event: &StreamEvent,
+) -> ResultOf<Snapshot> {
+    db.change(
+        who,
+        id,
+        at.revision(),
+        Change::Observe(Box::new(event.clone())),
+    )
+}
+
+fn initial_usage() -> Check<Usage> {
+    let mut usage: Usage =
+        serde_json::from_str(r#"{"vendor":{"future":{"buckets":[0,{"opaque":"retained"}]}}}"#)?;
+    usage.input_tokens = Some(u64::MAX);
+    usage.reasoning_tokens = Some(19);
+    Ok(usage)
+}
+
+#[test]
+fn native_usage_and_finish_survive_reopen() -> Check {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("state");
+    let who = owner()?;
+    let job = request("native")?;
+    let id = job.execution();
+    let db = SqliteStore::open(&path)?;
+    assert_eq!(db.admit(&who, &job)?, Admission::Fresh(id.clone()));
+    let active = db.change(&who, id, Revision::new(0), Change::Start)?;
+    let mut usage = initial_usage()?;
+    let first = observe(&db, &who, id, &active, &StreamEvent::Usage(usage.clone()))?;
+    assert_eq!(first.usage(), &usage);
+    usage.input_tokens = None;
+    usage.output_tokens = Some(0);
+    usage.reasoning_tokens = Some(3);
+    usage.cache_read_tokens = Some(11);
+    usage.cache_write_tokens = Some(0);
+    let report = StreamEvent::Usage(usage.clone());
+    let latest = observe(&db, &who, id, &first, &report)?;
+    let finish = StreamEvent::Finish(FinishReason::Other("vendor-specific finish".into()));
+    let observed = observe(&db, &who, id, &latest, &finish)?;
+    assert_eq!(observed.state(), State::Active);
+    let completed = db.change(
+        &who,
+        id,
+        observed.revision(),
+        Change::Settle(Outcome::Completed),
+    )?;
+    drop(db);
+
+    let db = SqliteStore::open(&path)?;
+    assert_eq!(db.snapshot(&who, id)?.usage(), &usage);
+    assert_eq!(db.admit(&who, &job)?, Admission::Replay(id.clone()));
+    for (from, to, event) in [
+        (
+            first,
+            latest.clone(),
+            Observation::Inference(Box::new(report)),
+        ),
+        (
+            latest,
+            observed.clone(),
+            Observation::Inference(Box::new(finish)),
+        ),
+        (
+            observed,
+            completed,
+            Observation::Terminal(Outcome::Completed),
+        ),
+    ] {
+        assert_eq!(
+            db.next(&who, id, from.cursor())?,
+            Some((to.cursor(), event))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn v1_is_rejected_without_rewriting_data() -> Check {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("state");
+    drop(SqliteStore::open(&path)?);
+    {
+        let db = Connection::open(&path)?;
+        db.execute_batch(
+            "PRAGMA user_version=1;
+             CREATE TABLE old_data(value TEXT);
+             INSERT INTO old_data VALUES ('preserve');",
+        )?;
+    }
+    let before = std::fs::read(&path)?;
+    assert!(matches!(SqliteStore::open(&path), Err(Error::Incompatible)));
+    assert_eq!(before, std::fs::read(&path)?);
+    Ok(())
+}
+
+#[test]
+fn oversized_native_event_leaves_the_prior_revision_intact() -> Check {
+    let temp = tempfile::tempdir()?;
+    let db = SqliteStore::open(&temp.path().join("state"))?;
+    let user = owner()?;
+    let job = request("bounded")?;
+    let id = job.execution();
+    assert_eq!(db.admit(&user, &job)?, Admission::Fresh(id.clone()));
+    let active = db.change(&user, id, Revision::new(0), Change::Start)?;
+    // The payload fits in 48 KiB before JSON escaping; the record does not.
+    let event = StreamEvent::TextDelta {
+        index: 0,
+        text: "\u{0000}".repeat(48 * 1024),
+    };
+    assert!(matches!(
+        observe(&db, &user, id, &active, &event),
+        Err(StoreError::Limit)
+    ));
+    assert_eq!(db.snapshot(&user, id)?, active);
+    assert_eq!(db.next(&user, id, active.cursor())?, None);
+    Ok(())
+}

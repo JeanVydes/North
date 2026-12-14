@@ -1,6 +1,7 @@
 //! Single-attempt transitions. Apply to a validated snapshot inside a store CAS.
 
-use crate::{Delta, InvalidInput};
+use crate::InvalidInput;
+use norte_core::{StreamEvent, Usage};
 
 #[cfg(test)]
 mod tests;
@@ -40,40 +41,6 @@ position!(
     "Host observation position, not a transport acknowledgment."
 );
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TokenCount(u64);
-
-/// Final available snapshot of billable-unit counts for a single attempt.
-/// Missing counters remain unknown; do not add cumulative reports together.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub struct Usage {
-    input: Option<TokenCount>,
-    output: Option<TokenCount>,
-}
-
-impl Usage {
-    /// Projects reported token counts without estimating missing values.
-    #[must_use]
-    pub fn new(input: Option<u64>, output: Option<u64>) -> Self {
-        Self {
-            input: input.map(TokenCount),
-            output: output.map(TokenCount),
-        }
-    }
-
-    /// Reported input tokens, including any cache subset.
-    #[must_use]
-    pub fn input(self) -> Option<u64> {
-        self.input.map(|n| n.0)
-    }
-
-    /// Reported output tokens.
-    #[must_use]
-    pub fn output(self) -> Option<u64> {
-        self.output.map(|n| n.0)
-    }
-}
-
 /// Only conclusive evidence permits an ordinary success or failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -105,12 +72,12 @@ pub enum State {
 pub enum Change {
     /// Reserve the sole attempt before any external request.
     Start,
-    /// Persist one bounded text fragment.
-    Append(Delta),
+    /// Persist one native inference event within the adapter bounds.
+    Observe(Box<StreamEvent>),
     /// Record cancellation; after dispatch this does not establish its outcome.
     Cancel,
-    /// Supply the best supported outcome and the latest known counters.
-    Settle(Outcome, Usage),
+    /// Supply the best supported outcome without changing observed usage.
+    Settle(Outcome),
     /// Reconcile abandoned work under exclusive ownership during startup.
     Recover,
 }
@@ -120,9 +87,9 @@ pub enum Change {
 pub enum Observation {
     /// The attempt is reserved.
     Started,
-    /// A fragment retained even in a partial result.
-    Text(Delta),
-    /// Settlement; the same commit records any usage.
+    /// A native inference event retained even in a partial result.
+    Inference(Box<StreamEvent>),
+    /// Lifecycle settlement, distinct from a provider finish event.
     Terminal(Outcome),
 }
 
@@ -138,7 +105,7 @@ pub enum InvalidTransition {
 }
 
 /// Last committed state and the position of its newest public observation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snapshot {
     revision: Revision,
     cursor: Cursor,
@@ -178,9 +145,13 @@ impl Snapshot {
             State::Terminal(Outcome::Cancelled) if position == 1 => gap == Some(0),
             State::Terminal(_) => position >= 2 && matches!(gap, Some(0 | 1)),
         };
-        if !coherent
-            || (position < 2 || !matches!(state, State::Terminal(_))) && usage != Usage::default()
-        {
+        let usage_possible = position
+            >= if matches!(state, State::Terminal(_)) {
+                3
+            } else {
+                2
+            };
+        if !coherent || !usage_possible && usage != Usage::default() {
             return Err(InvalidInput::Snapshot);
         }
         Ok(Self {
@@ -193,26 +164,26 @@ impl Snapshot {
 
     /// Expected revision for the next atomic mutation.
     #[must_use]
-    pub const fn revision(self) -> Revision {
+    pub const fn revision(&self) -> Revision {
         self.revision
     }
 
     /// The last recorded observation position, or zero before any observation.
     #[must_use]
-    pub const fn cursor(self) -> Cursor {
+    pub const fn cursor(&self) -> Cursor {
         self.cursor
     }
 
     /// Committed lifecycle, not a transport acknowledgment.
     #[must_use]
-    pub const fn state(self) -> State {
+    pub const fn state(&self) -> State {
         self.state
     }
 
-    /// At most one usage snapshot per execution.
+    /// Latest complete usage event; missing counters remain unknown.
     #[must_use]
-    pub const fn usage(self) -> Usage {
-        self.usage
+    pub const fn usage(&self) -> &Usage {
+        &self.usage
     }
 
     /// Computes a candidate state and its optional public observation.
@@ -224,7 +195,7 @@ impl Snapshot {
         &self,
         change: Change,
     ) -> Result<(Self, Option<Observation>), InvalidTransition> {
-        let mut next = *self;
+        let mut next = self.clone();
         let event = match (self.state, change) {
             (State::Admitted, Change::Start) => {
                 next.state = State::Active;
@@ -234,8 +205,11 @@ impl Snapshot {
                 next.state = State::Cancelling;
                 None
             }
-            (State::Active | State::Cancelling, Change::Append(delta)) => {
-                Some(Observation::Text(delta))
+            (State::Active | State::Cancelling, Change::Observe(event)) => {
+                if let StreamEvent::Usage(usage) = event.as_ref() {
+                    next.usage = usage.clone();
+                }
+                Some(Observation::Inference(event))
             }
             (State::Admitted, Change::Cancel | Change::Recover) => {
                 Some(Observation::Terminal(Outcome::Cancelled))
@@ -243,11 +217,10 @@ impl Snapshot {
             (State::Active | State::Cancelling, Change::Recover) => {
                 Some(Observation::Terminal(Outcome::Indeterminate))
             }
-            (State::Active | State::Cancelling, Change::Settle(outcome, usage)) => {
-                next.usage = usage;
+            (State::Active | State::Cancelling, Change::Settle(outcome)) => {
                 Some(Observation::Terminal(outcome))
             }
-            (State::Admitted, Change::Append(_) | Change::Settle(_, _))
+            (State::Admitted, Change::Observe(_) | Change::Settle(_))
             | (State::Active | State::Cancelling, Change::Start)
             | (State::Cancelling, Change::Cancel)
             | (State::Terminal(_), _) => return Err(InvalidTransition::State),

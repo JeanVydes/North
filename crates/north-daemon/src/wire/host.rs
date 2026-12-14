@@ -1,8 +1,13 @@
 //! Adapt validated protocol requests to the one authenticated runtime owner.
 
+mod keys;
+
 use super::WireError;
-use crate::supervisor::{SupervisionError, Supervisor};
-use north_runtime::{self as domain, Fingerprint, Owner, Prompt, RequestKey, Submission};
+use crate::store::{self, SqliteStore};
+use keys::identity;
+use norte::{ModelRef, ModelRequest, StreamLimits};
+use north_runtime::supervisor::{SupervisionError, Supervisor};
+use north_runtime::{self as domain, Owner, Submission};
 use raep_ports::{
     AgentDiscovery, ExecutionControl, InteractionAccess, InvocationContext, ResourceAccess,
     RuntimeError, RuntimeFuture, SessionAccess,
@@ -11,18 +16,15 @@ use raep_types::{
     AgentDescriptor, AgentId, ContentPart, ExecutionId, InteractionAnswer, InteractionId, Message,
     Principal, ResourceRef, ResourceResult, SessionId, SubjectId,
 };
-use sha2::{Digest, Sha256};
-use std::{
-    fmt::Write,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One bearer, one configured scope, one authenticated principal; no tenant aliases.
 pub(crate) struct Host {
     pub(super) principal: Principal,
     pub(super) agent: AgentId,
     pub(super) owner: Owner,
-    pub(super) supervisor: Supervisor,
+    pub(super) supervisor: Supervisor<SqliteStore>,
+    model: ModelRef,
     stopping: AtomicBool,
     binding_fingerprint: [u8; 32],
 }
@@ -30,7 +32,8 @@ pub(crate) struct Host {
 impl Host {
     pub(crate) fn new(
         owner: Owner,
-        supervisor: Supervisor,
+        supervisor: Supervisor<SqliteStore>,
+        model: ModelRef,
         binding_fingerprint: [u8; 32],
     ) -> Result<Self, WireError> {
         Ok(Self {
@@ -42,6 +45,7 @@ impl Host {
             agent: AgentId::new("north").map_err(|_| WireError::InvalidEndpoint)?,
             owner,
             supervisor,
+            model,
             stopping: AtomicBool::new(false),
             binding_fingerprint,
         })
@@ -64,10 +68,11 @@ impl Host {
     }
 }
 
-pub(super) fn failure(error: &SupervisionError) -> RuntimeError {
+pub(super) fn failure(error: &SupervisionError<store::Error>) -> RuntimeError {
     use SupervisionError as E;
     match error {
         E::Missing => RuntimeError::NotFound,
+        E::Binding | E::Limits => RuntimeError::Unsupported,
         E::Conflict => RuntimeError::Conflict {
             reason: "request conflicts with current state".into(),
         },
@@ -75,7 +80,12 @@ pub(super) fn failure(error: &SupervisionError) -> RuntimeError {
             message: "admission unavailable".into(),
             retryable: false,
         },
-        E::Corrupt | E::Unknown | E::Store(_) | E::Task(_) => RuntimeError::OutcomeUnknown {
+        E::Corrupt
+        | E::Unknown
+        | E::Store(_)
+        | E::Task(_)
+        | E::Inference(_)
+        | E::IncompleteInference => RuntimeError::OutcomeUnknown {
             message: "state could not be confirmed".into(),
         },
     }
@@ -87,48 +97,6 @@ fn session_id(id: &SessionId) -> Result<domain::SessionId, RuntimeError> {
 
 pub(super) fn execution_id(id: &ExecutionId) -> Result<domain::ExecutionId, RuntimeError> {
     domain::ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
-}
-
-// Host scopes keys by owner. Frame IDs, connection IDs and rotating credentials
-// are not semantic identity. Lengths avoid ambiguity even for opaque Unicode IDs.
-fn identity(
-    ctx: &InvocationContext,
-    binding: &[u8; 32],
-) -> Result<(RequestKey, Fingerprint), RuntimeError> {
-    let (kind, resource) = match ctx.key().resource() {
-        ResourceRef::Agent(id) => ("request.attach:create:agent", id.as_str()),
-        ResourceRef::Session(id) => ("request.submit:session", id.as_str()),
-        _ => return Err(RuntimeError::InvalidIdentifier),
-    };
-    let mut digest = Sha256::new();
-    for s in ["north:raep:2", kind, resource, ctx.invocation().as_str()] {
-        let len = u64::try_from(s.len()).map_err(|_| RuntimeError::InvalidIdentifier)?;
-        digest.update(len.to_be_bytes());
-        digest.update(s.as_bytes());
-    }
-    let request = RequestKey::new(format!("{:x}", digest.finalize()))
-        .map_err(|_| RuntimeError::InvalidIdentifier)?;
-    // A binding change must conflict on the *same* Submit key, not create
-    // another intent. An Attach/Create is independent of provider selection.
-    if matches!(ctx.key().resource(), ResourceRef::Session(_)) {
-        let digest = Sha256::new()
-            .chain_update(b"north:submit:v1")
-            .chain_update(binding)
-            .chain_update(ctx.fingerprint().as_bytes())
-            .finalize();
-        return Ok((
-            request,
-            Fingerprint::new(format!("{digest:x}")).map_err(|_| RuntimeError::InvalidIdentifier)?,
-        ));
-    }
-    let mut fingerprint = String::with_capacity(64);
-    for byte in ctx.fingerprint().as_bytes() {
-        write!(fingerprint, "{byte:02x}").map_err(|_| RuntimeError::InvalidIdentifier)?;
-    }
-    Ok((
-        request,
-        Fingerprint::new(fingerprint).map_err(|_| RuntimeError::InvalidIdentifier)?,
-    ))
 }
 
 impl AgentDiscovery for Host {
@@ -244,7 +212,9 @@ impl ExecutionControl for Host {
             let [ContentPart::Text(text)] = message.content.as_slice() else {
                 return Err(RuntimeError::Unsupported);
             };
-            let prompt = Prompt::new(text.as_str()).map_err(|_| RuntimeError::Unsupported)?;
+            if text.is_empty() || text.len() > 65_536 {
+                return Err(RuntimeError::Unsupported);
+            }
             let (key, fingerprint) = identity(ctx, &self.binding_fingerprint)?;
             let proposal = Submission::new(
                 Some(session_id(session)?),
@@ -252,9 +222,19 @@ impl ExecutionControl for Host {
                 fingerprint,
                 execution_id(&ExecutionId::generate())?,
             );
+            let mut generation = ModelRequest::new(
+                self.model.clone(),
+                vec![norte::Message::user(text.as_str())],
+            );
+            generation.limits = StreamLimits {
+                max_part_bytes: 1024 * 1024,
+                max_total_bytes: 1024 * 1024,
+                max_parts: 1,
+                max_continuity_bytes: 64 * 1024,
+            };
             let id = self
                 .supervisor
-                .submit(&self.owner, proposal, prompt)
+                .submit(&self.owner, proposal, generation)
                 .await
                 .map_err(|error| failure(&error))?;
             ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)

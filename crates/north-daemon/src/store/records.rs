@@ -2,12 +2,11 @@
 use std::num::NonZeroUsize;
 
 use north_runtime::{
-    Cursor, Delta, ExecutionId, Observation, Outcome, Owner, Revision, Snapshot, State, StoreError,
-    Usage,
+    Cursor, ExecutionId, Observation, Outcome, Owner, Revision, Snapshot, State, StoreError,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{ResultOf, sql};
+use super::{ResultOf, codec, sql};
 
 fn label(state: State) -> &'static str {
     match state {
@@ -32,9 +31,9 @@ fn outcome(kind: &str) -> ResultOf<Outcome> {
 }
 
 pub(super) fn load(db: &Connection, owner: &Owner, id: &ExecutionId) -> ResultOf<Snapshot> {
-    let (revision, cursor, tag, input, output, tail) = db
+    let (revision, cursor, tag, usage, tail) = db
         .query_row(
-            "SELECT revision,cursor,state,input_tokens,output_tokens,
+            "SELECT revision,cursor,state,usage,
                      (SELECT o.kind FROM observations o
                       WHERE o.principal=e.principal AND o.scope=e.scope
                         AND o.execution=e.execution AND o.position=e.cursor)
@@ -50,9 +49,8 @@ pub(super) fn load(db: &Connection, owner: &Owner, id: &ExecutionId) -> ResultOf
                     r.get::<_, i64>(0)?,
                     r.get::<_, i64>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, Option<[u8; 8]>>(3)?,
-                    r.get::<_, Option<[u8; 8]>>(4)?,
-                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<Vec<u8>>>(3)?,
+                    r.get::<_, Option<String>>(4)?,
                 ))
             },
         )
@@ -68,16 +66,17 @@ pub(super) fn load(db: &Connection, owner: &Owner, id: &ExecutionId) -> ResultOf
     let expected_tail = match state {
         State::Admitted => None,
         State::Active | State::Cancelling if cursor == 1 => Some("started"),
-        State::Active | State::Cancelling => Some("text"),
+        State::Active | State::Cancelling => Some("inference"),
         State::Terminal(_) => Some(label(state)),
     };
     if tail.as_deref() != expected_tail {
         return Err(StoreError::Corrupt);
     }
-    let usage = Usage::new(
-        input.map(u64::from_be_bytes),
-        output.map(u64::from_be_bytes),
-    );
+    let usage = usage
+        .as_deref()
+        .map(codec::decode)
+        .transpose()?
+        .unwrap_or_default();
     Snapshot::restore(
         Revision::new(u64::try_from(revision).map_err(|_| StoreError::Corrupt)?),
         Cursor::new(u64::try_from(cursor).map_err(|_| StoreError::Corrupt)?),
@@ -97,17 +96,16 @@ pub(super) fn commit(
 ) -> ResultOf<()> {
     let p = owner.principal().as_str();
     let s = owner.scope().as_str();
-    let usage = updated.usage();
+    let usage = codec::encode(updated.usage())?;
     let changed = db
         .execute(
-            "UPDATE executions SET revision=?,cursor=?,state=?,input_tokens=?,output_tokens=?
+            "UPDATE executions SET revision=?,cursor=?,state=?,usage=?
          WHERE principal=? AND scope=? AND execution=?",
             params![
                 counter(updated.revision().get())?,
                 counter(updated.cursor().get())?,
                 label(updated.state()),
-                usage.input().map(u64::to_be_bytes),
-                usage.output().map(u64::to_be_bytes),
+                usage,
                 p,
                 s,
                 id.as_str()
@@ -120,7 +118,7 @@ pub(super) fn commit(
     if let Some(observation) = event {
         let (kind, body) = match &observation {
             Observation::Started => ("started", None),
-            Observation::Text(delta) => ("text", Some(delta.as_str())),
+            Observation::Inference(event) => ("inference", Some(codec::encode_event(event)?)),
             Observation::Terminal(result) => (label(State::Terminal(*result)), None),
         };
         db.execute(
@@ -156,12 +154,12 @@ pub(super) fn next(
     let (kind, body) = db.query_row(
         "SELECT kind,body FROM observations WHERE principal=? AND scope=? AND execution=? AND position=?",
         params![owner.principal().as_str(),owner.scope().as_str(),id.as_str(),counter(position)?],
-        |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?)),
+        |r| Ok((r.get::<_,String>(0)?,r.get::<_,Option<Vec<u8>>>(1)?)),
     ).optional().map_err(sql)?.ok_or(StoreError::Corrupt)?;
     let observation = match (kind.as_str(), body) {
         ("started", None) => Observation::Started,
-        ("text", Some(text)) => {
-            Observation::Text(Delta::new(text).map_err(|_| StoreError::Corrupt)?)
+        ("inference", Some(bytes)) => {
+            Observation::Inference(Box::new(codec::decode_event(&bytes)?))
         }
         (other, None) => Observation::Terminal(outcome(other)?),
         _ => return Err(StoreError::Corrupt),

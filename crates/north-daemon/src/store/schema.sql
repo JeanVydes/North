@@ -14,7 +14,8 @@ CREATE TABLE executions (
     cursor INTEGER NOT NULL CHECK(cursor >= 0),
     state TEXT NOT NULL CHECK(state IN ('admitted','active','cancelling',
         'completed','failed','cancelled','indeterminate')),
-    input_tokens BLOB CHECK(length(input_tokens)=8), output_tokens BLOB CHECK(length(output_tokens)=8),
+    usage BLOB CHECK(length(usage) BETWEEN 1 AND 98304),
+    CHECK((state = 'admitted') = (usage IS NULL)),
     PRIMARY KEY(principal, scope, execution),
     FOREIGN KEY(principal, scope, session) REFERENCES sessions(principal, scope, session)
 ) STRICT, WITHOUT ROWID;
@@ -27,8 +28,8 @@ CREATE INDEX pending ON executions(principal, scope, execution)
 CREATE TABLE observations (
     principal TEXT NOT NULL, scope TEXT NOT NULL, execution TEXT NOT NULL,
     position INTEGER NOT NULL CHECK(position > 0),
-    kind TEXT NOT NULL CHECK(kind IN ('started','text','completed','failed','cancelled','indeterminate')),
-    body TEXT, CHECK((kind = 'text') = (body IS NOT NULL)),
+    kind TEXT NOT NULL CHECK(kind IN ('started','inference','completed','failed','cancelled','indeterminate')),
+    body BLOB CHECK(length(body) BETWEEN 1 AND 98304), CHECK((kind = 'inference') = (body IS NOT NULL)),
     PRIMARY KEY(principal, scope, execution, position),
     FOREIGN KEY(principal, scope, execution) REFERENCES executions(principal, scope, execution)
 ) STRICT, WITHOUT ROWID;

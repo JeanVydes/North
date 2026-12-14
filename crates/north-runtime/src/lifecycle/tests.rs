@@ -44,15 +44,50 @@ fn contradictory_persisted_snapshots_fail_closed() {
             1,
             1,
             State::Terminal(Outcome::Cancelled),
-            Usage::new(None, Some(1)),
+            usage(None, Some(1)),
         ),
         (3, 1, State::Cancelling, Usage::default()),
         (2, 3, State::Active, Usage::default()),
-        (2, 2, State::Active, Usage::new(Some(10), None)),
+        (1, 1, State::Active, usage(Some(10), None)),
+        (
+            2,
+            2,
+            State::Terminal(Outcome::Failed),
+            usage(Some(10), None),
+        ),
     ] {
         assert_eq!(
             Snapshot::restore(Revision::new(rev), Cursor::new(cursor), state, usage),
             Err(InvalidInput::Snapshot)
         );
     }
+}
+
+fn usage(input: Option<u64>, output: Option<u64>) -> Usage {
+    let mut usage = Usage::default();
+    usage.input_tokens = input;
+    usage.output_tokens = output;
+    usage
+}
+
+#[test]
+fn complete_usage_reports_replace_without_summing_and_survive_recovery()
+-> Result<(), InvalidTransition> {
+    let (mut state, _) = Snapshot::admitted().advance(Change::Start)?;
+    let full = usage(Some(10), Some(8));
+    let latest = usage(None, Some(9));
+    for report in [full.clone(), full, latest.clone()] {
+        let event = Box::new(StreamEvent::Usage(report.clone()));
+        let (next, observed) = state.advance(Change::Observe(event.clone()))?;
+        assert_eq!(observed, Some(Observation::Inference(event)));
+        assert_eq!(next.usage(), &report);
+        state = next;
+    }
+    let (recover, _) = state.advance(Change::Recover)?;
+    assert_eq!(recover.state(), State::Terminal(Outcome::Indeterminate));
+    assert_eq!(recover.usage(), &latest);
+    let (settled, _) = state.advance(Change::Settle(Outcome::Completed))?;
+    assert_eq!(settled.usage(), &latest);
+    assert_eq!(settled.state(), State::Terminal(Outcome::Completed));
+    Ok(())
 }

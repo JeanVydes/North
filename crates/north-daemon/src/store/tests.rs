@@ -2,9 +2,11 @@
 use std::error::Error as StdError;
 use std::process::Command;
 
-use north_runtime::{Change, Delta, Outcome, PrincipalId, ScopeId, State, Usage, recover};
+use norte::{StreamEvent, Usage};
+use north_runtime::{Change, Outcome, PrincipalId, ScopeId, State, recover};
 
 use super::*;
+mod native;
 
 type Check<T = ()> = Result<T, Box<dyn StdError>>;
 
@@ -22,48 +24,6 @@ fn request(id: &str) -> Check<Submission> {
         Fingerprint::new("fp")?,
         ExecutionId::new(id)?,
     ))
-}
-
-#[test]
-fn settlement_and_counters_survive_reopen() -> Check {
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("state");
-    let user = owner()?;
-    let job = request("one")?;
-    let id = job.execution();
-    let db = SqliteStore::open(&path)?;
-    let _receipt = db.admit(&user, &job)?;
-    let first = db.snapshot(&user, id)?;
-    let active = db.change(&user, id, first.revision(), Change::Start)?;
-    assert!(matches!(
-        db.change(&user, id, first.revision(), Change::Cancel),
-        Err(StoreError::Conflict)
-    ));
-    let text = db.change(
-        &user,
-        id,
-        active.revision(),
-        Change::Append(Delta::new("hello")?),
-    )?;
-    let usage = Usage::new(Some(u64::MAX), Some(0));
-    let _committed = db.change(
-        &user,
-        id,
-        text.revision(),
-        Change::Settle(Outcome::Completed, usage),
-    )?;
-    drop(db);
-    let db = SqliteStore::open(&path)?;
-    assert_eq!(db.admit(&user, &job)?, Admission::Replay(id.clone()));
-    let terminal = db.snapshot(&user, id)?;
-    assert_eq!(terminal.usage(), usage);
-    assert_eq!(terminal.state(), State::Terminal(Outcome::Completed));
-    assert_eq!(
-        db.next(&user, id, text.cursor())?,
-        Some((terminal.cursor(), Observation::Terminal(Outcome::Completed)))
-    );
-    assert_eq!(db.next(&user, id, terminal.cursor())?, None);
-    Ok(())
 }
 
 #[test]

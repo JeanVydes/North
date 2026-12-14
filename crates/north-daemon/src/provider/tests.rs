@@ -1,6 +1,6 @@
 //! Admission-time configuration failures must not open a connection.
 
-use super::{CredentialVariable, ProviderConfig, check_endpoint};
+use super::{CredentialVariable, ProviderConfig, ProviderError, check_endpoint, open};
 use std::error::Error;
 use url::Url;
 
@@ -34,6 +34,17 @@ fn cleartext_is_confined_to_literal_loopback() -> Result<(), url::ParseError> {
     ] {
         assert!(check_endpoint(&Url::parse(local)?).is_ok());
     }
+    Ok(())
+}
+
+#[test]
+fn composition_rejects_route_query_before_environment_lookup() -> Result<(), Box<dyn Error>> {
+    let config = serde_json::from_str(
+        r#"{"provider":"fixture","model":"demo",
+        "route":"chat/completions?secret=value","base_url":"http://127.0.0.1/",
+        "credential_env":"NORTH_PROVIDER_UNUSED","selection":{"mode":"explicit"}}"#,
+    )?;
+    assert!(matches!(open(config), Err(ProviderError::Configuration)));
     Ok(())
 }
 

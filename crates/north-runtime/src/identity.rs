@@ -1,4 +1,4 @@
-//! Nominal host identities and bounded text at the inference boundary.
+//! Nominal host identities, independent of inference content.
 
 use std::fmt;
 
@@ -8,9 +8,6 @@ pub enum InvalidInput {
     /// Identifiers must be non-empty, at most 256 bytes and free of spaces and controls.
     #[error("invalid identity")]
     Identity,
-    /// A text fragment must fit its byte envelope and be non-empty.
-    #[error("invalid text size")]
-    Text,
     /// The persisted revision, observation cursor and lifecycle disagree.
     #[error("incoherent execution snapshot")]
     Snapshot,
@@ -22,14 +19,6 @@ fn identity(value: &str) -> Result<(), InvalidInput> {
         || value.chars().any(|c| c.is_control() || c.is_whitespace())
     {
         Err(InvalidInput::Identity)
-    } else {
-        Ok(())
-    }
-}
-
-fn text(value: &str) -> Result<(), InvalidInput> {
-    if value.is_empty() || value.len() > 65_536 {
-        Err(InvalidInput::Text)
     } else {
         Ok(())
     }
@@ -99,13 +88,6 @@ bounded!(
     "Host-computed commitment to the exact request semantics.",
     identity
 );
-bounded!(Prompt, "Non-empty inference text of at most 64 KiB.", text);
-bounded!(
-    Delta,
-    "Non-empty UTF-8 output fragment of at most 64 KiB.",
-    text
-);
-
 /// Identity of a storage partition, not a grant or a bearer credential.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Owner {

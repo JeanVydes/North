@@ -1,19 +1,35 @@
 //! Public store conformance with a model that has no durable backend.
 mod contract;
+#[path = "storage/embedded.rs"]
+mod embedded;
 
-use std::{cell::RefCell, convert::Infallible, num::NonZeroUsize};
+use std::{
+    convert::Infallible,
+    num::NonZeroUsize,
+    sync::atomic::{AtomicBool, Ordering},
+    sync::{Arc, Mutex, MutexGuard, mpsc},
+};
 
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
     SessionId, Snapshot, State, Store, StoreError, Stored, Submission,
 };
 
+use norte_core::{StreamEvent, Usage};
+
 type ResultOf<T> = Stored<T, Infallible>;
 
+#[derive(Clone, Default)]
+pub(crate) struct Memory {
+    state: Arc<Mutex<Tables>>,
+    reject_start: Arc<AtomicBool>,
+    after_commit: Option<Arc<ReceiptBarrier>>,
+}
+
 #[derive(Default)]
-struct Memory {
-    sessions: RefCell<Vec<Session>>,
-    executions: RefCell<Vec<Record>>,
+struct Tables {
+    sessions: Vec<Session>,
+    executions: Vec<Record>,
 }
 
 struct Session {
@@ -34,20 +50,67 @@ struct Record {
     events: Vec<(Cursor, Observation)>,
 }
 
+pub(crate) struct ReceiptBarrier {
+    pub(crate) waiting: tokio::sync::Notify,
+    pub(crate) release: Mutex<mpsc::Receiver<()>>,
+}
+
+fn lock<T>(value: &Mutex<T>) -> ResultOf<MutexGuard<'_, T>> {
+    value.lock().map_err(|_| StoreError::Corrupt)
+}
+
 impl Memory {
+    pub(crate) fn reject_start(&self) {
+        self.reject_start.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn pause_admission(after_commit: Arc<ReceiptBarrier>) -> Self {
+        Self {
+            after_commit: Some(after_commit),
+            ..Self::default()
+        }
+    }
+
     fn read<T>(
         &self,
         owner: &Owner,
         id: &ExecutionId,
         read: impl FnOnce(&Record) -> ResultOf<T>,
     ) -> ResultOf<T> {
-        let records = self.executions.borrow();
+        let state = lock(&self.state)?;
         read(
-            records
+            state
+                .executions
                 .iter()
                 .find(|e| &e.owner == owner && &e.id == id)
                 .ok_or(StoreError::Missing)?,
         )
+    }
+}
+
+impl Tables {
+    fn contains(&self, owner: &Owner, session: &SessionId) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| &s.owner == owner && &s.id == session && s.open)
+    }
+
+    fn receipt(&self, owner: &Owner, request: &Submission) -> ResultOf<Option<ExecutionId>> {
+        if let Some(session) = request.session()
+            && !self.contains(owner, session)
+        {
+            return Err(StoreError::Missing);
+        }
+        if let Some(e) = self.executions.iter().find(|e| {
+            &e.owner == owner && e.session.as_ref() == request.session() && &e.key == request.key()
+        }) {
+            return if &e.fingerprint == request.fingerprint() {
+                Ok(Some(e.id.clone()))
+            } else {
+                Err(StoreError::Conflict)
+            };
+        }
+        Ok(None)
     }
 }
 
@@ -61,7 +124,8 @@ impl Store for Memory {
         fingerprint: &Fingerprint,
         session: &SessionId,
     ) -> ResultOf<SessionId> {
-        let mut sessions = self.sessions.borrow_mut();
+        let mut state = lock(&self.state)?;
+        let sessions = &mut state.sessions;
         if let Some(s) = sessions.iter().find(|s| &s.owner == owner && &s.key == key) {
             return if s.open && &s.fingerprint == fingerprint {
                 Ok(s.id.clone())
@@ -85,22 +149,19 @@ impl Store for Memory {
         Ok(session.clone())
     }
     fn exists(&self, owner: &Owner, session: &SessionId) -> ResultOf<bool> {
-        Ok(self
-            .sessions
-            .borrow()
-            .iter()
-            .any(|s| &s.owner == owner && &s.id == session && s.open))
+        Ok(lock(&self.state)?.contains(owner, session))
     }
     fn close(&self, owner: &Owner, session: &SessionId) -> ResultOf<()> {
-        if self.executions.borrow().iter().any(|e| {
+        let mut state = lock(&self.state)?;
+        if state.executions.iter().any(|e| {
             &e.owner == owner
                 && e.session.as_ref() == Some(session)
                 && !matches!(e.value.state(), State::Terminal(_))
         }) {
             return Err(StoreError::Conflict);
         }
-        let mut sessions = self.sessions.borrow_mut();
-        let s = sessions
+        let s = state
+            .sessions
             .iter_mut()
             .find(|s| &s.owner == owner && &s.id == session)
             .ok_or(StoreError::Missing)?;
@@ -113,36 +174,22 @@ impl Store for Memory {
         id: &ExecutionId,
         session: &SessionId,
     ) -> ResultOf<bool> {
-        Ok(self.exists(owner, session)?
-            && self
+        let state = lock(&self.state)?;
+        Ok(state.contains(owner, session)
+            && state
                 .executions
-                .borrow()
                 .iter()
                 .any(|e| &e.owner == owner && &e.id == id && e.session.as_ref() == Some(session)))
     }
     fn receipt(&self, owner: &Owner, request: &Submission) -> ResultOf<Option<ExecutionId>> {
-        if let Some(session) = request.session()
-            && !self.exists(owner, session)?
-        {
-            return Err(StoreError::Missing);
-        }
-        let entries = self.executions.borrow();
-        if let Some(e) = entries.iter().find(|e| {
-            &e.owner == owner && e.session.as_ref() == request.session() && &e.key == request.key()
-        }) {
-            return if &e.fingerprint == request.fingerprint() {
-                Ok(Some(e.id.clone()))
-            } else {
-                Err(StoreError::Conflict)
-            };
-        }
-        Ok(None)
+        lock(&self.state)?.receipt(owner, request)
     }
     fn admit(&self, owner: &Owner, request: &Submission) -> ResultOf<Admission> {
-        if let Some(id) = self.receipt(owner, request)? {
+        let mut state = lock(&self.state)?;
+        if let Some(id) = state.receipt(owner, request)? {
             return Ok(Admission::Replay(id));
         }
-        let mut entries = self.executions.borrow_mut();
+        let entries = &mut state.executions;
         if entries
             .iter()
             .any(|e| &e.owner == owner && &e.id == request.execution())
@@ -158,10 +205,17 @@ impl Store for Memory {
             value: Snapshot::admitted(),
             events: Vec::new(),
         });
+        drop(state);
+        if let Some(wait) = &self.after_commit {
+            wait.waiting.notify_one();
+            lock(&wait.release)?
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .map_err(|_| StoreError::Corrupt)?;
+        }
         Ok(Admission::Fresh(request.execution().clone()))
     }
     fn snapshot(&self, owner: &Owner, id: &ExecutionId) -> ResultOf<Snapshot> {
-        self.read(owner, id, |e| Ok(e.value))
+        self.read(owner, id, |e| Ok(e.value.clone()))
     }
     fn change(
         &self,
@@ -170,7 +224,11 @@ impl Store for Memory {
         expected: Revision,
         change: Change,
     ) -> ResultOf<Snapshot> {
-        let mut records = self.executions.borrow_mut();
+        if change == Change::Start && self.reject_start.load(Ordering::SeqCst) {
+            return Err(StoreError::Conflict);
+        }
+        let mut state = lock(&self.state)?;
+        let records = &mut state.executions;
         let e = records
             .iter_mut()
             .find(|e| &e.owner == owner && &e.id == id)
@@ -182,7 +240,7 @@ impl Store for Memory {
         if let Some(event) = event {
             e.events.push((next.cursor(), event));
         }
-        e.value = next;
+        e.value = next.clone();
         Ok(next)
     }
     fn next(
@@ -204,16 +262,15 @@ impl Store for Memory {
         bound: NonZeroUsize,
     ) -> ResultOf<Vec<(ExecutionId, Snapshot)>> {
         let mut pending = Vec::new();
-        for e in self
+        for e in lock(&self.state)?
             .executions
-            .borrow()
             .iter()
             .filter(|e| &e.owner == owner && !matches!(e.value.state(), State::Terminal(_)))
         {
             if pending.len() >= bound.get() {
                 return Err(StoreError::Limit);
             }
-            pending.push((e.id.clone(), e.value));
+            pending.push((e.id.clone(), e.value.clone()));
         }
         Ok(pending)
     }

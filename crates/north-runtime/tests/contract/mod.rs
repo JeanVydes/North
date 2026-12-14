@@ -4,9 +4,8 @@ use std::num::NonZeroUsize;
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 use north_runtime::{
-    Admission, Change, Cursor, Delta, ExecutionId, Fingerprint, Observation, Outcome, Owner,
-    PrincipalId, RequestKey, ScopeId, SessionId, Snapshot, State, Store, StoreError, Submission,
-    Usage, recover,
+    Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Outcome, Owner, PrincipalId,
+    RequestKey, ScopeId, SessionId, Snapshot, State, Store, StoreError, Submission, recover,
 };
 
 fn owner(scope: &str) -> Check<Owner> {
@@ -127,6 +126,8 @@ fn assert_replay<S: Store>(
     Ok(())
 }
 
+use super::{StreamEvent, Usage};
+
 fn race_and_settle<S: Store>(store: &S, owner: &Owner, id: &ExecutionId) -> Check {
     let first = Snapshot::admitted();
     let started = store.change(owner, id, first.revision(), Change::Start)?;
@@ -135,40 +136,57 @@ fn race_and_settle<S: Store>(store: &S, owner: &Owner, id: &ExecutionId) -> Chec
         Err(StoreError::Conflict)
     ));
     assert_eq!(store.snapshot(owner, id)?, started);
-    let delta = Delta::new("partial")?;
-    let progress = store.change(owner, id, started.revision(), Change::Append(delta.clone()))?;
+    let delta = StreamEvent::TextDelta {
+        index: 0,
+        text: "partial".to_owned(),
+    };
+    let progress = store.change(
+        owner,
+        id,
+        started.revision(),
+        Change::Observe(Box::new(delta.clone())),
+    )?;
     let cancelling = store.change(owner, id, progress.revision(), Change::Cancel)?;
     assert_eq!(cancelling.state(), State::Cancelling);
     assert_eq!(cancelling.cursor(), progress.cursor());
-    let usage = Usage::new(Some(0), None);
-    let settle = || Change::Settle(Outcome::Completed, usage);
+    let mut usage = Usage::default();
+    usage.input_tokens = Some(0);
+    let progress = store.change(
+        owner,
+        id,
+        cancelling.revision(),
+        Change::Observe(Box::new(StreamEvent::Usage(usage.clone()))),
+    )?;
+    let settle = || Change::Settle(Outcome::Completed);
     assert!(matches!(
-        store.change(owner, id, progress.revision(), settle()),
+        store.change(owner, id, cancelling.revision(), settle()),
         Err(StoreError::Conflict)
     ));
-    let done = store.change(owner, id, cancelling.revision(), settle())?;
+    let done = store.change(owner, id, progress.revision(), settle())?;
     assert_eq!(done.state(), State::Terminal(Outcome::Completed));
-    assert_eq!(done.usage().input(), Some(0));
-    assert_eq!(done.usage().output(), None);
+    assert_eq!(done.usage().input_tokens, Some(0));
+    assert_eq!(done.usage().output_tokens, None);
     assert!(matches!(
         store.change(owner, id, done.revision(), settle()),
         Err(StoreError::Conflict)
     ));
     assert_eq!(store.snapshot(owner, id)?, done);
-    assert_observations(store, owner, id, delta, done.cursor())
+    assert_observations(store, owner, id, delta, usage, done.cursor())
 }
 
 fn assert_observations<S: Store>(
     store: &S,
     owner: &Owner,
     id: &ExecutionId,
-    delta: Delta,
+    delta: StreamEvent,
+    usage: Usage,
     final_cursor: Cursor,
 ) -> Check {
     let mut after = Cursor::new(0);
     for event in [
         Observation::Started,
-        Observation::Text(delta),
+        Observation::Inference(Box::new(delta)),
+        Observation::Inference(Box::new(StreamEvent::Usage(usage))),
         Observation::Terminal(Outcome::Completed),
     ] {
         let observed = store
@@ -186,7 +204,7 @@ fn assert_observations<S: Store>(
     assert_eq!(after, final_cursor);
     assert!(store.next(owner, id, after)?.is_none());
     assert!(matches!(
-        store.next(owner, id, Cursor::new(4)),
+        store.next(owner, id, Cursor::new(5)),
         Err(StoreError::Conflict)
     ));
     Ok(())

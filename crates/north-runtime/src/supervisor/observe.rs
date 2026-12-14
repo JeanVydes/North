@@ -1,16 +1,23 @@
 //! Observation does not own execution, and missing task ownership is explicit.
 
-use north_runtime::{Cursor, ExecutionId, Observation, Owner, State, Store};
+use crate::{Cursor, ExecutionId, Observation, Owner, State, Store};
 
 use super::{Supervised, SupervisionError, Supervisor};
 
-impl Supervisor {
-    pub(crate) async fn next(
+impl<S: Store + Send + Sync + 'static> Supervisor<S> {
+    /// Fetch the next committed observation, waiting for progress when owned.
+    /// Each observer maintains its own cursor; reads do not acknowledge events.
+    /// Returns `None` only after the terminal state has no event after the cursor.
+    ///
+    /// # Errors
+    /// Reports scope or persistence errors, invalid cursors, or unknown state
+    /// when nonterminal work has no worker and no observation left to deliver.
+    pub async fn next(
         &self,
         owner: &Owner,
         id: &ExecutionId,
         cursor: Cursor,
-    ) -> Supervised<Option<(Cursor, Observation)>> {
+    ) -> Supervised<Option<(Cursor, Observation)>, S::Error> {
         self.shared.authorize(owner)?;
         loop {
             let wake = self.shared.changed.notified();

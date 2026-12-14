@@ -1,6 +1,6 @@
 //! Synchronous transactional storage for one daemon's domain state.
 //! Only called on blocking workers. RAEP delivery and ACK state live elsewhere.
-use std::{fs::File, num::NonZeroUsize, sync::Mutex};
+use std::{num::NonZeroUsize, sync::Mutex};
 
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
@@ -8,6 +8,7 @@ use north_runtime::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+mod codec;
 mod records;
 mod schema;
 #[cfg(test)]
@@ -16,7 +17,8 @@ mod tests;
 /// Exclusive cooperative lease lives at least as long as the connection.
 pub(crate) struct SqliteStore {
     connection: Mutex<Connection>,
-    _lease: File,
+    // Field order keeps the lease alive through connection destruction.
+    _lease: schema::DatabaseLease,
 }
 
 /// Diagnostics never display prompts, results, or scoped identifiers.
@@ -205,7 +207,7 @@ impl Store for SqliteStore {
             let fp = submission.fingerprint().as_str();
             let first = Snapshot::admitted();
             let inserted = db.execute(
-                "INSERT INTO executions VALUES (?,?,?,?,?,?,?,?,'admitted',NULL,NULL) ON CONFLICT DO NOTHING",
+                "INSERT INTO executions VALUES (?,?,?,?,?,?,?,?,'admitted',NULL) ON CONFLICT DO NOTHING",
                 params![p,s,submission.execution().as_str(),session,key,fp,records::counter(first.revision().get())?,records::counter(first.cursor().get())?],
             ).map_err(sql)?;
             if inserted != 1 { return Err(StoreError::Conflict); }
