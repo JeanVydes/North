@@ -72,12 +72,13 @@ async fn replay(
 
 pub(super) async fn create(
     db: &DatabaseConnection,
+    epoch: Option<&crate::owner::WriteEpoch>,
     owner: &Owner,
     key: &RequestKey,
     fingerprint: &Fingerprint,
     session: &SessionId,
 ) -> ResultOf<SessionId> {
-    let tx = mutation(db).await?;
+    let tx = mutation(db, epoch).await?;
     if let Some(id) = replay(&tx, owner, key, fingerprint).await? {
         tx.commit().await.map_err(database)?;
         return Ok(id);
@@ -111,10 +112,11 @@ pub(super) async fn create(
 
 pub(super) async fn close(
     db: &DatabaseConnection,
+    epoch: Option<&crate::owner::WriteEpoch>,
     owner: &Owner,
     session: &SessionId,
 ) -> ResultOf<()> {
-    let tx = mutation(db).await?;
+    let tx = mutation(db, epoch).await?;
     let Some(open) = session_open(&tx, owner, session, SessionCheck::Lock).await? else {
         return Err(StoreError::Missing);
     };

@@ -3,6 +3,7 @@
 mod admission;
 mod codec;
 mod observe;
+mod owner;
 mod records;
 mod session;
 #[cfg(all(target_os = "linux", feature = "sqlite-secure"))]
@@ -38,6 +39,9 @@ pub enum Error {
     /// The selected engine has no verified implementation for this operation.
     #[error("unsupported relational backend")]
     Unsupported,
+    /// This store does not hold the exact current database write epoch.
+    #[error("relational write ownership unavailable")]
+    Ownership,
 }
 impl fmt::Debug for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -85,7 +89,10 @@ fn bound(
     Ok(Statement::from_sql_and_values(backend, statement, values))
 }
 
-async fn mutation(db: &DatabaseConnection) -> ResultOf<DatabaseTransaction> {
+async fn mutation(
+    db: &DatabaseConnection,
+    epoch: Option<&owner::WriteEpoch>,
+) -> ResultOf<DatabaseTransaction> {
     let options = match db.get_database_backend() {
         DatabaseBackend::Sqlite => TransactionOptions {
             sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
@@ -97,7 +104,27 @@ async fn mutation(db: &DatabaseConnection) -> ResultOf<DatabaseTransaction> {
         },
         _ => return Err(StoreError::Backend(Error::Unsupported)),
     };
-    db.begin_with_options(options).await.map_err(database)
+    let tx = db.begin_with_options(options).await.map_err(database)?;
+    owner::require(&tx, epoch).await?;
+    Ok(tx)
+}
+
+async fn recovery_read(
+    db: &DatabaseConnection,
+    epoch: Option<&owner::WriteEpoch>,
+) -> ResultOf<DatabaseTransaction> {
+    if db.get_database_backend() == DatabaseBackend::Sqlite {
+        return consistent_read(db).await;
+    }
+    let tx = db
+        .begin_with_config(
+            Some(IsolationLevel::RepeatableRead),
+            Some(AccessMode::ReadWrite),
+        )
+        .await
+        .map_err(database)?;
+    owner::require(&tx, epoch).await?;
+    Ok(tx)
 }
 
 async fn consistent_read(db: &DatabaseConnection) -> ResultOf<DatabaseTransaction> {

@@ -60,10 +60,11 @@ pub(super) async fn receipt(
 
 pub(super) async fn admit(
     db: &DatabaseConnection,
+    epoch: Option<&crate::owner::WriteEpoch>,
     owner: &Owner,
     request: &Submission,
 ) -> ResultOf<Admission> {
-    let tx = mutation(db).await?;
+    let tx = mutation(db, epoch).await?;
     if let Some(id) = lookup(&tx, owner, request, SessionCheck::Lock).await? {
         tx.commit().await.map_err(database)?;
         return Ok(Admission::Replay(id));

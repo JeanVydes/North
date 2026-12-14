@@ -1,3 +1,9 @@
+CREATE TABLE north_write_owner(
+    singleton SMALLINT PRIMARY KEY CHECK(singleton = 1),
+    epoch BIGINT NOT NULL CHECK(epoch >= 0),
+    held BOOLEAN NOT NULL CHECK(held IN (FALSE, TRUE))
+);
+INSERT INTO north_write_owner (singleton,epoch,held) VALUES (1,0,FALSE);
 CREATE TABLE sessions(
     principal BYTEA NOT NULL CHECK(octet_length(principal) BETWEEN 1 AND 256),
     scope BYTEA NOT NULL CHECK(octet_length(scope) BETWEEN 1 AND 256),

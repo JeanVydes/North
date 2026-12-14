@@ -83,7 +83,10 @@ where
 {
     let owner = spawn_owner(async move {
         let (db, lease) = bootstrap::open(path).await?;
-        let store = RelationalStore { db: db.clone() };
+        let store = RelationalStore {
+            db: db.clone(),
+            epoch: None,
+        };
         let result = tokio::spawn(async move { service(store).await }).await;
         close(db).await?;
         drop(lease);
