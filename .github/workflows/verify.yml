@@ -71,4 +71,5 @@ jobs:
           cargo build --locked -p north-daemon -p north-cli --features north-daemon/seaorm-sqlite
           python3 tests/first_inference.py --seaorm-sqlite
           python3 tests/first_inference.py --seaorm-sqlite --usage-recovery
+          python3 tests/first_inference.py --seaorm-sqlite --ready-shutdown
           python3 tests/first_inference.py

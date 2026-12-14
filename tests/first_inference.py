@@ -298,7 +298,32 @@ def verify_live_reconnect(target, root, settings, db, env, model):
     print("PASS: live RAEP resume, reclaimed origin rejected, one provider request")
 
 
-def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False, live_reconnect=False):
+def immediately_term_ready_daemon(target, root, settings, env):
+    with subprocess.Popen([target / "northd", "--config", settings], cwd=root, env=env,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+        try:
+            received = b""
+            deadline = time.monotonic() + 15
+            while b"northd: ready " not in received or not received.endswith(b"\n"):
+                remaining = deadline - time.monotonic()
+                assert remaining > 0 and select.select([process.stderr], [], [], remaining)[0]
+                chunk = os.read(process.stderr.fileno(), 4096)
+                assert chunk, received
+                received += chunk
+            # Send at the actual readiness write, without a sleep or polling delay.
+            process.send_signal(signal.SIGTERM)
+            _, tail = process.communicate(timeout=10)
+            assert process.returncode == 0, (received, tail)
+            assert TOKEN.encode() not in received + tail and KEY.encode() not in received + tail
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+    print("PASS: immediate SIGTERM after readiness exits cleanly")
+
+
+def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False,
+           live_reconnect=False, ready_shutdown=False):
     provider, model, selection = provider_selection(icr)
     handler = UsagePeer if usage_recovery else ProviderPeer
     peer = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -335,6 +360,10 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False,
                 reject_unsealed_secure_database(target, root,
                                                 {k: v for k, v in config.items() if k != "storage_backend"},
                                                 env)
+            if ready_shutdown:
+                immediately_term_ready_daemon(target, root, settings, env)
+                assert handler.calls.empty(), "shutdown dispatched inference"
+                return
             if icr:
                 invalid = config | {"provider": config["provider"] | {"model": "wrong-model"}}
                 wrong = root / "wrong.json"
@@ -426,8 +455,9 @@ if __name__ == "__main__":
     mode.add_argument("--usage-recovery", action="store_true")
     mode.add_argument("--fault-then-ok", action="store_true")
     mode.add_argument("--live-reconnect", action="store_true")
+    mode.add_argument("--ready-shutdown", action="store_true")
     args = parser.parse_args()
     if args.live_reconnect and args.seaorm_sqlite:
         parser.error("the live reconnect witness uses the legacy fixture")
     verify(args.target.resolve(), args.icr, args.usage_recovery, args.fault_then_ok,
-           args.seaorm_sqlite, args.live_reconnect)
+           args.seaorm_sqlite, args.live_reconnect, args.ready_shutdown)
