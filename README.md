@@ -34,4 +34,16 @@ sus versiones y schemas. `negotiated` describe la negociación de esta
 conexión, no todas las capacidades del daemon. Descubrir un contrato
 no concede permiso para ejecutarlo.
 
+Para leer el prefijo retenido de una sesión abierta, sin tomar el control:
+
+```sh
+north observe --endpoint http://127.0.0.1:8123 --token-env NORTH_DAEMON_TOKEN --session "$SESSION_ID"
+```
+
+La CLI devuelve una proyección JSON acotada de texto y estados terminales;
+no ejecuta, cierra la sesión ni envía ACK. No es un historial general: si
+falta el origen, el prefijo contiene una ejecución visible sin terminar o
+la proyección no cabe, el comando devuelve un error. Necesitas un ID de
+sesión abierta autorizado; `north prompt` sigue cerrando su propia sesión.
+
 Los tests no acreditan persistencia del journal RAEP tras reinicio, recuperación desde un cursor reclamado ni fencing para respuestas de controladores. Esas capacidades no están anunciadas. No se incluyen plugins, otras aplicaciones cliente ni compatibilidad RAEP 1.

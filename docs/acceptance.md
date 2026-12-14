@@ -62,6 +62,16 @@ sólo imprime un documento acotado a partir de los tipos RAEP oficiales;
 el campo negociado es la intersección de la oferta de esa conexión.
 No prueba invocación genérica, revocación viva ni interacciones protegidas.
 
+## Lectura retenida desde la CLI (W13 parcial)
+
+`python3 tests/first_inference.py --status-peer --recovery-peer` comprueba
+que dos invocaciones independientes de `north observe` leen el mismo
+prefijo visible desde el origen, sin tomar el control ni reclamar eventos.
+El fixture rechaza credenciales inválidas, una sesión inexistente y el
+origen después de que otro cliente autoriza su reclamación. No hay nuevos
+POST al proveedor por observar. El resultado es una proyección de texto
+y estados, no todos los eventos ni recuperación entre arranques.
+
 ## Reinicio del host y exclusión modelada (W13 parcial)
 
 En Linux, dos salidas de proceso omiten el cierre ordenado. El supervisor

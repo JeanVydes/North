@@ -156,7 +156,8 @@ def recovery_phase(executable, origin, temporary, phase, session=None, run_label
     return records
 
 
-def recovery_witness(origin, model, root):
+def recovery_witness(origin, model, root, cli):
+    from observe_foreground import read, retained
     executable = recovery_executable()
     produced = recovery_phase(executable, origin, root, "produce")
     sessions = [line.removeprefix("NORTH_SESSION=") for line in produced
@@ -173,8 +174,11 @@ def recovery_witness(origin, model, root):
     assert recovery_phase(executable, origin, root, "denied", run_label="denied-retained") == [
         "NORTH_DENIED=401"
     ]
+    retained(cli, root, origin, TOKEN, session, stream, int(high))
     replayed = recovery_phase(executable, origin, root, "replay", session)
     assert replayed == produced, "fresh observer did not apply the same complete envelopes"
+    gap = read(cli, root, origin, TOKEN, session)
+    assert gap.returncode == 1 and not gap.stdout and b"delivery gap" in gap.stderr
     expired = recovery_phase(executable, origin, root, "expired", session)
     assert sorted(expired) == ["NORTH_EXPIRED=confirmed", f"NORTH_GAP={boundary[0]}"]
     assert recovery_phase(executable, origin, root, "denied", run_label="denied-reclaimed") == [
@@ -254,7 +258,7 @@ def verify(target, icr, status_peer=False, recovery_peer=False):
                     if status_peer:
                         execution_status(origin, model)
                     if recovery_peer:
-                        recovery_witness(origin, model, root)
+                        recovery_witness(origin, model, root, target / "north")
                 finally:
                     if process.poll() is None:
                         process.send_signal(signal.SIGTERM)

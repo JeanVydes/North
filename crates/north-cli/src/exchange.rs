@@ -96,7 +96,7 @@ pub(super) async fn connect<C: Carrier>(carrier: C) -> Result<Client<C>, Error<C
     Ok(Client::connect(carrier, offer, WINDOW).await?)
 }
 
-async fn send<C: Carrier>(
+pub(super) async fn send<C: Carrier>(
     client: &mut Client<C>,
     request: Request,
 ) -> Result<FrameId, Error<C::Error>> {
@@ -104,7 +104,7 @@ async fn send<C: Carrier>(
     Ok(client.send(frame).await?)
 }
 
-async fn next<C: Carrier>(client: &mut Client<C>) -> Result<Processed, Error<C::Error>> {
+pub(super) async fn next<C: Carrier>(client: &mut Client<C>) -> Result<Processed, Error<C::Error>> {
     for _ in 0..WINDOW {
         let item = client.receive().await?.ok_or(Error::Interrupted)?;
         match (&item.frame, &item.delivery) {
@@ -123,7 +123,7 @@ async fn next<C: Carrier>(client: &mut Client<C>) -> Result<Processed, Error<C::
     Err(Error::Limit)
 }
 
-fn reply<E: std::error::Error + 'static>(
+pub(super) fn reply<E: std::error::Error + 'static>(
     item: Processed,
     expected: &FrameId,
 ) -> Result<Response, Error<E>> {

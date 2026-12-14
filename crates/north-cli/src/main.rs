@@ -7,6 +7,8 @@ mod local_instance;
 #[cfg(target_os = "linux")]
 #[path = "../../local_service.rs"]
 mod local_service;
+mod observe;
+mod printable;
 #[cfg(target_os = "linux")]
 mod service;
 
@@ -21,7 +23,7 @@ use std::{
 };
 use thiserror::Error;
 
-const COMMON_USAGE: &str = "Usage: north prompt --endpoint <http[s]://host:port> --token-env <NAME> <text>\n       north discover --endpoint <http[s]://host:port> --token-env <NAME>\n       north service run --config <path>";
+const COMMON_USAGE: &str = "Usage: north prompt --endpoint <http[s]://host:port> --token-env <NAME> <text>\n       north discover --endpoint <http[s]://host:port> --token-env <NAME>\n       north observe --endpoint <http[s]://host:port> --token-env <NAME> --session <ID>\n       north service run --config <path>";
 #[cfg(target_os = "linux")]
 const INSTANCE_USAGE: &str =
     " [--instance <absolute-path>]\n       north service status --instance <absolute-path>";
@@ -44,6 +46,12 @@ enum Error {
     Deadline,
     #[error("discovery deadline expired; no execution was submitted")]
     DiscoveryDeadline,
+    #[error("observation deadline expired; no execution was submitted")]
+    ObservationDeadline,
+    #[error("could not write the bounded observation report")]
+    ObservationOutput(#[source] io::Error),
+    #[error(transparent)]
+    Observation(#[from] observe::Error),
     #[error("could not write the bounded discovery report")]
     DiscoveryOutput(#[source] io::Error),
     #[error("local I/O or daemon startup failed")]
@@ -64,6 +72,7 @@ enum Action {
     #[cfg(target_os = "linux")]
     Status(PathBuf),
     Discover(Endpoint),
+    Observe(Endpoint, raep_types::SessionId),
     Prompt {
         endpoint: Endpoint,
         text: String,
@@ -71,7 +80,7 @@ enum Action {
 }
 
 fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Error> {
-    let args: Vec<_> = args.take(7).collect();
+    let args: Vec<_> = args.take(8).collect();
     match args.as_slice() {
         [help] if help == "--help" || help == "-h" => Ok(Action::Help),
         [service, run, flag, config, rest @ ..]
@@ -92,6 +101,16 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Error> {
         #[cfg(target_os = "linux")]
         [service, status, rest @ ..] if service == "service" && status == "status" => {
             Ok(Action::Status(instance_path(rest)?))
+        }
+        [cmd, flag, origin, token, name, target, session]
+            if cmd == "observe"
+                && flag == "--endpoint"
+                && token == "--token-env"
+                && target == "--session" =>
+        {
+            let id = raep_types::SessionId::new(session.to_str().ok_or(Error::Arguments)?)
+                .map_err(|_| Error::Arguments)?;
+            Ok(Action::Observe(endpoint(origin, name)?, id))
         }
         [cmd, flag, origin, token, name]
             if cmd == "discover" && flag == "--endpoint" && token == "--token-env" =>
@@ -188,9 +207,14 @@ fn run(action: Action) -> Result<ExitCode, Error> {
             let report =
                 drive(async { tokio::time::timeout(DEADLINE, discovery::fetch(endpoint)).await })?
                     .map_err(|_| Error::DiscoveryDeadline)??;
-            report
-                .write(io::stdout().lock())
-                .map_err(Error::DiscoveryOutput)?;
+            printable::write(&report, io::stdout().lock()).map_err(Error::DiscoveryOutput)?;
+        }
+        Action::Observe(endpoint, session) => {
+            let report = drive(async {
+                tokio::time::timeout(DEADLINE, observe::fetch(endpoint, session)).await
+            })?
+            .map_err(|_| Error::ObservationDeadline)??;
+            printable::write(&report, io::stdout().lock()).map_err(Error::ObservationOutput)?;
         }
         Action::Prompt { endpoint, text } => {
             drive(async {
@@ -227,9 +251,13 @@ fn main() -> ExitCode {
                 Error::Status(service::Error::Deadline) => ExitCode::from(124),
                 #[cfg(target_os = "linux")]
                 Error::Status(_) => ExitCode::FAILURE,
-                Error::Deadline | Error::DiscoveryDeadline => ExitCode::from(124),
+                Error::Deadline | Error::DiscoveryDeadline | Error::ObservationDeadline => {
+                    ExitCode::from(124)
+                }
                 Error::Endpoint(_)
                 | Error::Communication(_)
+                | Error::Observation(_)
+                | Error::ObservationOutput(_)
                 | Error::DiscoveryOutput(_)
                 | Error::Local(_) => ExitCode::FAILURE,
             }
