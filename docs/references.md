@@ -7,6 +7,8 @@
 | ICR | 5d4c7980015c3b5730c408bcea0feebfc9ebddf2; dataset 66473e8ef9664e2fb0dcd40d825061e087084059 | Cargo.toml and lockfile; registry/mod.rs and resolution/{contract,mod,outcome}.rs; AGENTS.md, Knowledge states, snapshot, and attribution scripts. |
 | Norte Code | PR #39 frozen at be34c802cbc8921615887e015dd45b4d65ccf52d; read-only history | AGENTS.md; core store and commit; agent service/effects and request_projection; client replay_state; RAEP managed expired/workspace_scope, conformance/restart/quarantine; CLI service/test; architecture_check. |
 
+See the [Norte SDK reuse audit](norte-sdk-reuse.md) for the current inventory and the [supervision boundary](decision-0008-supervision-boundary.md) for the concrete lessons from Norte Code.
+
 ## Test the lessons without porting legacy code
 
 - store/commit and store_conformance demonstrate CAS and rejection without mutation. A3 preserves those invariants without exposing SQL, wire types, or Value. journal_recovery tests acceptance before streaming, reopening, missing head, and bounded handling of corruption. Persist generic effect facts rather than lists of names. Never report success after settlement fails.
