@@ -1,51 +1,52 @@
-# Decisión 0002: consulta del estado de una ejecución
+# Decision 0002: querying execution status
 
-Estado: propuesto como segundo corte después del PR #1; no es el cierre de
-W12. Reduce el alcance a una consulta real sobre una ejecución de una sesión
-abierta, sin adelantar las mutaciones, hooks, plugins ni nuevas políticas.
+Status: implemented in the PR #1 draft and verified as a read-only slice. It does not close W12.
+This slice queries a real execution in an open session without introducing
+mutations, hooks, plugins, or new policies.
 
-## Un dueño por frontera
+## One owner per boundary
 
-- El runtime conserva el snapshot y sus tipos de lifecycle, revisión y
-  uso. No incorpora registro, protocolo, dependencia de codecs ni un trait
-  nuevo para una sola consulta.
-- La composición privada del daemon expone `north.execution.status` versión
-  `1` con el `OperationRegistry` tipado de RAEP. Un DTO de entrada vacío
-  y cerrado y un DTO de salida concreto producen los schemas que aplica
-  RAEP. El core no interpreta nombres ni JSON. No hay acceso a texto,
-  credenciales, observaciones crudas ni información de otras ejecuciones.
-- RAEP es el único punto de descubrimiento y dispatch. Discover filtra por
-  alcance, Invoke pide Observe sobre un Execution ID exacto y el server
-  verifica que el recurso pertenezca al attachment de esa sesión. El host
-  revalida principal y recurso contra el contexto autorizado; no toma
-  un ID de sesión aportado en los argumentos como prueba de autoridad.
-- El adapter de persistencia hace la lectura bajo un snapshot transaccional:
-  propietario, scope, ejecución y sesión padre aún abierta. No reserva
-  escritura, consume eventos ni accede al proveedor. Una ejecución sin
-  sesión padre no se expone, aunque el consumidor embebido pueda verla.
+- The runtime owns the snapshot and its lifecycle, revision, and usage types.
+  A single query does not justify a registry, protocol, codec dependency,
+  or new trait in the runtime.
+- The daemon's private composition exposes version `1` of
+  `north.execution.status` through RAEP's typed `OperationRegistry`.
+  An empty, closed input DTO and a concrete output DTO define the schemas
+  that RAEP enforces. The core interprets neither names nor JSON. The
+  operation exposes no text, credentials, raw observations, or information
+  about other executions.
+- RAEP is the only discovery and dispatch boundary. Discover filters by
+  scope. Invoke requires Observe on the exact execution ID, and the server
+  checks that the resource belongs to the attached session. The host
+  revalidates the principal and resource against the authorized context.
+  A session ID supplied as an argument is not proof of authority.
+- The persistence adapter reads a transactional snapshot scoped by owner,
+  scope, execution, and an open parent session. It does not reserve a
+  write, consume events, or contact the provider. An execution without a
+  parent session is not exposed, even if an embedded consumer can see it.
 
-## Semántica y límite de autoridad
+## Semantics and authority boundary
 
-Una consulta aceptada devuelve su snapshot al punto de lectura, no una
-suscripción. Si el cierre de la sesión precede a ese punto, la lectura
-se rechaza. Si la consulta ya obtuvo el snapshot, cerrar posteriormente
-no retira el resultado. Una repetición con el mismo identificador de
-invocación puede devolver un recibo anterior, sujeto a los controles de
-RAEP; para solicitar una lectura nueva se usa un identificador nuevo.
-No extrapolar esto al fencing de acciones mutantes ni a revocación en
-caliente. No se anuncia capacidad adicional ni se cambia el wire.
+A successful query returns a snapshot as of the read, not a subscription.
+If the session closes before the read, the query is rejected. Closing the
+session after the query obtains its snapshot does not withdraw the result.
+Repeating the same invocation ID may return an earlier receipt, subject to
+RAEP's checks. Use a new invocation ID for a fresh read. These semantics do
+not establish fencing for mutating actions or live revocation. This slice
+advertises no additional capability and makes no wire changes.
 
-La revisión y los contadores preservan los valores enteros exactos de
-RAEP. La falta de un contador no significa cero. El estado no contiene
-códigos de proveedor, cursor de replay ni la causa privada de un fallo.
+Revisions and counters preserve RAEP's exact integer values. A missing
+counter is not zero. The status does not include provider codes, a replay
+cursor, or private details about the cause of a failure.
 
-## Evidencia requerida
+## Required evidence
 
-Con un peer oficial, comprobar descubrimiento autorizado, consulta tras
-un único Submit, coincidencia entre terminal y snapshot, rechazo de
-argumentos inesperados y de un recurso desde otra sesión, sin un segundo
-envío al proveedor. Verificar también localmente aislamiento por owner,
-estado tras cierre y ausencia de escritura. Un fixture tipado embebido
-corrobora que no se requiere Serde. El corte no acredita operaciones
-heterogéneas de producto, revocación activa, interacción protegida,
-discovery fuera del daemon local ni recuperación.
+Use an official peer to verify authorized discovery, a query following
+exactly one Submit, agreement between the terminal outcome and snapshot,
+and rejection of unexpected arguments and a resource from another session.
+Verify that none of this sends a second request to the provider. Also verify
+owner isolation, behavior after session closure, and the absence of writes
+locally. A typed embedded fixture confirms that Serde is not required.
+This slice does not establish heterogeneous product operations, live
+revocation, protected interactions, discovery outside the local daemon,
+or recovery.

@@ -1,4 +1,4 @@
-# Decisión 0003: a clean observer within a live retention window
+# Decision 0003: a clean observer within a live retention window
 
 **Status: implemented witness for a live window, not closure of W13.**
 Based on North `f3519caac4b629a48d34501d015effa7bb07a8c2` and RAEP

@@ -1,175 +1,92 @@
-# Ledger de aceptación
+# Acceptance ledger
 
-Cada resultado se vincula a commit exacto, comando reproducible, plataforma, versión/backend, resultado y límites. Ninguna fila verde por diseño, CI pendiente, librería aislada o ausencia de fallo. Estados: definido, revisado, implementado, verificado, bloqueado, no aplicable. En fase 0 W01–W23 quedan definidos exclusivamente; la prueba de dependencias se registra aparte, no cierra resultados de North.
+Tie each result to an exact commit, a reproducible command, the platform, version and backend, the outcome, and its limitations. Design approval, pending CI, an isolated library test, and the absence of a failure do not close a gate. States: defined, reviewed, implemented, verified, blocked, not applicable. Phase 0 defined W01–W23 only. Record dependency probes separately; they do not establish North's results.
 
-| ID | Gate y test discriminante | Evidencia que lo cerrará |
+| ID | Gate and discriminating test | Evidence required for closure |
 |---|---|---|
-| W01 | Alcance y ownership; workspace e interfaces sin productos históricos, cliente alternativo o plugins. | Inventario y revisión de APIs/executables; fixture no se instala. |
-| W02 | Investigación, comparaciones y decisiones antes de código; trazabilidad con fechas y fuentes. | Revisión independiente por SHA del contrato y todos los §§; pendientes con razón y mapa de etapa. |
-| W03 | Vocabulario, scopes e IDs explícitos; dos recursos con igual sufijo pero diferente ámbito no comparten estado. | Rustdoc, negativo de tipos y scoped storage. |
-| W04 | IDs, estados, errores y límites validados; fallos no se aplanan ni se reportan como terminal correcto. | Compile-fail de IDs cruzados, constructores invalidados, reuso de admisión; suites de aritmética y errores. |
-| W05 | Runtime embebible, grafo, único owner, sin dependencias prohibidas. | cargo metadata --locked, features/targets y standalone; mutaciones de fixture por alias, source, build/dev/target y duplicados. |
-| W06 | Norte SDK registral, configuración explícita, binding, streaming/límites, errores/parcial, continuity. | Exacto lock; binario con proveedor determinista y ruta live sólo cuando autorizada; truncado y evento tras Finish; binding alterno no lee continuity. |
-| W07 | ICR real: un binding/validación cambia por facts verificables; offline explícito; provenance y estados de conocimiento. | Resolver real a revisión fija, pruebas Known/Unknown/Disputed/Ambiguous y fecha/condición. Host deniega aún con soporte. Grafo final sin Git Norte. |
-| W08 | RAEP como única frontera, no parser/retry/cliente propio. | Official peer, carriers sólo si se anuncian; autenticación, error de incompatibilidad y vínculo principal+scope+sesión probado, no igualdad de ID crudo. |
-| W09 | Conformidad storage con memory fixture y durable por mismo trait; CAS, atomicidad, idempotencia, aislamiento y bounded reconciliation. | Dos backends, test determinista de un ganador, intento rechazado conserva estado, reopened exacto, fallo en cada frontera de escritura. |
-| W10 | Authority/fencing: grants revocables, leasing e interacción protegida, semántica de admisión. | Carreras con takeover mismo owner, detach, expiry, epoch, pérdida de fence, duplicado; resp sin evidencia rechazada; accepted-before no se convierte en duplicate. |
-| W11 | Lifecycle, cancelación, supervisión, shutdown; efecto externo incierto no se reintenta. | Carreras cancel/terminal, shutdown/admission, fallo durable antes y después de intención/resultado; no actividad post-shutdown sin clasificación. |
-| W12 | Inputs/outputs heterogéneos, tercera operación sin editar core/CLI, capabilities autorizadas, operaciones y vistas sin motor paralelo. | Fixtures estáticas tipadas y descubrimiento/invocación pública; lectura revocada, escritura limitada e interacción correlacionada, schema del tipo efectivo. |
-| W13 | Recovery canon, replay, fresh client, gap honesto, ningún resubmit. | Procesos separados y estado CLI independiente; abrupt restart en múltiples ventanas; ACK ≤6 si se reciben 8 posiciones y sólo se aplican 6; prueba del caso retenido y del gap; test extiende el freeze, no recicla mismo cursor. |
-| W14 | Observabilidad y accounting bounded sin PII ni acumulación de snapshots. | Fixture de usage final/parcial, ausencia ≠ cero, identidad por attempt, secretos no aparecen en logs/Debug. |
-| W15 | Daemon/CLI efectivos, administración local segura tras reinicio, servicio no equivale a HTTP 200 o PID. | Binarios reales, profile vacío, readiness autenticada, servicio equivocado/remote/PID reciclado rechazados, stdout/exit efectivos. |
-| W16 | Integración completa: build/streaming/ICR/operaciones/seguridad/recovery/shutdown/instalación. | Matriz completa e inspección independiente por SHA; runner dinámico no sustituye el composition root. |
-| W17 | Performance reproducible: auth/admisión/store/proyección/delivery separados de latencia del proveedor. | Cold/warm, p50/p95/p99, rate/bytes/memoria/activas bajo saturación; fixture, plataforma y límites registrados. Sin microbenchmark presentado como mejora end-to-end. |
-| W18 | Docs públicas y ejemplos verificables, configuración/schemas/help derivados. | Rustdoc con ejemplos ejecutados, generación limpia, links, normativa vs implementación. |
-| W19 | Git/identidad/merge; mensajes completos y configuración humana sin manipular. | Validar author/committer, staged message y todos los commits; revisión y CI de SHA exactos, merge y post-CI, eliminación segura sólo dentro de North. |
-| W20 | Punto único de verificación/CI, cargo lints, versiones/lock/licencias/source/distribución. | fmt/clippy/test/docs/no-default/MSRV/deny/machete, instalación limpia y checks de grafo; CI por SHA y fixtures negativos. |
-| W21 | Generic-first sin JSON dinámico propio, sin roundtrip para tipos conocidos. | Positivo: consumer sin Serde y tercera operación sin cambiar core/CLI. Compile-fail: IDs/input de tipo incompatible; lints fallan con macros, aliases o inferencia de JSON. Errores en ejecución: DTO inválido o payload fuera de límites antes de efectos. Rustdoc y revisión de listas exactas de adapter. |
-| W22 | Asincronía, ownership y límites efectivos. | Tests de bytes/item/traversal/tiempo/concurrencia/backpressure y ámbito independiente; task join y deadline monotónico. |
-| W23 | Rust/source quality; sin silenciamiento, abandono, API más amplia para tests, ni archivos fuera de control. | lints heredados; pruebas negativas de checker para omitir herencia/renombrar/exención vencida; pedantic, auditoría y métricas revisadas. |
+| W01 | Scope and ownership: no historical products, alternate clients, or plugins in the workspace or interfaces. | Inventory and review APIs and executables; confirm fixtures are not installed. |
+| W02 | Research, comparisons, and decisions precede code; traceability includes dates and sources. | Independent review of the exact contract SHA and every source section; explain open items and map them to phases. |
+| W03 | Explicit vocabulary, scopes, and IDs; two resources with the same suffix but different scopes do not share state. | Rustdoc, compile-fail coverage for distinct types, and scoped storage tests. |
+| W04 | Validate IDs, states, errors, and limits. Do not flatten failures or report them as successful terminal states. | Compile-fail tests for mixed IDs, invalid constructors, admission reuse, and arithmetic and error suites. |
+| W05 | Embeddable runtime, dependency graph, one owner, and no forbidden dependencies. | `cargo metadata --locked`, features and targets, and standalone embedding; mutation tests for dependency aliases, sources, build/dev/target edges, and duplicates. |
+| W06 | Norte SDK from crates.io, explicit configuration, binding, streaming and limits, errors and partial results, and continuity. | Exact lockfile; binary test with a deterministic provider and live route only when authorized; truncation and events after Finish; a different binding cannot read continuity. |
+| W07 | Real ICR: verifiable facts change binding or validation; explicit offline behavior, provenance, and knowledge states. | Real resolver at a pinned revision; tests for Known, Unknown, Disputed, and Ambiguous, including dates and conditions. The host can still deny supported actions. No Git-sourced Norte in the final graph. |
+| W08 | RAEP is the only protocol boundary. No custom parser, retry mechanism, or client. | Official peer; test only advertised carriers, authentication, incompatible peers, and actual principal/scope/session binding rather than raw ID equality. |
+| W09 | Memory and durable adapters run the same supervisor, lifecycle, and authorization using one semantic store contract. Atomic admission, CAS, settlement, and bounded recovery where supported. | Run the same inference and admission conformance through Memory and SQLite with no alternate production path. Prove a deterministic single winner, unchanged state on rejection, fault handling at write boundaries, exact reopen for durable storage only, and no durable capability on Memory. Audit external JSONL feasibility without adding a backend dependency to the runtime. |
+| W10 | Authority and fencing: revocable grants, leases, protected interactions, and admission semantics. | Deterministic races covering same-owner takeover, detach, expiry, epoch changes, fence loss, and duplicates; reject replies without evidence and never duplicate previously admitted work. |
+| W11 | Lifecycle, cancellation, supervision, and shutdown. Never retry an indeterminate external effect. | Cancel versus terminal and shutdown versus admission races; durable failure before and after intent and outcome; classify any activity left at shutdown. |
+| W12 | Heterogeneous inputs and outputs, a third operation without core or CLI edits, authorized capabilities, and no parallel engine for operations or views. | Static typed fixtures; public discovery and invocation; revoked read, bounded write, correlated interaction, and schema derived from the effective type. |
+| W13 | Canonical recovery, replay, a fresh client, explicit gaps, and no resubmission. | Separate processes and independent CLI state; abrupt restarts at distinct boundaries; ACK ≤6 after receiving 8 positions but applying only 6; retained and gap cases; extend the frozen test rather than reusing the same cursor. |
+| W14 | Bounded observability and accounting without PII or snapshot accumulation. | Final and partial usage fixtures, absence distinct from zero, identity per attempt, and no secrets in logs or Debug output. |
+| W15 | Working daemon and CLI, safe local administration after restart; an HTTP 200 or PID does not establish service identity. | Real binaries, empty profile, authenticated readiness, rejection of a wrong or remote service and reused PID, and correct stdout and exit behavior. |
+| W16 | Full integration: build, streaming, ICR, operations, security, recovery, shutdown, and installation. | Complete matrix and independent review at the exact SHA; a dynamic runner does not replace the composition root. |
+| W17 | Reproducible performance measurements: separate authentication, admission, storage, projection, and delivery from provider latency. | Cold and warm runs; p50/p95/p99, rates, bytes, memory, and active work under saturation; record fixtures, platform, and limits. Do not present a microbenchmark as an end-to-end improvement. |
+| W18 | Public documentation and verifiable examples; configuration, schemas, and help derived from contracts. | Executed Rustdoc examples, clean regeneration, valid links, and a clear distinction between requirements and implementation. |
+| W19 | Git, identity, and merge hygiene: complete messages and unmodified human identity. | Verify author and committer, staged message, and all commits; exact-SHA review and CI, merge and post-merge CI, and safe cleanup within North only. |
+| W20 | Single verification and CI entry point; Cargo lints, versions, lockfile, licenses, sources, and distribution. | Formatting, Clippy, tests, docs, no-default-features, MSRV, cargo-deny, cargo-machete, clean installation, and graph checks; exact-SHA CI and negative fixtures. |
+| W21 | Generic-first without North-owned dynamic JSON or round-trips for known types. | Positive: consumer without Serde and a third operation without core or CLI changes. Compile-fail for incompatible IDs or input types; lints catch macros, aliases, and inferred JSON. Invalid DTOs or oversize payloads fail before effects. Rustdoc and review of the exact adapter allowlists. |
+| W22 | Async ownership and effective limits. | Tests for bytes, items, traversal, time, concurrency, backpressure, and scope isolation; task joins and monotonic deadlines. |
+| W23 | Rust source quality: no silencing, abandonment, test-driven API widening, or unchecked files. | Inherited lints; checker negatives for missing inheritance, renames, and expired exemptions; pedantic Clippy, audit, and reviewed metrics. |
 
-## Evidencia del primer corte, no aceptación final
+## First-slice evidence, not final acceptance
 
-La revisión para fase 1 tiene un alcance deliberadamente menor que el candidato.
-Identidad exacta y CI constan en el PR que integra este corte.
+The phase 1 review covers less than the candidate. The integration PR records the exact revision and CI.
 
-| Gates parciales | Escenario observado | Reproducción |
+| Partial gates | Observed scenario | Reproduction |
 |---|---|---|
-| W04, W05, W20 | Rust 1.89.0 y estable en Linux; límites de dependencias sobre metadata resuelta, un Norte en crates.io, Rustdoc y Clippy estricto. | `sh scripts/verify.sh` en un checkout limpio. |
-| W06, W07, W08, W15 | Procesos reales: en modo explícito y modo ICR conocido, un prompt cruza RAEP WS y el SDK, emite UTF-8 antes del terminal, y no se vuelve a enviar. Bearer inválido y binding ICR diferente se rechazan. | `python3 tests/first_inference.py` y `python3 tests/first_inference.py --icr`; proveedor SSE local determinista, no live. |
-| W09, W11, W14 | Mismo contrato ejercitado con fixture y SQLite, CAS, fallo antes del efecto, recibo bajo saturación, huérfano sin espera infinita, observaciones acotadas, ciclos de inicio y cierre y usage tardío/parcial. | `cargo test --workspace --locked`. Store reabre filas reales, no acredita que el journal de RAEP sobreviva al proceso. |
-| W13 parcial | Cliente oficial recibe 8, confirma 6 y envía ACK 6; el hueco deja explícita la pérdida y la reconexión solicita 6 sin resubmit. | `cargo test --locked -p north-cli --test ack_boundary`; carrier tipado de prueba, no bootstrap tras reinicio. |
+| W04, W05, W20 | Rust 1.89.0 and stable on Linux; resolved metadata enforces dependency boundaries, a single crates.io Norte source, Rustdoc, and strict Clippy. | `sh scripts/verify.sh` in a clean checkout. |
+| W06, W07, W08, W15 | With real processes in explicit mode and known ICR mode, a prompt crosses RAEP WebSocket and the SDK, emits UTF-8 before the terminal outcome, and is not resubmitted. Invalid bearer and mismatched ICR binding are rejected. | `python3 tests/first_inference.py` and `python3 tests/first_inference.py --icr`; deterministic local SSE provider, not live. |
+| W09, W11, W14 | Same storage contract with a fixture and SQLite: CAS, failure before effect, receipts under saturation, bounded orphan handling and observations, startup and shutdown, and late or partial usage. | `cargo test --workspace --locked`. Reopening actual store rows does not establish RAEP journal survival across processes. |
+| W13 | The official client receives 8 positions, applies 6, and sends ACK 6; the gap makes loss explicit and reconnection requests position 6 without resubmission. | `cargo test --locked -p north-cli --test ack_boundary`; typed test carrier, not post-restart bootstrap. |
 
-## Segundo test discriminante de W13
+**W05 / W11 implementation gap:** The concrete supervisor is still implemented in the daemon crate and depends on its SQLite store and provider composition. A storage trait and a standalone core build do not demonstrate an embeddable supervised runtime. W05 therefore remains open, and daemon evidence for W11 does not establish independent embedding.
 
-El proceso productor y un observador nuevo, sin cursor previo, aplican los
-mismos siete eventos durante una ventana retenida. Tras ACK del observador,
-otro proceso recibe una discontinuidad correlacionada y ningún dato.
-Credencial inválida no accede al replay. El proveedor local sólo recibe la
-solicitud original. Reproducir con
-`python3 tests/first_inference.py --status-peer --recovery-peer` después del
-build en Linux; comandos, alcance y límites en
-[Decisión 0003](decision-0003-live-retention.md). No cierra W13.
+## Retained replay and a gap (W13, partial)
 
-## Descubrimiento desde la CLI (W12 parcial)
+The producer and a fresh observer with no prior cursor apply the same seven events within the retention window. After the observer acknowledges them, another process receives a correlated gap and no data. An invalid credential cannot access replay. The local provider receives only the original request. After building on Linux, run `python3 tests/first_inference.py --status-peer --recovery-peer`. See [Decision 0003](decision-0003-live-retention.md) for commands, scope, and limitations. This does not close W13.
 
-`python3 tests/discovery_foreground.py` ejercita ambos binarios en Linux.
-La credencial inválida se rechaza sin stdout; la credencial de diagnóstico
-ve el agente público sin contratos de operación; el propietario recibe el
-descriptor autorizado de estado v1, de lectura y limitado a ejecuciones.
-No se abre una conexión con el proveedor ni se crea una sesión. La CLI
-sólo imprime un documento acotado a partir de los tipos RAEP oficiales;
-el campo negociado es la intersección de la oferta de esa conexión.
-No prueba invocación genérica, revocación viva ni interacciones protegidas.
+## CLI discovery (W12, partial)
 
-## Lectura retenida desde la CLI (W13 parcial)
+`python3 tests/discovery_foreground.py` runs both binaries on Linux. An invalid credential is rejected without stdout. The diagnostic credential sees the public agent but no operation contracts; the owner receives the authorized v1 status descriptor, which is read-only and scoped to executions. No session is created and no provider connection opens. The CLI prints a bounded document from official RAEP types; negotiated capabilities are the intersection for that connection. This does not verify generic invocation, live revocation, or protected interactions.
 
-`python3 tests/first_inference.py --status-peer --recovery-peer` comprueba
-que dos invocaciones independientes de `north observe` leen el mismo
-prefijo visible desde el origen, sin tomar el control ni reclamar eventos.
-El fixture rechaza credenciales inválidas, una sesión inexistente y el
-origen después de que otro cliente autoriza su reclamación. No hay nuevos
-POST al proveedor por observar. El resultado es una proyección de texto
-y estados, no todos los eventos ni recuperación entre arranques.
+## Retained reads through the CLI (W13, partial)
 
-## Reinicio del host y exclusión modelada (W13 parcial)
+`python3 tests/first_inference.py --status-peer --recovery-peer` checks that two independent `north observe` invocations read the same visible prefix from the origin without taking control or reclaiming events. The fixture rejects invalid credentials, a nonexistent session, and reading from the origin after another client authorizes reclamation. Observation adds no provider POST. The output is a projection of text and states, not every event or recovery across daemon starts.
 
-En Linux, dos salidas de proceso omiten el cierre ordenado. El supervisor
-real reabre SQLite: un trabajo admitido sin Start queda Cancelled; los
-que ya hicieron Start, cancelaban o enviaron un fragmento de texto quedan
-Indeterminate. Se conservan recibos, IDs, texto UTF-8 y observaciones
-canónicas. Sólo el trabajo nuevo origina una solicitud SSE local y
-ninguno de los reintentos abre otra conexión al proveedor. Reproducir con
-`cargo test --locked -p north-daemon --bin northd process_lease_and_crash_recovery`.
+## Host restart and modeled exclusion (W13, partial)
 
-`cargo test --locked -p north-daemon --test recovery_bridge` prueba en SQLite
-desechable exclusión atómica entre sellado y admisión, avance de fence,
-rechazo de tickets de otro propietario, ámbito o sesión incluso con
-identidades colisionantes, y rollback del marcador si falla la escritura
-del recibo. Son transacciones del **fixture**, no un journal RAEP ni una
-migración de producción. Véase el [diseño propuesto](decision-0006-durable-recovery-draft.md).
-La prueba del supervisor usa claves de dominio, no un cliente RAEP que
-recupere después del reinicio; esa parte de W13 sigue abierta.
+On Linux, two process exits bypass graceful shutdown. The real supervisor reopens SQLite: work admitted without Start becomes Cancelled; work that had started, was being cancelled, or emitted partial text becomes Indeterminate. Receipts, IDs, UTF-8 text, and canonical observations survive. Only new work yields a local SSE request; none of the retries opens a new provider connection. Run `cargo test --locked -p north-daemon --bin northd process_lease_and_crash_recovery`.
 
-## Conformidad y reinicio RAEP aislados (W13 parcial)
+`cargo test --locked -p north-daemon --test recovery_bridge` checks atomic ordering of sealing and admission, advancement of the fence, rejection of tickets from another owner, scope, or session even with colliding identities, and marker rollback when receipt insertion fails. These transactions belong to the disposable SQLite **fixture**, not a RAEP journal or a production migration. See the [proposed design](decision-0006-durable-recovery-draft.md). The supervisor test uses domain keys, not a RAEP client recovering after restart.
 
-`cargo test --locked -p north-daemon --bin northd store::journal_fixture::port`
-ejecuta la suite de almacenamiento del RAEP fijado y la prueba en dos
-procesos. Una ejecución terminada con el host y el SDK reales deja siete
-eventos y su checkpoint antes de salir sin cierre ordenado. El proceso
-nuevo, que recibe sólo el ID de sesión, rechaza primero el lease ajeno vivo.
-Tras avanzar el reloj de prueba hasta su vencimiento exacto, conserva el
-stream e iguala los siete envelopes tipados con un token mayor; el
-anterior se rechaza. No se llama al puerto de ejecución en el segundo
-proceso y el proveedor SSE local recibe una sola solicitud total.
+## Isolated RAEP conformance and restart (W13, partial)
 
-Se prueba el dispatcher RAEP, no el carrier WebSocket ni la CLI tras ese
-reinicio. Son dos bases desechables y sólo el caso de ejecución terminada.
-No acreditan admisión atómica entre journal y host ni recuperación durante
-inferencia. La composición de producción no anuncia DurableRecovery.
+`cargo test --locked -p north-daemon --bin northd store::journal_fixture::port` runs the pinned RAEP storage conformance suite and process tests. In the completed-stream case, the real host and SDK leave seven events and their checkpoint before abrupt exit. The new process receives only the session ID and first rejects takeover of the live lease. After advancing the test clock to the exact expiry, the process retains the stream and reproduces all seven typed envelopes under a higher token. It rejects the old token. No call reaches the execution port in the second process, and the local SSE provider receives one request in total.
 
-## Caída entre reserva y admisión (W13 parcial)
+That completed-stream case exercises the RAEP dispatcher with two disposable databases, not the WebSocket carrier or CLI after restart. It does not establish atomic admission across the journal and the host or recovery during inference. Production does not advertise DurableRecovery.
 
-En Linux, `cargo test --locked -p north-daemon --bin northd pre_admit::`
-ejecuta dos procesos contra el formato desechable NRBF/1. El primer
-proceso sale con el Submit reservado por RAEP y con su marca durable,
-pero antes de llamar al host y sin fila de ejecución. Después del
-vencimiento controlado del lease, un observador nuevo provoca la
-reconciliación por el dispatcher oficial: el host prueba que ese Submit
-no se inició y lo rechaza. Reenviar su clave no crea trabajo; una
-invocación distinta con idéntico mensaje termina con una única llamada al
-proveedor SSE de prueba y la única fila de ejecución. El oráculo del
-proceso padre no observa ninguna solicitud antes de la invocación nueva.
+## Crash between reservation and admission (W13, partial)
 
-Esta prueba usa una conexión SQLite compartida entre el journal y el
-host privado de prueba. No verifica un reinicio durante inferencia,
-reconexión WebSocket tras la caída, cierre durable, reloj real, migración
-ni activación de DurableRecovery en producción.
+On Linux, `cargo test --locked -p north-daemon --bin northd pre_admit::` runs two processes against the disposable NRBF/1 format. The first exits with a RAEP Submit reservation and durable marker, before calling the host and without an execution row. After controlled lease expiry, a fresh observer triggers reconciliation through the official dispatcher. The host proves that Submit never started and rejects it. Repeating its key creates no work; a distinct invocation with the same message results in one request to the SSE fixture and the only execution row. The parent observes no provider request before the new invocation.
 
-## Caída con inferencia en curso (W13 parcial)
+The test shares one SQLite connection between the journal and the private test host. It does not verify restart during inference, WebSocket reconnection after the crash, durable close, real-clock lease behavior, migration, or production DurableRecovery.
 
-`cargo test --locked -p north-daemon --bin northd in_flight::` usa el
-mismo formato de prueba y dos procesos Linux. El proveedor SSE de prueba
-entrega sólo `café ` y deja el socket abierto. El primer proceso confirma
-que la aceptación, el prefijo de cuatro eventos y su cursor ya están
-guardados, y sale sin cierre ordenado. Un observador nuevo recupera
-exactamente los cuatro eventos y recibe el cierre del mensaje y un
-resultado indeterminado, con la misma ejecución y sin duplicar el texto.
-La reapertura no vuelve a llamar al puerto Submit, la misma solicitud
-conserva su ID de ejecución y el proveedor recibe una sola solicitud.
+## Crash during inference (W13, partial)
 
-La recuperación del corte anterior, entre el commit del host y
-`Accepted` de RAEP, tiene una prueba transaccional aparte. No es otro
-reinicio de proceso. Ninguno verifica la reconexión por el transporte
-real ni habilita la recuperación en producción.
+`cargo test --locked -p north-daemon --bin northd in_flight::` uses the same fixture format and two Linux processes. The SSE fixture emits only `café ` and leaves the socket open. The first process confirms that acceptance, the four-event prefix, and its cursor have been stored, then exits abruptly. A fresh observer retrieves exactly those four events and receives the message closure and an indeterminate outcome for the same execution without duplicating text. Reopen does not call the Submit port again; the same request preserves the execution ID and the provider receives one request in total.
 
-## Comprobación local de W15
+A separate transaction test exercises the earlier crash window between host commit and RAEP Accepted. It is not another process-restart test. These results do not establish reconnection through the real transport or enable production recovery.
 
-En Linux, la CLI real comprueba el arranque esperado por RAEP con una
-credencial sólo de descubrimiento. Distingue un arranque distinto, un
-localizador inactivo y un listener que no contesta; no repite la inferencia
-al reiniciar. Reproducir con `python3 tests/local_service.py` después del
-build. Véanse alcance y límites en la
-[Decisión 0004](decision-0004-local-service.md). No acredita distribución
-ni sustitución del localizador durante un descubrimiento exitoso.
+## Local service check (W15, partial)
 
-## Verificación de instalación y medición (parciales)
+On Linux, the real CLI verifies the expected launch via RAEP with a discovery-only credential. It distinguishes another launch, a stale locator, and an unresponsive listener. Restart does not repeat inference. After building, run `python3 tests/local_service.py`. See [Decision 0004](decision-0004-local-service.md) for scope and limitations. This does not establish distribution or correct behavior when the locator is replaced during successful discovery.
 
-- W20: instalación temporal de ambos binarios desde un árbol Git, con
-  build Linux de prueba y dependencias bloqueadas en caché. Ejercitados
-  selección explícita/ICR y estado local. No prueba una caché vacía,
-  distribución ni licencias para publicar.
-- W17: 100/100 muestras calientes para cada espera simulada de 0 y 50 ms
-  (5 muestras frías y 5 de calentamiento adicionales por serie). Esto
-  verifica el procedimiento en Debug, no fija un criterio de rendimiento
-  Release ni estima los costes del proveedor.
+## Installation and measurement (partial)
 
-- W17: caso concurrente con dos solicitudes retenidas y una tercera
-  rechazada sin enviar al proveedor ni crear una ejecución. Ambas
-  originales terminan y una solicitud nueva entra con el mismo daemon.
-  El rechazo aún es `BackendFailure`; no verifica fairness, throughput
-  concurrente ni un contrato de error específico de capacidad.
+- W20: Both binaries were installed temporarily from a Git tree, using a Linux test build with locked, cached dependencies. Explicit and ICR selection and local status were exercised. This does not cover an empty cache, distribution, or license clearance for publication.
+- W17: 100/100 warm samples each at simulated waits of 0 and 50 ms, with 5 cold samples and 5 additional warmup runs per series. This verifies the procedure in Debug; it does not set a Release performance threshold or estimate provider costs.
+- W17: With two concurrent requests held, the third is rejected without a provider request or an execution row. Both originals finish and the same daemon accepts fresh work. The rejection is still `BackendFailure`; the test does not establish fairness, concurrent throughput, or a capacity-specific error contract.
 
-Comandos, condiciones y límites en [Verificación](verification.md).
+See [Verification](verification.md) for commands, conditions, and limitations.
 
-No acreditado: I/O de proveedor live, distribución para otras plataformas, operaciones heterogéneas públicas completas, revocación en vivo, fencing de interacciones protegidas, recovery RAEP durable, bootstrap después de retención y administración del ciclo de servicio más allá de la CLI foreground en Linux. W10, W12, W13, W16 y los gates de candidato correspondientes siguen abiertos.
+Unverified: live provider I/O, distribution on other platforms, complete public heterogeneous operations, live revocation, protected interaction fencing, durable RAEP recovery, bootstrap after a retention gap, and service lifecycle administration beyond the foreground CLI on Linux. W10, W12, W13, W16, and the remaining candidate gates are open.

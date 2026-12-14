@@ -1,36 +1,34 @@
-# Instalación local y mediciones reproducibles
+# Local installation and reproducible measurements
 
-Estos procedimientos complementan `sh scripts/verify.sh`, no sustituyen
-la revisión independiente ni los checks del SHA integrado.
+These procedures complement `sh scripts/verify.sh`. They do not replace
+independent review or checks against the exact merged commit.
 
-## Instalación desde el árbol Git
+## Install from the Git tree
 
-En Linux, con el toolchain y las dependencias bloqueadas ya presentes en
-la caché de Cargo:
+On Linux, with the toolchain and locked dependencies already in Cargo's cache:
 
 ```sh
 sh scripts/check_install.sh <commit>
 ```
 
-La comprobación extrae sólo archivos versionados. Compila desde ese árbol
-sin repo vecino ni credenciales de GitHub en el entorno del proceso, instala
-`north` y `northd` en el mismo prefijo temporal, y ejercita esos dos
-ejecutables con selección explícita, ICR y estado local. Borra el material
-temporal al terminar. La prueba de estado usa además un directorio temporal bajo un
-HOME privado. El daemon y la CLI se comprueban juntos: el comando
-foreground encuentra el daemon instalado a su lado.
+The check extracts only tracked files. It builds from that tree without a
+neighboring checkout or GitHub credentials in the process environment,
+installs `north` and `northd` into the same temporary prefix, and exercises
+both executables with explicit selection, ICR, and local state. It removes
+temporary files on completion. The state check also uses a temporary directory
+under a private HOME. The CLI and daemon are verified together: the foreground
+command finds the daemon installed alongside the CLI.
 
-Esto no prueba bootstrap de una caché vacía ni elimina la necesidad
-de obtener el ICR privado por una vía autorizada. Tampoco es un artefacto
-de publicación: usa un build de prueba, Linux, una caché local y un
-proveedor simulado. Distribución, inventario de licencias y plataformas
-adicionales quedan como gates independientes.
+This does not verify bootstrapping from an empty cache or remove the need for
+authorized access to the private ICR source. It is not a release artifact: the
+check uses a test build, Linux, a local cache, and a simulated provider.
+Distribution, license inventory, and additional platforms are separate gates.
 
-## Medición serial del CLI y daemon
+## Serial CLI and daemon measurements
 
-Construye antes de medir y registra el commit, la configuración y el perfil.
-No midas simultáneamente con builds, otras pruebas o actividad de disco que
-distorsione la muestra. Ambos procesos hablan con un proveedor SSE local.
+Build before measuring and record the commit, configuration, and build profile.
+Do not measure while builds, other tests, or disk activity could skew the
+sample. Both processes use a local SSE provider.
 
 ```sh
 cargo build --release --workspace --locked
@@ -38,39 +36,38 @@ python3 tests/benchmark_foreground.py --samples 100 --delay-ms 0
 python3 tests/benchmark_foreground.py --samples 100 --delay-ms 50
 ```
 
-El objetivo de variar la espera es distinguir la latencia introducida por
-el proveedor simulado, no deducir un coste de North restando percentiles.
-Los intervalos brutos son: inicio de la CLI a recepción del POST, del POST
-hasta justo antes de escribir el primer texto, de ese instante al primer
-stdout, y desde antes de escribir el bloque SSE final hasta que el padre
-observa la salida de la CLI. El total y TTFT se registran
-separadamente. El primer intervalo mezcla proceso, RAEP, admisión, escritura
-y SDK; no permite asignar una cifra a cada parte.
+Vary the simulated provider's delay to distinguish its latency. Do not
+subtract percentiles to estimate North's overhead. The raw intervals are CLI
+startup to POST receipt, POST receipt to just before the first text write,
+that point to the first stdout, and the point just before the final SSE block
+write to when the parent observes the CLI exit. Total time and time to first
+token are recorded separately. The first interval combines process startup,
+RAEP, admission, writes, and SDK activity. It does not isolate any of them.
 
-El informe JSON incluye hashes de ejecutables y lock, plataforma y origen de
-muestra, memoria pico del daemon, tamaño e integridad del SQLite, errores y
-denominadores, y percentiles nearest-rank separados por fase. Una ejecución
-fría reinicia daemon y base, no la caché del sistema; cada muestra caliente
-todavía inicia otra CLI y conexión. Las tasas se basan en tiempo acumulado
-de llamadas seriales exitosas. No equivalen a throughput bajo saturación.
-Para reproducir un fallo, empieza con `--samples 2 --target target/debug`
-después de `cargo build --workspace --locked`. La prueba no manda datos a un
-proveedor real, no estima coste monetario, y no acredita carga concurrente ni
-recuperación bajo saturación. Para esas afirmaciones hacen falta otros testigos.
+The JSON report includes executable and lockfile hashes, platform and sample
+source, peak daemon memory, SQLite size and integrity, error counts and
+denominators, and separate nearest-rank percentiles for each phase. A cold run
+restarts the daemon and database, not the OS cache. Each warm sample still
+launches another CLI and connection. Rates use the accumulated time of
+successful serial calls and do not measure throughput under saturation.
+To reproduce a failure, start with `--samples 2 --target target/debug` after
+`cargo build --workspace --locked`. The test sends no data to a live provider,
+does not estimate monetary cost, and does not establish concurrent load or
+recovery under saturation. Those claims need separate tests.
 
-## Admisión bajo saturación (W17 parcial)
+## Admission under saturation (partial W17)
 
 ```sh
 cargo build --workspace --locked
 python3 -B tests/saturation_foreground.py --target target/debug
 ```
 
-El fixture bloquea el proveedor SSE local después de recibir ambas
-solicitudes, sin emitir bytes de respuesta. Con dos plazas ocupadas, la
-tercera CLI debe salir sin texto antes de liberar el proveedor. Al
-liberarlo, ambas completan y una cuarta solicitud sigue progresando en el
-mismo daemon. Hay tres POST y tres ejecuciones SQLite completadas, no
-cuatro. El status del tercero es el error RAEP genérico `BackendFailure`,
-no una categoría propia de saturación. Es una comprobación de capacidad y
-progreso de este corte en Linux; no mide un límite de throughput, fairness,
-memoria concurrente o recuperación después de un fallo.
+The fixture holds both requests at the local SSE provider without sending
+response bytes. With two slots occupied, the third CLI invocation must exit
+without text before the provider is released. On release, both executions finish
+and a fourth request makes progress on the same daemon. There are three POSTs
+and three completed SQLite executions, not four. The third invocation returns
+the generic RAEP error `BackendFailure`, not a dedicated saturation category.
+This checks capacity enforcement and progress for this Linux slice. It does not
+measure maximum throughput, fairness, concurrent memory use, or recovery after
+failure.

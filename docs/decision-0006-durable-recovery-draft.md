@@ -11,12 +11,25 @@ See [§§24–27, 52](mandate/00-fundacion.md), [§§104–106](mandate/01-rust-
 ## Decision and scope
 
 Implement the existing `raep_ports::DurableSessionJournal` in the daemon
-adapter, **not** a second replay engine or a journal in north-runtime. One
-physical private database for atomic exclusion, separate typed records and
-owners. RAEP owns stream positions, protocol receipts, interaction claims
-and replay. North owns execution, effect admission, lifecycle, usage and
-observations. One cooperating local daemon, one owner and scope, current
-text Submit; no distributed failover, automatic continuation or new client.
+adapter, **not** a second replay engine or a journal in north-runtime.
+RAEP owns stream positions, protocol receipts, interaction claims, retention,
+and replay. North owns execution identity, authorized admission, revision
+CAS, settlement, usage, and canonical observations. Both keep separate typed
+contracts, even when an adapter stores them together. The required guarantee
+is recoverable exclusion between fresh admission and sealing, not a physical
+database layout. One private SQLite file and transaction implement that
+guarantee in the disposable witness below; they are not port requirements.
+
+Memory, durable domain storage, and durable RAEP recovery are distinct
+capabilities. Memory supports the same supervisor, lifecycle, and authority but
+only commits for the life of the process. A durable domain store must preserve
+its receipts, causal state transitions, and recovery data. Installing a durable
+RAEP journal requires the independent RAEP contract and a coordinated admission
+boundary that proves the original effect was admitted, excluded, or still
+unknown. Do not advertise this capability from host durability alone. The
+current proposal covers one cooperating local daemon, one owner and scope,
+and text Submit only, without distributed failover, automatic continuation,
+or a new client.
 
 North `wire.rs::prepare` currently installs a volatile server. RAEP
 `raep-server/src/server.rs::with_durable_journal` adds DurableRecovery to
@@ -61,22 +74,21 @@ private composition first. No upstream change is necessary for this scope.
    recovery. Also seal on `mark_operation_indeterminate`, including live
    settlement failures, and before reclaim of uncertain work. No transition
    back to in-flight, including direct retry, may mint a second fresh marker.
-3. **Reconcile before dispatch.** Route durable Submit through a private
-   daemon gate, not the unrestricted queue. Recheck host access, open
-   session, exact operation, original binding and applicable fence. A
-   sealed or consumed marker takes the lookup-only path regardless of
-   capacity. A fresh candidate may enqueue a typed admission ticket, not
-   permission to start. Never read a marker then independently admit.
-4. **Single writer decision.** In one immediate transaction recheck ticket,
-   exact identities, grant, lease, generation, pending reservation and
-   marker. Reuse `store.rs::lookup` (including `records::load`) and the
-   existing open-session and uniqueness constraints. Exact receipt returns
-   the original execution, never Fresh, including when saturated. If no
-   receipt and still fresh, atomically consume the marker, insert the
-   domain receipt and Admitted row and bind the execution to the marker.
-   Only this committed Fresh result may enter the existing worker.
-   `supervisor/execution.rs::begin` still requires revision CAS to Start
-   before provider I/O. No transaction spans a future or external I/O.
+3. **Reconcile before dispatch.** Pass the original authorized context to
+   the adapter behind the single supervisor admission boundary. Recheck
+   host access, open session, exact operation, original binding, and
+   applicable fence. A sealed or consumed marker takes the lookup-only
+   path regardless of capacity. A queued candidate carries evidence, not
+   permission to start. Never read a marker and then independently admit.
+4. **Single writer decision.** In one authoritative commit evaluate the
+   exact identities, grant, lease, generation, pending reservation, and
+   marker. Honor the same open-session and uniqueness semantics as domain
+   admission. An exact receipt returns the original execution, never Fresh,
+   including when saturated. If no receipt exists and the proof is fresh,
+   consume it atomically with the domain receipt and the Admitted execution.
+   Only committed Fresh reaches the worker. The worker must still win the
+   revision CAS to Start before I/O. Do not hold a writer guard across an
+   arbitrary future or network call.
 5. **Exclusion.** If sealing wins against a queued candidate it cannot
    insert. With a sealed unused marker, verified original namespace,
    permanent admission rows, no bypass or prior consumption and an exact
@@ -98,14 +110,36 @@ Same key with changed semantics conflicts. A **different** authorized
 invocation with identical text has a different marker and may run once.
 Reconciliation of the old key cannot take its receipt or suppress it.
 
-No public `Store` change: factor transaction-local lookup and insertion
-from `SqliteStore::admit`. The private adapter can call these inside a
-guarded `SqliteStore::transaction`. Keep `Store::receipt` read-only. Use
-the existing blocking access boundary, file lease and bounded supervisor.
-No alternative path may write this daemon's scoped admissions. Independent
-databases lacking equivalent atomic exclusion are **not** eligible.
-An upstream reconciliation-only callback could simplify that case but
-would not create cross-store atomicity.
+Keep the domain `Store` contract free of RAEP and storage-engine details.
+`Store::receipt` remains read-only. The composition, not the core, selects
+the adapter and its qualified guarantees. No alternate path may write the
+same scoped admissions without the same exclusion. Independent stores
+without an equivalent coordination mechanism can provide their own
+guarantees, but cannot assert definitive no-start across the boundary.
+An upstream reconciliation-only callback could prevent a new dispatch;
+it would not itself prove that prior work never started.
+
+## External backend feasibility: JSONL
+
+A cooperating single-writer JSONL backend can implement the domain contract
+without SQL or runtime changes. Serialize CAS validation and append one bounded,
+versioned, typed commit record per logical mutation, including state and
+observation or admission and receipt together. Verify record framing,
+integrity, and order, and sync bytes before acknowledging a durable commit.
+Do not assume a line append is physically atomic. An uncertain write or sync
+is not a rejection. On reopen, recover from a verified checkpoint and a
+contiguous sequence of valid commits. Repair a tail only if it is proven
+uncommitted; fail closed on inconsistent committed data. Bound record bytes,
+log and replay size, and retain exact receipts. This is a feasibility
+argument for the domain contract, not a shipped adapter or a durability claim.
+
+An implementation seeking durable RAEP recovery could encode the coordinated
+proof transition and admission in one recoverable commit using the same
+writer authority. A separate protocol log without such coordination cannot
+prove no-start. Conformance must test crash points, stale fence rejection,
+bounded recovery, retention, and any checkpoint or rotation. Single-writer
+locking is not distributed fencing; multiwriter or network filesystem use
+is outside this example.
 
 ## Creation and quiescent close
 
@@ -126,7 +160,7 @@ has no closed flag; a reload reconstructs the attachments. Neither a
 generic command row nor an absent session proves that Close ran.
 
 For an initially quiescent-only policy, reject a busy Close without
-discarding work. In the same writer transaction, match the exact callback
+discarding work. In one authoritative commit boundary, match the exact callback
 key, fingerprint, live lease and recovery generation; exclude other
 unfinished operations, prepared Submit, pending observations/interactions
 and nonterminal host work. Commit the existing host closed state and retain
@@ -176,15 +210,13 @@ retry or an Existing request. This policy is proposed, not implemented.
   `restore_session` own reloading; `observations.rs::publish` appends
   before live publication. Preserve North `wire/observe.rs::Position`
   exactly: multiple wire events can advance within one host row.
-- Require checked migration from `store/schema.rs` version 1. Volatile
-  sessions remain ineligible for durable reopen, including old Create
-  retries. Never allocate an empty stream over them. Record eligibility
-  atomically at new creation; distinguish never initialized from lost
-  state. Reject unknown/partial schemas. Budget typed encodings against
-  the 131072-byte SQLite length limit (including escaping and row overhead),
-  database ceiling, frame and per-session bounds before effects. Restrict,
-  redact and retire prepared inputs after settlement. No dynamic JSON,
-  provider credentials or persisted bearer.
+- Require a verified compatibility path or fail closed on an old, partial,
+  or unknown format. Volatile sessions remain ineligible for durable reopen,
+  including old Create retries. Never allocate an empty stream over them.
+  Record eligibility atomically at new creation; distinguish never initialized
+  from lost state. Enforce encoding, backend capacity, frame, and per-session
+  budgets before effects. Restrict access to prepared inputs and retire them
+  after settlement. No dynamic JSON, provider credentials, or persisted bearer.
 
 ## Crash truth table
 
