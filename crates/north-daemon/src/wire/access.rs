@@ -1,16 +1,10 @@
 //! Single configured owner. RAEP validates attachments; host checks membership.
 
-use super::WireError;
+use super::{OperationGate, WireError};
 use raep_http::auth::AuthError;
 use raep_ports::{Authentication, Authenticator, Authorization, Authorizer, BoxFuture, ScopeCheck};
 use raep_types::{AgentId, Principal, ResourceRef, Scope, StandardScope};
-use std::{
-    convert::Infallible,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::{convert::Infallible, sync::Arc};
 use subtle::ConstantTimeEq;
 
 #[derive(Clone)]
@@ -18,7 +12,7 @@ pub(super) struct Access {
     bearer: Arc<str>,
     agent: AgentId,
     principal: Principal,
-    stopping: Arc<AtomicBool>,
+    gate: Arc<OperationGate>,
 }
 
 impl Access {
@@ -26,7 +20,7 @@ impl Access {
         bearer: String,
         agent: AgentId,
         principal: Principal,
-        stopping: Arc<AtomicBool>,
+        gate: Arc<OperationGate>,
     ) -> Result<Self, WireError> {
         if !(32..=256).contains(&bearer.len()) || !bearer.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(WireError::InvalidEndpoint);
@@ -35,7 +29,7 @@ impl Access {
             bearer: bearer.into(),
             agent,
             principal,
-            stopping,
+            gate,
         })
     }
 
@@ -66,7 +60,7 @@ impl Authenticator for Access {
         credential: &'a str,
     ) -> BoxFuture<'a, Result<Authentication, Self::Error>> {
         Box::pin(async move {
-            if self.stopping.load(Ordering::Acquire)
+            if !self.gate.accepting()
                 || !bool::from(self.bearer.as_bytes().ct_eq(credential.as_bytes()))
             {
                 return Err(AuthError::Invalid);
@@ -96,10 +90,7 @@ impl Authorizer for Access {
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
         Box::pin(async move {
             Ok(
-                if !self.stopping.load(Ordering::Acquire)
-                    && principal == &self.principal
-                    && self.permits(check)
-                {
+                if self.gate.accepting() && principal == &self.principal && self.permits(check) {
                     Authorization::Allowed
                 } else {
                     Authorization::Denied {

@@ -10,14 +10,14 @@ use thiserror::Error;
 use tokio::{net::TcpListener, task, time};
 use tokio_util::sync::CancellationToken;
 
-use config::{Instance, RuntimeSettings};
+use config::{Instance, RuntimeSettings, StorageBackend};
 use norte::Model;
 use north_runtime::{
     Store,
     supervisor::{SupervisionError, Supervisor},
 };
 use store::SqliteStore;
-use wire::{Host, Observations};
+use wire::{Host, Observations, OperationGate};
 
 #[derive(Debug, Error)]
 enum DaemonError<E: std::error::Error + 'static> {
@@ -45,7 +45,7 @@ fn main() -> ExitCode {
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(DaemonError::from)
+        .map_err(Box::<dyn std::error::Error>::from)
         .and_then(|runtime| {
             let result = runtime.block_on(serve());
             // The async drain owns the total deadline. Runtime destruction must
@@ -78,23 +78,58 @@ enum End<E> {
     Carrier(Result<Result<(), wire::WireError>, task::JoinError>),
     Worker(Result<Result<(), SupervisionError<E>>, task::JoinError>),
 }
-async fn serve() -> Result<(), DaemonError<store::Error>> {
-    let path = config_path()?;
+async fn serve() -> Result<(), Box<dyn std::error::Error>> {
+    let path = config_path::<store::Error>()?;
     let Instance {
         runtime,
         database,
         provider,
+        storage_backend,
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
     let binding_fingerprint = provider.binding_fingerprint();
-    let (provider, store) =
-        task::spawn_blocking(move || -> Result<_, DaemonError<store::Error>> {
-            Ok((
-                provider::open(provider)?,
-                SqliteStore::open(&database).map_err(DaemonError::Store)?,
-            ))
-        })
-        .await??;
-    run(runtime, store, provider, binding_fingerprint).await
+    let provider = task::spawn_blocking(move || provider::open(provider)).await??;
+    match storage_backend {
+        StorageBackend::LegacySqlite => {
+            let store = task::spawn_blocking(move || SqliteStore::open(&database))
+                .await?
+                .map_err(DaemonError::Store)?;
+            run(
+                runtime,
+                store,
+                provider,
+                binding_fingerprint,
+                DrainPolicy::LegacyDeadline,
+            )
+            .await?;
+        }
+        StorageBackend::SeaormSqlite => {
+            #[cfg(all(target_os = "linux", feature = "seaorm-sqlite"))]
+            {
+                north_store_sql::sqlite_open::run(database, move |store| {
+                    run(
+                        runtime,
+                        store,
+                        provider,
+                        binding_fingerprint,
+                        DrainPolicy::HoldLease,
+                    )
+                })
+                .await??;
+            }
+            #[cfg(not(all(target_os = "linux", feature = "seaorm-sqlite")))]
+            {
+                return Err("configured storage backend is unavailable in this build".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum DrainPolicy {
+    LegacyDeadline,
+    #[cfg(all(target_os = "linux", feature = "seaorm-sqlite"))]
+    HoldLease,
 }
 
 async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
@@ -102,6 +137,7 @@ async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
     store: S,
     provider: M,
     binding_fingerprint: [u8; 32],
+    drain_policy: DrainPolicy,
 ) -> Result<(), DaemonError<S::Error>> {
     let RuntimeSettings {
         listen,
@@ -123,8 +159,16 @@ async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
         stop.clone(),
     )
     .await?;
-    let observations = Observations::new(owner.clone(), supervisor.observations());
-    let host = Arc::new(Host::new(owner, supervisor, model, binding_fingerprint)?);
+    let gate = Arc::new(OperationGate::default());
+    let observations = Observations::new(owner.clone(), supervisor.observations(), gate.clone());
+    let host = match Host::new(owner, supervisor, model, binding_fingerprint, gate.clone()) {
+        Ok(host) => Arc::new(host),
+        Err(error) => {
+            stop.cancel();
+            let _drained = worker.await;
+            return Err(error.into());
+        }
+    };
     let carrier_stop = stop.clone();
     let mut carrier = task::spawn(wire::serve(
         listener,
@@ -139,30 +183,48 @@ async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
         result = &mut carrier => End::Carrier(result),
         result = &mut worker => End::Worker(result),
     };
+    let in_flight = gate.close();
     stop.cancel();
-    let drained = time::timeout(Duration::from_secs(5), async move {
-        match end {
-            End::Signal(signal) => {
-                let (transport, execution) = tokio::join!(carrier, worker);
-                signal?;
-                transport??;
-                drained_worker(execution)?;
+    let drained = async move {
+        let service = async {
+            match end {
+                End::Signal(signal) => {
+                    let (transport, execution) = tokio::join!(carrier, worker);
+                    signal?;
+                    transport??;
+                    drained_worker(execution)?;
+                }
+                End::Carrier(result) => {
+                    let execution = worker.await;
+                    result??;
+                    drained_worker(execution)?;
+                }
+                End::Worker(result) => {
+                    let transport = carrier.await;
+                    drained_worker(result)?;
+                    transport??;
+                }
             }
-            End::Carrier(result) => {
-                let execution = worker.await;
-                result??;
-                drained_worker(execution)?;
+            Ok(())
+        };
+        let (result, ()) = tokio::join!(service, in_flight.wait());
+        result
+    };
+    tokio::pin!(drained);
+    tokio::select! {
+        result = &mut drained => result,
+        () = time::sleep(Duration::from_secs(5)) => {
+            match drain_policy {
+                DrainPolicy::LegacyDeadline => (),
+                #[cfg(all(target_os = "linux", feature = "seaorm-sqlite"))]
+                DrainPolicy::HoldLease => {
+                    eprintln!("northd: drain deadline exceeded; waiting for owned tasks");
+                    drained.await?;
+                }
             }
-            End::Worker(result) => {
-                let transport = carrier.await;
-                drained_worker(result)?;
-                transport??;
-            }
+            Err(DaemonError::Drain)
         }
-        Ok(())
-    })
-    .await;
-    drained.map_err(|_| DaemonError::Drain)?
+    }
 }
 
 fn drained_worker<E: std::error::Error + 'static>(

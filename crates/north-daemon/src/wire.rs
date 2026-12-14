@@ -1,6 +1,7 @@
 //! Loopback RAEP 2 endpoint. The caller owns execution shutdown and its deadline.
 
 mod access;
+mod gate;
 mod host;
 mod observe;
 
@@ -11,6 +12,7 @@ use axum::{
     middleware::{self, Next},
     response::Response,
 };
+pub(crate) use gate::OperationGate;
 pub(crate) use host::Host;
 use north_runtime::Store;
 pub(crate) use observe::Observations;
@@ -70,7 +72,7 @@ pub(crate) async fn serve<S: Store + Send + Sync + 'static>(
         bearer,
         host.agent.clone(),
         host.principal.clone(),
-        host.stopping.clone(),
+        host.gate.clone(),
     )?;
     let runtime = RuntimeBinding::new(
         host.clone(),
@@ -86,10 +88,7 @@ pub(crate) async fn serve<S: Store + Send + Sync + 'static>(
         raep_http::shared_state(server, access.clone(), access, 8).map_err(WireError::Adapter)?;
     let router = raep_http::router(state).layer(middleware::from_fn(websocket_only));
     axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            host.stop_admission();
-        })
+        .with_graceful_shutdown(shutdown)
         .await?;
     Ok(())
 }
