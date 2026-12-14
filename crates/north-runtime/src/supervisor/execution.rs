@@ -7,57 +7,10 @@ use std::{sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
-use super::{Shared, Supervised, SupervisionError, Supervisor};
+use super::{Shared, Supervised, SupervisionError};
 
 const MAX_EVENTS: usize = 16_384;
 const MAX_GENERATION_TIME: Duration = Duration::from_secs(120);
-
-impl<S: Store + Send + Sync + 'static> Supervisor<S> {
-    /// Commit a cancellation request before signaling the worker.
-    ///
-    /// After dispatch to storage, dropping the caller does not interrupt
-    /// delivery of a confirmed cancellation to the live execution.
-    ///
-    /// # Errors
-    /// Reports scope or persistence failures and exhausted revision conflicts.
-    /// Cancellation does not undo external effects.
-    pub async fn cancel(&self, owner: &Owner, id: &ExecutionId) -> Supervised<(), S::Error> {
-        self.shared.authorize(owner)?;
-        let (caller, target) = (owner.clone(), id.clone());
-        let shared = Arc::clone(&self.shared);
-        self.shared
-            .access(move |store| {
-                commit_cancel(store, &caller, &target)?;
-                let signal = shared.token(&target).map(|token| {
-                    if let Some(token) = token {
-                        token.cancel();
-                    }
-                });
-                shared.changed.notify_waiters();
-                Ok(signal)
-            })
-            .await?
-    }
-}
-
-fn commit_cancel<S: Store>(
-    store: &S,
-    owner: &Owner,
-    id: &ExecutionId,
-) -> Result<(), StoreError<S::Error>> {
-    for _ in 0..3 {
-        let current = store.snapshot(owner, id)?;
-        if matches!(current.state(), State::Terminal(_) | State::Cancelling) {
-            return Ok(());
-        }
-        match store.change(owner, id, current.revision(), Change::Cancel) {
-            Ok(_) => return Ok(()),
-            Err(StoreError::Conflict) => (),
-            Err(error) => return Err(error),
-        }
-    }
-    Err(StoreError::Conflict)
-}
 
 pub(super) async fn run<S: Store + Send + Sync + 'static, M: Model>(
     shared: &Arc<Shared<S>>,

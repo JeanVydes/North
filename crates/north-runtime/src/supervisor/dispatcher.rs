@@ -110,9 +110,11 @@ pub(super) async fn drive<S: Store + Send + Sync + 'static, M: Model + 'static>(
     inbox.close();
     drop(inbox);
     stop.cancel();
+    let drained = shared.cancellations.close();
     while let Some(done) = running.join_next().await {
         record_failure(&mut failure, done);
     }
+    drained.wait().await;
     failure.map_or(Ok(()), Err)
 }
 

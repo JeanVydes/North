@@ -213,52 +213,5 @@ async fn shutdown_between_admission_and_start_cancels_without_send() -> Check {
     .await?
 }
 
-#[tokio::test]
-async fn dropped_cancellation_caller_does_not_strand_committed_request() -> Check {
-    let (release, unblock) = mpsc::channel();
-    let barrier = Arc::new(ReceiptBarrier {
-        waiting: Notify::new(),
-        release: Mutex::new(unblock),
-    });
-    let db = Memory::pause_cancel(Arc::clone(&barrier));
-    let user = owner("local")?;
-    let initial = request("key", "exact", "original")?;
-    let id = initial.execution().clone();
-    let provider = probe(&db, &user, &id)?;
-    let control = Arc::clone(&provider.control);
-    let stop = CancellationToken::new();
-    let cap = NonZeroUsize::MIN;
-    let (runtime, worker) =
-        Supervisor::start(db.clone(), provider, &user, cap, cap, stop.clone()).await?;
-    let result = tokio::time::timeout(DEADLINE, async {
-        assert_eq!(runtime.submit(&user, initial, generation()?).await?, id);
-        control.entered.notified().await;
-        let (caller, target, cancelling) = (user.clone(), id.clone(), runtime.clone());
-        let waiter = tokio::spawn(async move { cancelling.cancel(&caller, &target).await });
-        let reached =
-            tokio::time::timeout(Duration::from_secs(2), barrier.waiting.notified()).await;
-        waiter.abort();
-        assert!(matches!(waiter.await, Err(error) if error.is_cancelled()));
-        reached?;
-        assert_eq!(db.snapshot(&user, &id)?.state(), State::Cancelling);
-        release.send(())?;
-        let (cursor, first) = runtime
-            .next(&user, &id, Cursor::new(0))
-            .await?
-            .ok_or("missing start")?;
-        assert_eq!(first, Observation::Started);
-        let (_, terminal) = runtime
-            .next(&user, &id, cursor)
-            .await?
-            .ok_or("missing terminal")?;
-        assert_eq!(terminal, Observation::Terminal(Outcome::Indeterminate));
-        assert_eq!(control.calls.load(Ordering::SeqCst), 1);
-        Ok::<_, Box<dyn Error>>(())
-    })
-    .await;
-    // Shutdown is cleanup, never what makes the assertion above pass.
-    drop(release);
-    stop.cancel();
-    tokio::time::timeout(DEADLINE, worker).await???;
-    result?
-}
+#[path = "embedded/cancellation.rs"]
+mod cancellation;

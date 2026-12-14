@@ -80,6 +80,14 @@ pub(super) fn failure(error: &SupervisionError<store::Error>) -> RuntimeError {
             message: "admission unavailable".into(),
             retryable: false,
         },
+        E::CancellationLimit => RuntimeError::Failed {
+            message: "cancellation was not accepted: capacity exhausted".into(),
+            retryable: false,
+        },
+        E::CancellationClosed => RuntimeError::Failed {
+            message: "cancellation was not accepted: shutting down".into(),
+            retryable: false,
+        },
         E::Corrupt
         | E::Unknown
         | E::Store(_)
