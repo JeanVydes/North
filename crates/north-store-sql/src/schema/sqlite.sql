@@ -17,7 +17,7 @@ CREATE TABLE executions(
     request BLOB NOT NULL CHECK(octet_length(request) BETWEEN 1 AND 256),
     fingerprint BLOB NOT NULL CHECK(octet_length(fingerprint) BETWEEN 1 AND 256),
     revision INTEGER NOT NULL CHECK(revision >= 0),
-    cursor INTEGER NOT NULL CHECK(cursor >= 0),
+    observation_cursor INTEGER NOT NULL CHECK(observation_cursor >= 0),
     state TEXT NOT NULL CHECK(state IN ('admitted','active','cancelling','completed','failed','cancelled','indeterminate')),
     usage_payload BLOB CHECK(octet_length(usage_payload) BETWEEN 1 AND 98304),
     CHECK((state = 'admitted') = (usage_payload IS NULL)),

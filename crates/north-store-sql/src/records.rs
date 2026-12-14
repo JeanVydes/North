@@ -52,7 +52,7 @@ pub(super) async fn load(
 ) -> ResultOf<Snapshot> {
     let query = bound(
         tx.get_database_backend(),
-        "SELECT e.revision,e.cursor,
+        "SELECT e.revision,e.observation_cursor,
          CASE WHEN octet_length(e.state) BETWEEN 1 AND 16 THEN e.state END AS state,
          e.usage_payload IS NOT NULL AS has_usage,
          CASE WHEN octet_length(e.usage_payload) BETWEEN 1 AND 98304 THEN e.usage_payload END AS usage_payload,
@@ -61,7 +61,7 @@ pub(super) async fn load(
               WHEN o.kind IS NULL THEN TRUE ELSE o.body IS NULL END AS valid_tail,
          CASE WHEN octet_length(o.kind) BETWEEN 1 AND 16 THEN o.kind END AS tail_kind
          FROM executions e LEFT JOIN observations o ON o.principal=e.principal
-         AND o.scope=e.scope AND o.execution=e.execution AND o.position=e.cursor
+         AND o.scope=e.scope AND o.execution=e.execution AND o.position=e.observation_cursor
          WHERE e.principal=? AND e.scope=? AND e.execution=?",
         owner_keys(owner).into_iter().chain([identity(id.as_str())]),
     )?;
@@ -75,7 +75,7 @@ pub(super) async fn load(
 
 fn decode_snapshot(row: &QueryResult) -> ResultOf<Snapshot> {
     let revision = unsigned(field(row, "revision")?)?;
-    let cursor = unsigned(field(row, "cursor")?)?;
+    let cursor = unsigned(field(row, "observation_cursor")?)?;
     let tag = checked_tag(row, "state")?;
     let state = match tag.as_str() {
         "admitted" => State::Admitted,
@@ -164,7 +164,7 @@ async fn compare_and_swap(
     }
     let update = bound(
         tx.get_database_backend(),
-        "UPDATE executions SET revision=?,cursor=?,state=?,usage_payload=? WHERE principal=? AND scope=? AND execution=? AND revision=?",
+        "UPDATE executions SET revision=?,observation_cursor=?,state=?,usage_payload=? WHERE principal=? AND scope=? AND execution=? AND revision=?",
         [
             counter(updated.revision().get())?.into(),
             counter(updated.cursor().get())?.into(),

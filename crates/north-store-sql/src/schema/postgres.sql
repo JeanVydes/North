@@ -17,7 +17,7 @@ CREATE TABLE executions(
     request BYTEA NOT NULL CHECK(octet_length(request) BETWEEN 1 AND 256),
     fingerprint BYTEA NOT NULL CHECK(octet_length(fingerprint) BETWEEN 1 AND 256),
     revision BIGINT NOT NULL CHECK(revision >= 0),
-    cursor BIGINT NOT NULL CHECK(cursor >= 0),
+    observation_cursor BIGINT NOT NULL CHECK(observation_cursor >= 0),
     state TEXT NOT NULL CHECK(state IN ('admitted','active','cancelling','completed','failed','cancelled','indeterminate')),
     usage_payload BYTEA CHECK(octet_length(usage_payload) BETWEEN 1 AND 98304),
     CHECK((state = 'admitted') = (usage_payload IS NULL)),

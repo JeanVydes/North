@@ -99,8 +99,19 @@ fn fixture_error(
             }),
         _ => None,
     };
+    #[cfg(feature = "mysql")]
+    let mysql_number = match inner {
+        Some(RuntimeErr::SqlxError(error)) => error
+            .as_database_error()
+            .and_then(|error| error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
+            .map(sqlx::mysql::MySqlDatabaseError::number),
+        _ => None,
+    };
+    #[cfg(not(feature = "mysql"))]
+    let mysql_number: Option<u16> = None;
+
     format!(
-        "disposable fixture: {stage}; statement index (zero-based) {index:?}; {category}; SQLSTATE {}",
+        "disposable fixture: {stage}; statement index (zero-based) {index:?}; {category}; SQLSTATE {}; MySQL number {mysql_number:?}",
         sqlstate.as_deref().unwrap_or("not available"),
     ).into()
 }

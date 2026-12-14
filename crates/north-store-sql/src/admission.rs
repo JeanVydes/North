@@ -73,7 +73,7 @@ pub(super) async fn admit(
         .map(|session| session.as_str().as_bytes().to_vec());
     let insert = bound(
         tx.get_database_backend(),
-        "INSERT INTO executions (principal,scope,execution,session,receipt_scope,request,fingerprint,revision,cursor,state,usage_payload) VALUES (?,?,?,?,?,?,?,0,0,'admitted',NULL)",
+        "INSERT INTO executions (principal,scope,execution,session,receipt_scope,request,fingerprint,revision,observation_cursor,state,usage_payload) VALUES (?,?,?,?,?,?,?,0,0,'admitted',NULL)",
         owner_keys(owner).into_iter().chain([
             identity(request.execution().as_str()),
             session.into(),
