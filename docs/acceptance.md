@@ -40,4 +40,15 @@ Identidad exacta y CI constan en el PR que integra este corte.
 | W09, W11, W14 | Mismo contrato ejercitado con fixture y SQLite, CAS, fallo antes del efecto, recibo bajo saturación, huérfano sin espera infinita, observaciones acotadas, ciclos de inicio y cierre y usage tardío/parcial. | `cargo test --workspace --locked`. Store reabre filas reales, no acredita que el journal de RAEP sobreviva al proceso. |
 | W13 parcial | Cliente oficial recibe 8, confirma 6 y envía ACK 6; el hueco deja explícita la pérdida y la reconexión solicita 6 sin resubmit. | `cargo test --locked -p north-cli --test ack_boundary`; carrier tipado de prueba, no bootstrap tras reinicio. |
 
+## Segundo test discriminante de W13
+
+El proceso productor y un observador nuevo, sin cursor previo, aplican los
+mismos siete eventos durante una ventana retenida. Tras ACK del observador,
+otro proceso recibe una discontinuidad correlacionada y ningún dato.
+Credencial inválida no accede al replay. El proveedor local sólo recibe la
+solicitud original. Reproducir con
+`python3 tests/first_inference.py --status-peer --recovery-peer` después del
+build en Linux; comandos, alcance y límites en
+[Decisión 0003](decision-0003-live-retention.md). No cierra W13.
+
 No acreditado: I/O de proveedor live, distribución para otras plataformas, operaciones heterogéneas públicas completas, revocación en vivo, fencing de interacciones protegidas, recovery RAEP durable, bootstrap después de retención y CLI de administración/localización más allá del foreground con origen explícito. W10, W12, W13, W16 y los gates de candidato correspondientes siguen abiertos.

@@ -33,5 +33,5 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --locked --no-de
 cargo deny check
 cargo machete
 cargo build --workspace --locked
-python3 tests/first_inference.py --status-peer
+python3 tests/first_inference.py --status-peer --recovery-peer
 python3 tests/first_inference.py --icr

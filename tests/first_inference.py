@@ -120,7 +120,77 @@ def execution_status(origin, model):
     print("PASS: real RAEP discovery and execution snapshot, one provider request")
 
 
-def verify(target, icr, status_peer=False):
+def recovery_executable():
+    artifacts = subprocess.check_output(
+        ["cargo", "test", "--locked", "--offline", "-p", "north-cli", "--test",
+         "recovery_wire", "--no-run", "--message-format=json"], cwd=ROOT, timeout=90,
+    )
+    unique = {
+        Path(item["executable"]).resolve()
+        for entry in artifacts.splitlines() if (item := json.loads(entry)).get("executable")
+        and item["target"]["name"] == "recovery_wire"
+        and item["target"]["kind"] == ["test"]
+    }
+    assert len(unique) == 1, "expected exactly one official recovery fixture"
+    return unique.pop()
+
+
+def recovery_phase(executable, origin, temporary, phase, session=None, run_label=None):
+    directory = temporary / (run_label or phase)
+    directory.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NORTH_")} | {
+        "NORTH_TEST_RECOVERY_ORIGIN": origin,
+        "NORTH_TEST_RECOVERY_BEARER": ("incorrect-" * 9) if phase == "denied" else TOKEN,
+        "NORTH_TEST_RECOVERY_PHASE": phase,
+    }
+    if session is not None:
+        env["NORTH_TEST_RECOVERY_SESSION"] = session
+    result = subprocess.run(
+        [executable, "--ignored", "--exact", "recovery_over_real_daemon", "--nocapture"],
+        cwd=directory, env=env, capture_output=True, text=True, timeout=18,
+    )
+    assert len(result.stdout) <= 262_144, "fixture stdout exceeded its witness budget"
+    records = [line for line in result.stdout.splitlines() if line.startswith("NORTH_")]
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "1 passed; 0 failed" in result.stdout, result.stdout
+    return records
+
+
+def recovery_witness(origin, model, root):
+    executable = recovery_executable()
+    produced = recovery_phase(executable, origin, root, "produce")
+    sessions = [line.removeprefix("NORTH_SESSION=") for line in produced
+                if line.startswith("NORTH_SESSION=")]
+    assert len(sessions) == 1 and 0 < len(sessions[0]) <= 128
+    session = sessions[0]
+    expected = [line for line in produced if line.startswith("NORTH_EVENT=")]
+    assert 3 <= len(expected) <= 16
+    boundary = [line.removeprefix("NORTH_BOUNDARY=") for line in produced
+                if line.startswith("NORTH_BOUNDARY=")]
+    assert len(boundary) == 1
+    stream, high = boundary[0].rsplit(":", 1)
+    assert stream and int(high) == len(expected), "producer did not apply the complete prefix"
+    assert recovery_phase(executable, origin, root, "denied", run_label="denied-retained") == [
+        "NORTH_DENIED=401"
+    ]
+    replayed = recovery_phase(executable, origin, root, "replay", session)
+    assert replayed == produced, "fresh observer did not apply the same complete envelopes"
+    expired = recovery_phase(executable, origin, root, "expired", session)
+    assert sorted(expired) == ["NORTH_EXPIRED=confirmed", f"NORTH_GAP={boundary[0]}"]
+    assert recovery_phase(executable, origin, root, "denied", run_label="denied-reclaimed") == [
+        "NORTH_DENIED=401"
+    ]
+    path, auth, request = ProviderPeer.calls.get_nowait()
+    assert path == "/chat/completions" and auth == f"Bearer {KEY}", path
+    assert request["model"] == model and request["stream"] is True
+    assert request["messages"][-1]["content"] == "replay witness"
+    assert ProviderPeer.calls.empty(), "fresh observers triggered another inference"
+    print(f"PASS: fresh process replayed {len(expected)} exact envelopes; reclaimed origin rejected")
+
+
+def verify(target, icr, status_peer=False, recovery_peer=False):
+    if not __debug__:
+        raise RuntimeError("fixture verification requires assertions; remove Python optimization")
     provider, model, selection = provider_selection(icr)
     peer = ThreadingHTTPServer(("127.0.0.1", 0), ProviderPeer)
     server = threading.Thread(target=peer.serve_forever, daemon=True)
@@ -183,6 +253,8 @@ def verify(target, icr, status_peer=False):
                     assert ProviderPeer.calls.empty(), "observed a duplicate inference"
                     if status_peer:
                         execution_status(origin, model)
+                    if recovery_peer:
+                        recovery_witness(origin, model, root)
                 finally:
                     if process.poll() is None:
                         process.send_signal(signal.SIGTERM)
@@ -210,5 +282,6 @@ if __name__ == "__main__":
     parser.add_argument("--target", type=Path, default=Path("target/debug"))
     parser.add_argument("--icr", action="store_true")
     parser.add_argument("--status-peer", action="store_true")
+    parser.add_argument("--recovery-peer", action="store_true")
     args = parser.parse_args()
-    verify(args.target.resolve(), args.icr, args.status_peer)
+    verify(args.target.resolve(), args.icr, args.status_peer, args.recovery_peer)
