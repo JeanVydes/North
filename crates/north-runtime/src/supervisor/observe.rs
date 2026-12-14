@@ -2,7 +2,7 @@
 
 use crate::{Cursor, ExecutionId, Observation, Owner, State, Store};
 
-use super::{Supervised, SupervisionError, Supervisor};
+use super::{Supervised, SupervisionError, Supervisor, store_error};
 
 impl<S: Store + Send + Sync + 'static> Supervisor<S> {
     /// Fetch the next committed observation, waiting for progress when owned.
@@ -23,32 +23,22 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             let wake = self.shared.changed.notified();
             tokio::pin!(wake);
             wake.as_mut().enable();
-            let (caller, target) = (owner.clone(), id.clone());
-            let (next, state) = self
-                .shared
-                .access(move |store| {
-                    let state = store.snapshot(&caller, &target)?;
-                    let next = store.next(&caller, &target, cursor)?;
-                    Ok((next, state.state()))
-                })
-                .await?;
+            let store = &self.shared.store;
+            let state = store
+                .snapshot(owner, id)
+                .await
+                .map_err(store_error)?
+                .state();
+            let next = store.next(owner, id, cursor).await.map_err(store_error)?;
             if next.is_some() || matches!(state, State::Terminal(_)) {
                 return Ok(next);
             }
             if matches!(state, State::Admitted | State::Active | State::Cancelling)
                 && self.shared.token(id)?.is_none()
             {
-                let (owner, id) = (owner.clone(), id.clone());
-                let (next, ended) = self
-                    .shared
-                    .access(move |store| {
-                        let snapshot = store.snapshot(&owner, &id)?;
-                        Ok((
-                            store.next(&owner, &id, cursor)?,
-                            matches!(snapshot.state(), State::Terminal(_)),
-                        ))
-                    })
-                    .await?;
+                let snapshot = store.snapshot(owner, id).await.map_err(store_error)?;
+                let next = store.next(owner, id, cursor).await.map_err(store_error)?;
+                let ended = matches!(snapshot.state(), State::Terminal(_));
                 if next.is_some() || ended {
                     return Ok(next);
                 }

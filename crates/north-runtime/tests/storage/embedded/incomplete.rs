@@ -77,7 +77,7 @@ async fn exercise(suffix: Vec<StreamEvent>, rejected: Vec<StreamEvent>, outcome:
             assert_eq!(actual, expected);
             cursor = next;
         }
-        let state = db.snapshot(&user, &id)?;
+        let state = db.snapshot(&user, &id).await?;
         assert_eq!(state.state(), State::Terminal(outcome));
         if outcome == Outcome::Cancelled {
             assert_eq!(state.usage(), &final_usage());
@@ -134,7 +134,7 @@ async fn cancellation_after_model_open_is_polled_is_indeterminate() -> Check {
             .ok_or("missing settlement")?;
         assert_eq!(last, Observation::Terminal(Outcome::Indeterminate));
         assert_eq!(
-            db.snapshot(&user, &id)?.state(),
+            db.snapshot(&user, &id).await?.state(),
             State::Terminal(Outcome::Indeterminate)
         );
         assert_eq!(runtime.next(&user, &id, settled).await?, None);

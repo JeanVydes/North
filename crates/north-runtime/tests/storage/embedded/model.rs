@@ -46,7 +46,7 @@ impl Model for Probe {
         // This callback is the external-effect boundary. Inspect the store
         // here rather than relying on the scheduling of the admission reply.
         assert!(
-            matches!(self.db.snapshot(&self.owner, &self.id), Ok(s) if s.state() == State::Active)
+            matches!(self.db.snapshot(&self.owner, &self.id).await, Ok(s) if s.state() == State::Active)
         );
         self.control.calls.fetch_add(1, Ordering::SeqCst);
         self.control.entered.notify_one();

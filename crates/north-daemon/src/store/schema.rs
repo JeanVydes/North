@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, limits::Limit};
 
-use super::{Error, SqliteStore};
+use super::{Database, Error, SqliteStore};
 
 const SCHEMA: &str = include_str!("schema.sql");
 const APPLICATION: i64 = 0x4e52_5448; // NRTH
@@ -60,8 +60,13 @@ impl SqliteStore {
             return Err(Error::Incompatible);
         }
         Ok(Self {
-            connection: db.into(),
-            _lease: lease,
+            database: Database {
+                connection: db.into(),
+                _lease: lease,
+            }
+            .into(),
+            read: tokio::sync::Semaphore::new(1).into(),
+            change: tokio::sync::Semaphore::new(1).into(),
         })
     }
 }

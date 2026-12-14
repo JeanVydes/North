@@ -1,13 +1,17 @@
 //! Synchronous transactional storage for one daemon's domain state.
 //! Only called on blocking workers. RAEP delivery and ACK state live elsewhere.
-use std::{num::NonZeroUsize, sync::Mutex};
+use std::{
+    num::NonZeroUsize,
+    sync::{Arc, Mutex},
+};
 
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
-    SessionId, Snapshot, Store, StoreError, Stored, Submission,
+    SessionId, Snapshot, StoreError, Stored, Submission,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+mod asynchronous;
 mod codec;
 mod records;
 mod schema;
@@ -16,6 +20,12 @@ mod tests;
 
 /// Exclusive cooperative lease lives at least as long as the connection.
 pub(crate) struct SqliteStore {
+    database: Arc<Database>,
+    read: Arc<tokio::sync::Semaphore>,
+    change: Arc<tokio::sync::Semaphore>,
+}
+
+struct Database {
     connection: Mutex<Connection>,
     // Field order keeps the lease alive through connection destruction.
     _lease: schema::DatabaseLease,
@@ -36,6 +46,8 @@ pub(crate) enum Error {
     Sql(#[from] rusqlite::Error),
     #[error("storage worker failed")]
     Poisoned,
+    #[error("blocking storage worker failed")]
+    Worker(#[source] tokio::task::JoinError),
 }
 
 type ResultOf<T> = Stored<T, Error>;
@@ -44,7 +56,7 @@ fn sql(error: rusqlite::Error) -> StoreError<Error> {
     StoreError::Backend(Error::Sql(error))
 }
 
-impl SqliteStore {
+impl Database {
     fn transaction<T>(
         &self,
         behavior: TransactionBehavior,
@@ -106,9 +118,7 @@ fn lookup(
     Ok(Some(execution))
 }
 
-impl Store for SqliteStore {
-    type Error = Error;
-
+impl Database {
     fn create(
         &self,
         owner: &Owner,

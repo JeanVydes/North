@@ -18,7 +18,7 @@ use std::{
 use thiserror::Error;
 use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
-    task::{self, JoinError, JoinHandle},
+    task::{JoinError, JoinHandle},
 };
 use tokio_util::sync::CancellationToken;
 
@@ -111,19 +111,6 @@ struct Shared<S> {
 }
 
 impl<S: Store + Send + Sync + 'static> Shared<S> {
-    async fn access<T>(
-        self: &Arc<Self>,
-        f: impl FnOnce(&S) -> Result<T, StoreError<S::Error>> + Send + 'static,
-    ) -> Supervised<T, S::Error>
-    where
-        T: Send + 'static,
-    {
-        let state = Arc::clone(self);
-        task::spawn_blocking(move || f(&state.store))
-            .await?
-            .map_err(store_error)
-    }
-
     fn authorize(&self, owner: &Owner) -> Supervised<(), S::Error> {
         if owner == &self.owner {
             Ok(())
@@ -198,10 +185,9 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             capacity: Arc::new(Semaphore::new(capacity.get())),
             cancellations: cancellation::CancellationTasks::new(capacity, stop.clone()),
         });
-        let owner = owner.clone();
-        shared
-            .access(move |store| crate::recover(store, &owner, recovery_bound))
-            .await?;
+        crate::recover(&shared.store, owner, recovery_bound)
+            .await
+            .map_err(store_error)?;
         let (inbox, reader) = mpsc::channel(capacity.get());
         let worker = tokio::spawn(dispatcher::drive(
             Arc::clone(&shared),
@@ -224,15 +210,11 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         session: &SessionId,
     ) -> Supervised<SessionId, S::Error> {
         self.shared.authorize(owner)?;
-        let (owner, key, fingerprint, session) = (
-            owner.clone(),
-            key.clone(),
-            fingerprint.clone(),
-            session.clone(),
-        );
         self.shared
-            .access(move |store| store.create(&owner, &key, &fingerprint, &session))
+            .store
+            .create(owner, key, fingerprint, session)
             .await
+            .map_err(store_error)
     }
 
     /// Check whether an owned session is still open.
@@ -241,10 +223,11 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
     /// Reports a scope or persistence failure, not false absence.
     pub async fn exists(&self, owner: &Owner, session: &SessionId) -> Supervised<bool, S::Error> {
         self.shared.authorize(owner)?;
-        let (owner, session) = (owner.clone(), session.clone());
         self.shared
-            .access(move |store| store.exists(&owner, &session))
+            .store
+            .exists(owner, session)
             .await
+            .map_err(store_error)
     }
 
     /// Close an owned session without modifying unrelated work.
@@ -253,10 +236,11 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
     /// Reports missing ownership, pending work, or persistence failure.
     pub async fn close(&self, owner: &Owner, session: &SessionId) -> Supervised<(), S::Error> {
         self.shared.authorize(owner)?;
-        let (owner, session) = (owner.clone(), session.clone());
         self.shared
-            .access(move |store| store.close(&owner, &session))
+            .store
+            .close(owner, session)
             .await
+            .map_err(store_error)
     }
 
     /// Verify membership in an open owned session without granting access.
@@ -270,9 +254,10 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         session: &SessionId,
     ) -> Supervised<bool, S::Error> {
         self.shared.authorize(owner)?;
-        let (owner, id, session) = (owner.clone(), id.clone(), session.clone());
         self.shared
-            .access(move |store| store.belongs_to_session(&owner, &id, &session))
+            .store
+            .belongs_to_session(owner, id, session)
             .await
+            .map_err(store_error)
     }
 }

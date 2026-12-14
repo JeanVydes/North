@@ -1,6 +1,8 @@
 //! Shared storage behavioral oracle, compiled against only public contracts.
 //! Mount this module in each adapter test with its published Norte SDK crate
 //! in scope as `scenario_sdk`. Do not fork backend expectations.
+mod identity;
+
 use std::num::NonZeroUsize;
 
 use super::scenario_sdk::{StreamEvent, Usage};
@@ -34,112 +36,78 @@ fn request(
 }
 
 /// Runs against an empty store. No backend-specific inspection.
-pub fn assert_store_contract<S: Store>(store: &S) -> Check {
+pub async fn assert_store_contract<S: Store>(store: &S) -> Check {
     let alice = owner("alice")?;
     let bob = owner("bob")?;
     let session = SessionId::new("session")?;
     let key = RequestKey::new("create")?;
     let fp = Fingerprint::new("session-identity")?;
-    assert_eq!(store.create(&alice, &key, &fp, &session)?, session);
+    assert_eq!(store.create(&alice, &key, &fp, &session).await?, session);
     let req = request(Some(session.clone()), "ask", "exact", "work")?;
     let id = req.execution();
-    assert_eq!(store.receipt(&alice, &req)?, None);
-    assert_eq!(store.admit(&alice, &req)?, Admission::Fresh(id.clone()));
-    assert!(store.belongs_to_session(&alice, id, &session)?);
-    assert_hidden(store, &bob, &session, &req)?;
-    assert_replay(store, &alice, &session, id)?;
+    assert_eq!(store.receipt(&alice, &req).await?, None);
+    assert_eq!(
+        store.admit(&alice, &req).await?,
+        Admission::Fresh(id.clone())
+    );
+    assert!(store.belongs_to_session(&alice, id, &session).await?);
+    assert_hidden(store, &bob, &session, &req).await?;
+    assert_replay(store, &alice, &session, id).await?;
     assert!(matches!(
-        store.close(&alice, &session),
+        store.close(&alice, &session).await,
         Err(StoreError::Conflict)
     ));
-    assert_eq!(store.snapshot(&alice, id)?, Snapshot::admitted());
-    race_and_settle(store, &alice, id)?;
-    assert_eq!(store.receipt(&alice, &req)?, Some(id.clone()));
-    store.close(&alice, &session)?;
-    store.close(&alice, &session)?;
-    assert!(!store.belongs_to_session(&alice, id, &session)?);
+    assert_eq!(store.snapshot(&alice, id).await?, Snapshot::admitted());
+    race_and_settle(store, &alice, id).await?;
+    assert_eq!(store.receipt(&alice, &req).await?, Some(id.clone()));
+    store.close(&alice, &session).await?;
+    store.close(&alice, &session).await?;
+    assert!(!store.belongs_to_session(&alice, id, &session).await?);
     assert!(matches!(
-        store.receipt(&alice, &req),
+        store.receipt(&alice, &req).await,
         Err(StoreError::Missing)
     ));
     assert!(matches!(
-        store.admit(&alice, &req),
+        store.admit(&alice, &req).await,
         Err(StoreError::Missing)
     ));
     assert!(matches!(
-        store.create(&alice, &key, &fp, &session),
+        store.create(&alice, &key, &fp, &session).await,
         Err(StoreError::Conflict)
     ));
-    reconcile(store, &alice, &bob)?;
-    assert_exact_identity(store)
+    reconcile(store, &alice, &bob).await?;
+    identity::assert_exact_identity(store).await
 }
 
-fn assert_exact_identity<S: Store>(store: &S) -> Check {
-    // Domain identifiers compare exact bytes, not collated text.
-    for (left, right) in [("Case", "case"), ("caf\u{e9}", "cafe\u{301}")] {
-        let who = owner(left)?;
-        let other_scope = owner(right)?;
-        let other_principal = Owner::new(PrincipalId::new("Reader")?, who.scope().clone());
-        let session = SessionId::new(left)?;
-        let other_session = SessionId::new(right)?;
-        for name in [&session, &other_session] {
-            let key = RequestKey::new(name.as_str())?;
-            let fp = Fingerprint::new("exact")?;
-            assert_eq!(store.create(&who, &key, &fp, name)?, *name);
-        }
-        let scoped = request(Some(session.clone()), left, "exact", left)?;
-        let unscoped = request(None, left, "exact", right)?;
-        let other_key = request(None, right, "exact", "different-request")?;
-        for req in [&scoped, &unscoped, &other_key] {
-            assert_eq!(store.receipt(&who, req)?, None);
-            assert_eq!(
-                store.admit(&who, req)?,
-                Admission::Fresh(req.execution().clone())
-            );
-        }
-        for req in [&scoped, &unscoped, &other_key] {
-            assert_eq!(store.receipt(&who, req)?, Some(req.execution().clone()));
-        }
-        assert!(store.belongs_to_session(&who, scoped.execution(), &session)?);
-        assert!(!store.belongs_to_session(&who, scoped.execution(), &other_session)?);
-        assert!(!store.belongs_to_session(&who, unscoped.execution(), &session)?);
-        for outsider in [&other_scope, &other_principal] {
-            assert_hidden(store, outsider, &session, &scoped)?;
-            assert_eq!(store.receipt(outsider, &unscoped)?, None);
-        }
-    }
-    Ok(())
-}
-
-fn assert_hidden<S: Store>(
+async fn assert_hidden<S: Store>(
     store: &S,
     outsider: &Owner,
     session: &SessionId,
     req: &Submission,
 ) -> Check {
     let id = req.execution();
-    assert!(!store.exists(outsider, session)?);
-    assert!(!store.belongs_to_session(outsider, id, session)?);
+    assert!(!store.exists(outsider, session).await?);
+    assert!(!store.belongs_to_session(outsider, id, session).await?);
     assert!(matches!(
-        store.close(outsider, session),
+        store.close(outsider, session).await,
         Err(StoreError::Missing)
     ));
     assert!(matches!(
-        store.receipt(outsider, req),
+        store.receipt(outsider, req).await,
         Err(StoreError::Missing)
     ));
     assert!(matches!(
-        store.admit(outsider, req),
+        store.admit(outsider, req).await,
         Err(StoreError::Missing)
     ));
     assert!(matches!(
-        store.snapshot(outsider, id),
+        store.snapshot(outsider, id).await,
         Err(StoreError::Missing)
     ));
     Ok(())
 }
 
-fn assert_replay<S: Store>(
+async fn assert_replay<S: Store>(
     store: &S,
     owner: &Owner,
     session: &SessionId,
@@ -149,72 +117,89 @@ fn assert_replay<S: Store>(
     let altered = request(Some(session.clone()), "ask", "altered", "other")?;
     let ungrouped = request(None, "ask", "exact", "other")?;
     let stranger = Owner::new(PrincipalId::new("stranger")?, owner.scope().clone());
-    assert_hidden(store, &stranger, session, &same)?;
-    assert_eq!(store.receipt(owner, &ungrouped)?, None);
-    assert_eq!(store.receipt(owner, &same)?, Some(id.clone()));
+    assert_hidden(store, &stranger, session, &same).await?;
+    assert_eq!(store.receipt(owner, &ungrouped).await?, None);
+    assert_eq!(store.receipt(owner, &same).await?, Some(id.clone()));
     assert!(matches!(
-        store.receipt(owner, &altered),
+        store.receipt(owner, &altered).await,
         Err(StoreError::Conflict)
     ));
     assert!(matches!(
-        store.admit(owner, &altered),
+        store.admit(owner, &altered).await,
         Err(StoreError::Conflict)
     ));
-    assert_eq!(store.admit(owner, &same)?, Admission::Replay(id.clone()));
+    assert_eq!(
+        store.admit(owner, &same).await?,
+        Admission::Replay(id.clone())
+    );
     assert!(matches!(
-        store.snapshot(owner, same.execution()),
+        store.snapshot(owner, same.execution()).await,
         Err(StoreError::Missing)
     ));
     Ok(())
 }
 
-fn race_and_settle<S: Store>(store: &S, owner: &Owner, id: &ExecutionId) -> Check {
+async fn race_and_settle<S: Store>(store: &S, owner: &Owner, id: &ExecutionId) -> Check {
     let first = Snapshot::admitted();
-    let started = store.change(owner, id, first.revision(), Change::Start)?;
+    let started = store
+        .change(owner, id, first.revision(), Change::Start)
+        .await?;
     assert!(matches!(
-        store.change(owner, id, first.revision(), Change::Start),
+        store
+            .change(owner, id, first.revision(), Change::Start)
+            .await,
         Err(StoreError::Conflict)
     ));
-    assert_eq!(store.snapshot(owner, id)?, started);
+    assert_eq!(store.snapshot(owner, id).await?, started);
     let delta = StreamEvent::TextDelta {
         index: 0,
         text: "partial".to_owned(),
     };
-    let progress = store.change(
-        owner,
-        id,
-        started.revision(),
-        Change::Observe(Box::new(delta.clone())),
-    )?;
-    let cancelling = store.change(owner, id, progress.revision(), Change::Cancel)?;
+    let progress = store
+        .change(
+            owner,
+            id,
+            started.revision(),
+            Change::Observe(Box::new(delta.clone())),
+        )
+        .await?;
+    let cancelling = store
+        .change(owner, id, progress.revision(), Change::Cancel)
+        .await?;
     assert_eq!(cancelling.state(), State::Cancelling);
     assert_eq!(cancelling.cursor(), progress.cursor());
     let mut usage = Usage::default();
     usage.input_tokens = Some(0);
-    let progress = store.change(
-        owner,
-        id,
-        cancelling.revision(),
-        Change::Observe(Box::new(StreamEvent::Usage(usage.clone()))),
-    )?;
+    let progress = store
+        .change(
+            owner,
+            id,
+            cancelling.revision(),
+            Change::Observe(Box::new(StreamEvent::Usage(usage.clone()))),
+        )
+        .await?;
     let settle = || Change::Settle(Outcome::Completed);
     assert!(matches!(
-        store.change(owner, id, cancelling.revision(), settle()),
+        store
+            .change(owner, id, cancelling.revision(), settle())
+            .await,
         Err(StoreError::Conflict)
     ));
-    let done = store.change(owner, id, progress.revision(), settle())?;
+    let done = store
+        .change(owner, id, progress.revision(), settle())
+        .await?;
     assert_eq!(done.state(), State::Terminal(Outcome::Completed));
     assert_eq!(done.usage().input_tokens, Some(0));
     assert_eq!(done.usage().output_tokens, None);
     assert!(matches!(
-        store.change(owner, id, done.revision(), settle()),
+        store.change(owner, id, done.revision(), settle()).await,
         Err(StoreError::Conflict)
     ));
-    assert_eq!(store.snapshot(owner, id)?, done);
-    assert_observations(store, owner, id, delta, usage, done.cursor())
+    assert_eq!(store.snapshot(owner, id).await?, done);
+    assert_observations(store, owner, id, delta, usage, done.cursor()).await
 }
 
-fn assert_observations<S: Store>(
+async fn assert_observations<S: Store>(
     store: &S,
     owner: &Owner,
     id: &ExecutionId,
@@ -230,11 +215,13 @@ fn assert_observations<S: Store>(
         Observation::Terminal(Outcome::Completed),
     ] {
         let observed = store
-            .next(owner, id, after)?
+            .next(owner, id, after)
+            .await?
             .ok_or("expected observation")?;
         assert_eq!(
             store
-                .next(owner, id, after)?
+                .next(owner, id, after)
+                .await?
                 .ok_or("expected observation")?,
             observed
         );
@@ -242,49 +229,54 @@ fn assert_observations<S: Store>(
         after = observed.0;
     }
     assert_eq!(after, final_cursor);
-    assert!(store.next(owner, id, after)?.is_none());
+    assert!(store.next(owner, id, after).await?.is_none());
     assert!(matches!(
-        store.next(owner, id, Cursor::new(5)),
+        store.next(owner, id, Cursor::new(5)).await,
         Err(StoreError::Conflict)
     ));
     Ok(())
 }
 
-fn reconcile<S: Store>(store: &S, alice: &Owner, bob: &Owner) -> Check {
+async fn reconcile<S: Store>(store: &S, alice: &Owner, bob: &Owner) -> Check {
     let sent = request(None, "one", "exact", "sent")?;
     let waiting = request(None, "two", "different", "waiting")?;
     for (owner, req) in [(alice, &sent), (alice, &waiting), (bob, &sent)] {
-        assert_eq!(store.receipt(owner, req)?, None);
+        assert_eq!(store.receipt(owner, req).await?, None);
         assert_eq!(
-            store.admit(owner, req)?,
+            store.admit(owner, req).await?,
             Admission::Fresh(req.execution().clone())
         );
     }
     let initial = Snapshot::admitted();
-    let active = store.change(alice, sent.execution(), initial.revision(), Change::Start)?;
+    let active = store
+        .change(alice, sent.execution(), initial.revision(), Change::Start)
+        .await?;
     assert!(matches!(
-        recover(store, alice, NonZeroUsize::MIN),
+        recover(store, alice, NonZeroUsize::MIN).await,
         Err(StoreError::Limit)
     ));
-    assert_eq!(store.snapshot(alice, sent.execution())?, active);
-    assert_eq!(store.snapshot(alice, waiting.execution())?, initial);
+    assert_eq!(store.snapshot(alice, sent.execution()).await?, active);
+    assert_eq!(store.snapshot(alice, waiting.execution()).await?, initial);
     let bound = NonZeroUsize::new(2).ok_or("invalid bound")?;
-    recover(store, alice, bound)?;
-    recover(store, alice, bound)?;
+    recover(store, alice, bound).await?;
+    recover(store, alice, bound).await?;
     for (req, outcome) in [
         (&sent, Outcome::Indeterminate),
         (&waiting, Outcome::Cancelled),
     ] {
         assert_eq!(
-            store.snapshot(alice, req.execution())?.state(),
+            store.snapshot(alice, req.execution()).await?.state(),
             State::Terminal(outcome)
         );
-        assert_eq!(store.receipt(alice, req)?, Some(req.execution().clone()));
         assert_eq!(
-            store.admit(alice, req)?,
+            store.receipt(alice, req).await?,
+            Some(req.execution().clone())
+        );
+        assert_eq!(
+            store.admit(alice, req).await?,
             Admission::Replay(req.execution().clone())
         );
     }
-    assert_eq!(store.snapshot(bob, sent.execution())?, initial);
+    assert_eq!(store.snapshot(bob, sent.execution()).await?, initial);
     Ok(())
 }

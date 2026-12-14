@@ -1,6 +1,6 @@
 //! Owner-scoped atomic admission, observation and reconciliation.
 
-use std::{error::Error, num::NonZeroUsize};
+use std::{error::Error, future::Future, num::NonZeroUsize};
 
 use crate::{
     Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision, SessionId,
@@ -9,7 +9,7 @@ use crate::{
 
 /// Host request commitment. The prompt stays with the single dispatch owner;
 /// a fingerprint must include the validated binding and exact input.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Submission {
     session: Option<SessionId>,
     key: RequestKey,
@@ -93,9 +93,10 @@ pub enum StoreError<E> {
 pub type Stored<T, E> = Result<T, StoreError<E>>;
 
 /// Authoritative execution store. Bind each call to the currently authorized
-/// owner; a borrowed ID does not confer a grant. Operate synchronously on a
-/// dedicated blocking thread when backed by blocking I/O. Never run effects
-/// inside a transaction, and never expose this port to extensions.
+/// owner; a borrowed ID does not confer a grant. Adapters isolate blocking I/O
+/// from the async caller. Dropping a polled mutation future does not prove
+/// non-commit; retain resource ownership for work that can continue afterward.
+/// Never run external effects in a transaction or expose this port to extensions.
 ///
 /// Mutations check scope, preconditions and capacity atomically. Rejecting
 /// an invalid request leaves all prior state intact. A backend failure is not
@@ -114,19 +115,27 @@ pub trait Store {
         key: &RequestKey,
         fingerprint: &Fingerprint,
         session: &SessionId,
-    ) -> Stored<SessionId, Self::Error>;
+    ) -> impl Future<Output = Stored<SessionId, Self::Error>> + Send;
 
     /// Foreign and closed sessions are indistinguishable from missing ones.
     ///
     /// # Errors
     /// Reports storage unavailability or corruption, not false absence.
-    fn exists(&self, owner: &Owner, session: &SessionId) -> Stored<bool, Self::Error>;
+    fn exists(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+    ) -> impl Future<Output = Stored<bool, Self::Error>> + Send;
 
     /// Close an owned session idempotently.
     ///
     /// # Errors
     /// Missing for a foreign session; conflict while work is pending.
-    fn close(&self, owner: &Owner, session: &SessionId) -> Stored<(), Self::Error>;
+    fn close(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+    ) -> impl Future<Output = Stored<(), Self::Error>> + Send;
 
     /// Verify the exact owner, open session and execution association.
     /// This relationship alone does not grant authorization.
@@ -138,7 +147,7 @@ pub trait Store {
         owner: &Owner,
         execution: &ExecutionId,
         session: &SessionId,
-    ) -> Stored<bool, Self::Error>;
+    ) -> impl Future<Output = Stored<bool, Self::Error>> + Send;
 
     /// Look up a prior admission without reserving an ID or consuming capacity.
     /// Check the current owner and optional open session, then return the original
@@ -152,20 +161,28 @@ pub trait Store {
         &self,
         owner: &Owner,
         submission: &Submission,
-    ) -> Stored<Option<ExecutionId>, Self::Error>;
+    ) -> impl Future<Output = Stored<Option<ExecutionId>, Self::Error>> + Send;
 
     /// Establish exactly one initial state and receipt for this request.
     ///
     /// # Errors
     /// Invisible or closed sessions yield missing. A changed fingerprint or
     /// a reused candidate execution ID on a fresh request yields conflict.
-    fn admit(&self, owner: &Owner, submission: &Submission) -> Stored<Admission, Self::Error>;
+    fn admit(
+        &self,
+        owner: &Owner,
+        submission: &Submission,
+    ) -> impl Future<Output = Stored<Admission, Self::Error>> + Send;
 
     /// Read a single coherent snapshot.
     ///
     /// # Errors
     /// Missing for unknown or foreign work; corruption for invalid states.
-    fn snapshot(&self, owner: &Owner, execution: &ExecutionId) -> Stored<Snapshot, Self::Error>;
+    fn snapshot(
+        &self,
+        owner: &Owner,
+        execution: &ExecutionId,
+    ) -> impl Future<Output = Stored<Snapshot, Self::Error>> + Send;
 
     /// Check scope and expected revision, apply [`Snapshot::advance`], and
     /// commit state and observation atomically before returning success.
@@ -178,7 +195,7 @@ pub trait Store {
         execution: &ExecutionId,
         expected: Revision,
         change: Change,
-    ) -> Stored<Snapshot, Self::Error>;
+    ) -> impl Future<Output = Stored<Snapshot, Self::Error>> + Send;
 
     /// Read one consecutive committed observation after a host cursor. This
     /// never consumes the observation or causes a transition.
@@ -190,7 +207,7 @@ pub trait Store {
         owner: &Owner,
         execution: &ExecutionId,
         after: Cursor,
-    ) -> Stored<Option<(Cursor, Observation)>, Self::Error>;
+    ) -> impl Future<Output = Stored<Option<(Cursor, Observation)>, Self::Error>> + Send;
 
     /// Obtain the bounded non-terminal set at exclusive startup.
     ///
@@ -201,7 +218,7 @@ pub trait Store {
         &self,
         owner: &Owner,
         bound: NonZeroUsize,
-    ) -> Stored<Vec<(ExecutionId, Snapshot)>, Self::Error>;
+    ) -> impl Future<Output = Stored<Vec<(ExecutionId, Snapshot)>, Self::Error>> + Send;
 }
 
 /// Close abandoned reservations without interpreting pending intent as a
@@ -210,13 +227,19 @@ pub trait Store {
 /// # Errors
 /// Stops on the first failed CAS or inconsistent record. Each earlier CAS
 /// remains committed; a subsequent exclusive startup revisits only pending work.
-pub fn recover<S: Store>(store: &S, owner: &Owner, bound: NonZeroUsize) -> Stored<(), S::Error> {
-    let pending = store.pending(owner, bound)?;
+pub async fn recover<S: Store>(
+    store: &S,
+    owner: &Owner,
+    bound: NonZeroUsize,
+) -> Stored<(), S::Error> {
+    let pending = store.pending(owner, bound).await?;
     if pending.len() > bound.get() {
         return Err(StoreError::Limit);
     }
     for (id, prior) in pending {
-        store.change(owner, &id, prior.revision(), Change::Recover)?;
+        store
+            .change(owner, &id, prior.revision(), Change::Recover)
+            .await?;
     }
     Ok(())
 }
