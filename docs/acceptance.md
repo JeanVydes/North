@@ -28,6 +28,14 @@ Tie each result to an exact commit, a reproducible command, the platform, versio
 | W22 | Async ownership and effective limits. | Tests for bytes, items, traversal, time, concurrency, backpressure, and scope isolation; task joins and monotonic deadlines. |
 | W23 | Rust source quality: no silencing, abandonment, test-driven API widening, or unchecked files. | Inherited lints; checker negatives for missing inheritance, renames, and expired exemptions; pedantic Clippy, audit, and reviewed metrics. |
 
+## Later extension architecture checkpoint
+
+The [extension checkpoint](extension-checkpoint.md) is mandatory once extension
+contracts and the Plugin API are available. Its independent audit, outside
+fixtures, and explicit approval requirements are distinct from closing W12 or
+W21 for the foundation. It is pending, not a blocker on current foundation work.
+No production plugin or definitive agent loop is authorized by an earlier gate.
+
 ## First-slice evidence, not final acceptance
 
 The phase 1 review covers less than the candidate. The integration PR records the exact revision and CI.

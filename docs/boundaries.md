@@ -15,7 +15,7 @@ Not every term needs its own type. Give an entity a distinct identity only when 
 | Resource / Reference | A resource is provided by an owner and obtained only with authorization. A reference identifies a resource or is absent; it never grants access or triggers a fetch. |
 | Scope / Principal / Authority / Grant | Scope defines membership. A principal identifies the caller. Authority permits decisions under current policy. A grant is revocable permission from the host, not a descriptor or a fact. |
 | Capability / Contract | A capability describes technical support for a mechanism. Always specify whether it belongs to the protocol, SDK or model, or an extension. A contract specifies types, effects, scope, and verifiable invariants. |
-| Extension / Plugin | An extension is a consumer or replacement bound by a contract. A plugin is a means of loading or distributing code. This effort does not implement plugins. |
+| Extension / Plugin | An extension supplies behavior through a public contract. A plugin packages and composes one or more extensions; direct host composition needs no plugin. The foundation does not ship plugins. See the [extension checkpoint](extension-checkpoint.md) for the later boundary. |
 | Layer / Strategy | A layer composes behavior through an existing contract without taking authority. A strategy chooses behavior outside the core. |
 | Observation / Event | An observation is a bounded, correlatable projection of canonical North state and does not mutate it. An event represents an observation externally or carries a protocol signal; it is not a second source of truth. |
 | Interaction | A question and answer correlated with a scope or execution, with expiration, an audience, and one-time settlement. It is not an approval policy. |
