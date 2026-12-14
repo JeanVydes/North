@@ -109,6 +109,12 @@ def check(graph):
         if declared["name"] == "norte-core" and (
                 declared["uses_default_features"] or declared["features"]):
             errors.append("Runtime must use norte-core without optional/default features")
+    if memory_id := members.get("north-store-memory"):
+        for name in sorted(set(closure(memory_id))):
+            if name != "north-store-memory" and (
+                storage_implementation(name) or name in {"north-daemon", "north-cli"}
+            ):
+                errors.append(f"Concrete dependency reached Memory: {name}")
     cli = closure(members.get("north-cli"))
     for forbidden in {"north-runtime", "north-daemon", "raep-server", "raep-http", "icr", "rusqlite"}:
         if forbidden in cli:
