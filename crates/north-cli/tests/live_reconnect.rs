@@ -1,4 +1,4 @@
-//! Real-daemon witness launched by tests/first_inference.py.
+//! Real-daemon witness launched by `tests/first_inference.py`.
 
 use raep_client::{Client, Delivery};
 use raep_net::{Endpoint, NetworkCarrier};
