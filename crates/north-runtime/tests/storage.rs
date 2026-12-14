@@ -10,12 +10,11 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, mpsc},
 };
 
+use norte_core::{StreamEvent, Usage};
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
     SessionId, Snapshot, State, Store, StoreError, Stored, Submission,
 };
-
-use norte_core::{StreamEvent, Usage};
 
 type ResultOf<T> = Stored<T, Infallible>;
 
@@ -24,6 +23,7 @@ pub(crate) struct Memory {
     state: Arc<Mutex<Tables>>,
     reject_start: Arc<AtomicBool>,
     after_commit: Option<Arc<ReceiptBarrier>>,
+    after_cancel: Option<Arc<ReceiptBarrier>>,
 }
 
 #[derive(Default)]
@@ -55,6 +55,15 @@ pub(crate) struct ReceiptBarrier {
     pub(crate) release: Mutex<mpsc::Receiver<()>>,
 }
 
+impl ReceiptBarrier {
+    fn pause(&self) -> ResultOf<()> {
+        self.waiting.notify_one();
+        lock(&self.release)?
+            .recv_timeout(std::time::Duration::from_secs(3))
+            .map_err(|_| StoreError::Corrupt)
+    }
+}
+
 fn lock<T>(value: &Mutex<T>) -> ResultOf<MutexGuard<'_, T>> {
     value.lock().map_err(|_| StoreError::Corrupt)
 }
@@ -67,6 +76,13 @@ impl Memory {
     pub(crate) fn pause_admission(after_commit: Arc<ReceiptBarrier>) -> Self {
         Self {
             after_commit: Some(after_commit),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn pause_cancel(after_cancel: Arc<ReceiptBarrier>) -> Self {
+        Self {
+            after_cancel: Some(after_cancel),
             ..Self::default()
         }
     }
@@ -207,10 +223,7 @@ impl Store for Memory {
         });
         drop(state);
         if let Some(wait) = &self.after_commit {
-            wait.waiting.notify_one();
-            lock(&wait.release)?
-                .recv_timeout(std::time::Duration::from_secs(3))
-                .map_err(|_| StoreError::Corrupt)?;
+            wait.pause()?;
         }
         Ok(Admission::Fresh(request.execution().clone()))
     }
@@ -236,11 +249,16 @@ impl Store for Memory {
         if e.value.revision() != expected {
             return Err(StoreError::Conflict);
         }
+        let cancelling = change == Change::Cancel;
         let (next, event) = e.value.advance(change).map_err(|_| StoreError::Conflict)?;
         if let Some(event) = event {
             e.events.push((next.cursor(), event));
         }
         e.value = next.clone();
+        drop(state);
+        if cancelling && let Some(wait) = &self.after_cancel {
+            wait.pause()?;
+        }
         Ok(next)
     }
     fn next(
