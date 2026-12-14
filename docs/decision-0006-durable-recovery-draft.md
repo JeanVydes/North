@@ -1,6 +1,6 @@
 # Decision 0006 (draft): durable reopen without new effect authority
 
-**Proposed W13 contract, not implemented.** North `f3a0ff5`,
+**Proposed W13 deployment contract, not enabled.** Analysis baseline North `f3a0ff5`,
 [RAEP b086a9bd4074fc854b6373781d1b818ea224f4bb](https://github.com/JeanVydes/RAEP/tree/b086a9bd4074fc854b6373781d1b818ea224f4bb),
 wire 2.0. MUST constrains this proposal only. Not approval, a capability
 change, a release or closure of [W13](acceptance.md).
@@ -261,3 +261,25 @@ production binding, close three gaps:
 
 An adapter conforming against synthetic IDs is not authority to advertise
 DurableRecovery, and no production rollout is approved by this review.
+
+## Private SQLite prerequisite (not the journal)
+
+Reproduce with
+`cargo test --locked -p north-daemon --bin northd store::journal_fixture`.
+The separately identified disposable database is compiled only for tests
+and refuses host databases. With a controlled monotonic wall-millisecond
+value persisted for all test handles, the fixture verifies same-owner
+renewal, foreign-owner denial, exact deadline, retirement, release and
+strictly increasing global lease tokens across resources and reopening.
+It checks that a regressed counter cannot mint a replacement for an extant
+token, even on a second handle; it does not prove resistance to full-file
+rollback, malicious disk tampering or loss of every witness.
+
+A bounded codec stores the original encoded upstream JournalEntry bytes
+as a BLOB and validates the typed session, stream, sequence and opaque
+host cursor. The 96 KiB fixture budget leaves 32 KiB headroom under the
+128 KiB SQLite limit; measure actual row overhead again when defining the
+full schema. Withheld is rejected as a projection, never stored. This
+covers transport types and transaction prerequisites only: no trait
+implementation, replay tail, receipt settlement, production migration,
+recovery generation bridge or DurableRecovery advertisement is installed.

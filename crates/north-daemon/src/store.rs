@@ -8,6 +8,8 @@ use north_runtime::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+#[cfg(test)]
+mod journal_fixture;
 mod records;
 mod schema;
 #[cfg(test)]
