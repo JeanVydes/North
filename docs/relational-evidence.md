@@ -35,3 +35,10 @@ container health check or successful feature compilation is not Store
 conformance. These isolated services test neither production TLS server
 identity nor any restart, multi-process ownership, or fencing guarantee
 not explicitly asserted by the shared oracle.
+
+The Linux secure SQLite profile also requires the exact bundled build flags
+listed in the workflow. They set both the native blob/row limit and the SQL
+text limit; changing an external dependency alias does not create a second
+native SQLite library. Use the [secure SQLite profile notes](../crates/north-store-sql/SQLITE-SECURE.md)
+for the explicit provisioning and compatibility rules. Tests of that profile
+do not change which adapter the daemon selects.

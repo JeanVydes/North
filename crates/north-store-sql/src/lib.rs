@@ -1,10 +1,12 @@
-//! Internal relational transaction building blocks. No backend factory is exposed.
+//! Relational implementation of North storage with opt-in secure SQLite composition.
 
 mod admission;
 mod codec;
 mod observe;
 mod records;
 mod session;
+#[cfg(all(target_os = "linux", feature = "sqlite-secure"))]
+pub mod sqlite_open;
 mod store;
 
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres", feature = "mysql")))]

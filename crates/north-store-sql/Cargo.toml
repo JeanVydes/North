@@ -7,6 +7,7 @@ publish.workspace = true
 
 [features]
 sqlite = ["sea-orm/sqlx-sqlite"]
+sqlite-secure = ["sqlite", "sqlx/sqlite-bundled", "dep:rustix", "dep:tokio"]
 postgres = ["sea-orm/sqlx-postgres", "sqlx/tls-rustls-ring-native-roots"]
 mysql = ["sea-orm/sqlx-mysql", "sqlx/tls-rustls-ring-native-roots"]
 
@@ -18,6 +19,10 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 sea-orm = { version = "=2.0.4", default-features = false, features = ["runtime-tokio"] }
 sqlx = { version = "=0.9.1", default-features = false, optional = true }
 thiserror.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1", features = ["fs", "process"], optional = true }
+tokio = { workspace = true, optional = true }
 
 [lints]
 workspace = true

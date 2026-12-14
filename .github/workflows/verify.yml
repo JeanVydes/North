@@ -9,6 +9,7 @@ permissions:
 env:
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_INCREMENTAL: 0
+  LIBSQLITE3_FLAGS: "SQLITE_MAX_LENGTH=131072 SQLITE_MAX_SQL_LENGTH=131072"
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -60,4 +61,7 @@ jobs:
           sh scripts/verify.sh | tee "$report"
           for engine in sqlite postgres mysql; do
             grep -Fxq -- "test conformance::${engine}_shared_public_store_contract ... ok" "$report"
+          done
+          for witness in refuses_legacy_and_runs_sealed_fresh_store hot_journal_recovers_committed_bytes; do
+            grep -Fxq -- "test sqlite_open::tests::secure_profile_${witness} ... ok" "$report"
           done
