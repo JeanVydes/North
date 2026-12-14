@@ -57,3 +57,20 @@ Para reproducir un fallo, empieza con `--samples 2 --target target/debug`
 después de `cargo build --workspace --locked`. La prueba no manda datos a un
 proveedor real, no estima coste monetario, y no acredita carga concurrente ni
 recuperación bajo saturación. Para esas afirmaciones hacen falta otros testigos.
+
+## Admisión bajo saturación (W17 parcial)
+
+```sh
+cargo build --workspace --locked
+python3 -B tests/saturation_foreground.py --target target/debug
+```
+
+El fixture bloquea el proveedor SSE local después de recibir ambas
+solicitudes, sin emitir bytes de respuesta. Con dos plazas ocupadas, la
+tercera CLI debe salir sin texto antes de liberar el proveedor. Al
+liberarlo, ambas completan y una cuarta solicitud sigue progresando en el
+mismo daemon. Hay tres POST y tres ejecuciones SQLite completadas, no
+cuatro. El status del tercero es el error RAEP genérico `BackendFailure`,
+no una categoría propia de saturación. Es una comprobación de capacidad y
+progreso de este corte en Linux; no mide un límite de throughput, fairness,
+memoria concurrente o recuperación después de un fallo.

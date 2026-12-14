@@ -70,7 +70,13 @@ ni sustitución del localizador durante un descubrimiento exitoso.
 - W17: 100/100 muestras calientes para cada espera simulada de 0 y 50 ms
   (5 muestras frías y 5 de calentamiento adicionales por serie). Esto
   verifica el procedimiento en Debug, no fija un criterio de rendimiento
-  Release ni acredita saturación, concurrencia o costes del proveedor.
+  Release ni estima los costes del proveedor.
+
+- W17: caso concurrente con dos solicitudes retenidas y una tercera
+  rechazada sin enviar al proveedor ni crear una ejecución. Ambas
+  originales terminan y una solicitud nueva entra con el mismo daemon.
+  El rechazo aún es `BackendFailure`; no verifica fairness, throughput
+  concurrente ni un contrato de error específico de capacidad.
 
 Comandos, condiciones y límites en [Verificación](verification.md).
 
