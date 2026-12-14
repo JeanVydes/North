@@ -16,5 +16,8 @@ raep-types.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix.workspace = true
+
 [lints]
 workspace = true

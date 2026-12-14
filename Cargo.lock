@@ -1102,6 +1102,7 @@ dependencies = [
  "raep-client",
  "raep-net",
  "raep-types",
+ "rustix",
  "thiserror",
  "tokio",
 ]
@@ -1112,6 +1113,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "futures-util",
+ "getrandom 0.4.4",
  "icr",
  "norte",
  "north-runtime",
@@ -1120,6 +1122,7 @@ dependencies = [
  "raep-server",
  "raep-types",
  "rusqlite",
+ "rustix",
  "schemars",
  "serde",
  "serde_json",

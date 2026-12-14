@@ -6,6 +6,7 @@ mod observe;
 mod operations;
 
 use access::Access;
+pub(crate) use access::ProbeIdentity;
 use axum::{
     extract::Request,
     http::StatusCode,
@@ -34,8 +35,14 @@ pub(crate) enum WireError {
     Listener(#[from] std::io::Error),
 }
 
-fn limits() -> ServerConfig {
-    let mut config = ServerConfig::default();
+fn limits(probe: Option<&ProbeIdentity>) -> ServerConfig {
+    let mut config = ServerConfig {
+        server_version: probe.map_or_else(
+            || concat!("northd/", env!("CARGO_PKG_VERSION")).to_owned(),
+            |identity| identity.server_version().to_owned(),
+        ),
+        ..ServerConfig::default()
+    };
     let count = |n| NonZeroUsize::new(n).unwrap_or(NonZeroUsize::MIN);
     config.connection.connections = count(32);
     config.admission.sessions = count(32);
@@ -57,21 +64,25 @@ async fn websocket_only(request: Request, next: Next) -> Result<Response, Status
     Ok(next.run(request).await)
 }
 
-/// Bind the official, bounded volatile RAEP journal. No durable replay offer.
-/// Shutdown closes new admissions independently of upgraded socket lifetimes.
-pub(crate) async fn serve(
+/// Validate and compose the loopback router before the launcher publishes
+/// readiness. Poll the returned future to serve the already-bound listener.
+/// The journal remains volatile; shutdown stops admission on upgraded sockets.
+pub(crate) fn prepare(
     listener: TcpListener,
     bearer: String,
     host: Arc<Host>,
+    probe: Option<ProbeIdentity>,
     shutdown: impl Future<Output = ()> + Send + 'static,
-) -> Result<(), WireError> {
+) -> Result<impl Future<Output = Result<(), WireError>> + Send + 'static, WireError> {
     if !listener.local_addr()?.ip().is_loopback() {
         return Err(WireError::InvalidEndpoint);
     }
+    let config = limits(probe.as_ref());
     let (operations, status) = operations::register(host.clone())?;
-    let access = Access::new(bearer, host.clone(), status)?;
+    let access = Access::new(&bearer, host.clone(), status, probe)?;
+    drop(bearer);
     let runtime = RuntimeBinding::new(
-        host.clone(),
+        Arc::new(access.clone()),
         host.clone(),
         host.clone(),
         host.clone(),
@@ -79,15 +90,17 @@ pub(crate) async fn serve(
         host.clone(),
         operations,
     );
-    let server = ProtocolServer::with_runtime(limits(), runtime)?;
+    let server = ProtocolServer::with_runtime(config, runtime)?;
     let state =
         raep_http::shared_state(server, access.clone(), access, 8).map_err(WireError::Adapter)?;
     let router = raep_http::router(state).layer(middleware::from_fn(websocket_only));
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            host.stop_admission();
-        })
-        .await?;
-    Ok(())
+    Ok(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                shutdown.await;
+                host.stop_admission();
+            })
+            .await?;
+        Ok(())
+    })
 }

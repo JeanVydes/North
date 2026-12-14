@@ -1,6 +1,14 @@
 //! North's process composition: authorization, configured inference, durable state, and RAEP.
 
 mod config;
+#[cfg(target_os = "linux")]
+#[path = "../../local_service/daemon.rs"]
+mod local_instance;
+#[cfg(target_os = "linux")]
+mod local_launch;
+#[cfg(target_os = "linux")]
+#[path = "../../local_service.rs"]
+mod local_service;
 mod provider;
 mod store;
 mod supervisor;
@@ -19,8 +27,11 @@ use wire::Host;
 
 #[derive(Debug, Error)]
 enum DaemonError {
-    #[error("usage: northd --config <path>")]
+    #[error("usage: northd --config <path> [--instance <absolute-path>]")]
     Arguments,
+    #[cfg(target_os = "linux")]
+    #[error(transparent)]
+    LocalLaunch(#[from] local_launch::Error),
     #[error("invalid or unavailable configuration")]
     Configuration(#[from] config::ConfigError),
     #[error("inference binding unavailable: {0}")]
@@ -60,15 +71,41 @@ fn main() -> ExitCode {
     }
 }
 
-fn config_path() -> Result<PathBuf, DaemonError> {
+struct Launch {
+    config: PathBuf,
+    #[cfg(target_os = "linux")]
+    instance: Option<PathBuf>,
+}
+
+fn launch() -> Result<Launch, DaemonError> {
     let mut args = std::env::args_os().skip(1);
-    let (Some(flag), Some(path), None) = (args.next(), args.next(), args.next()) else {
+    let (Some(flag), Some(path)) = (args.next(), args.next()) else {
         return Err(DaemonError::Arguments);
     };
-    if flag != "--config" {
+    if flag != "--config" || path.is_empty() {
         return Err(DaemonError::Arguments);
     }
-    Ok(PathBuf::from(path))
+    #[cfg(target_os = "linux")]
+    let instance = match (args.next(), args.next(), args.next()) {
+        (None, None, None) => None,
+        (Some(flag), Some(path), None) if flag == "--instance" => {
+            let path = PathBuf::from(path);
+            if !path.is_absolute() {
+                return Err(DaemonError::Arguments);
+            }
+            Some(path)
+        }
+        _ => return Err(DaemonError::Arguments),
+    };
+    #[cfg(not(target_os = "linux"))]
+    if args.next().is_some() {
+        return Err(DaemonError::Arguments);
+    }
+    Ok(Launch {
+        config: PathBuf::from(path),
+        #[cfg(target_os = "linux")]
+        instance,
+    })
 }
 
 enum End {
@@ -77,7 +114,24 @@ enum End {
     Worker(Result<Result<(), supervisor::SupervisionError>, task::JoinError>),
 }
 async fn serve() -> Result<(), DaemonError> {
-    let path = config_path()?;
+    let launch = launch()?;
+    // A losing contender cannot open or reconcile the database or start serving.
+    #[cfg(target_os = "linux")]
+    let local = task::spawn_blocking({
+        let instance = launch.instance;
+        move || {
+            instance
+                .as_deref()
+                .map(local_launch::Claim::acquire)
+                .transpose()
+        }
+    })
+    .await??;
+    #[cfg(target_os = "linux")]
+    let probe = local.as_ref().map(local_launch::Claim::probe);
+    #[cfg(not(target_os = "linux"))]
+    let probe = None;
+    let path = launch.config;
     let Instance {
         listen,
         database,
@@ -106,12 +160,18 @@ async fn serve() -> Result<(), DaemonError> {
     .await?;
     let host = Arc::new(Host::new(owner, supervisor, binding_fingerprint)?);
     let carrier_stop = stop.clone();
-    let mut carrier = task::spawn(wire::serve(
+    let carrier = wire::prepare(
         listener,
         bearer,
         host,
+        probe,
         carrier_stop.cancelled_owned(),
-    ));
+    )?;
+    #[cfg(target_os = "linux")]
+    let _local =
+        task::spawn_blocking(move || local.map(|claim| claim.publish(address)).transpose())
+            .await??;
+    let mut carrier = task::spawn(carrier);
     eprintln!("northd: ready http://{address}");
     let end = tokio::select! {
         signal = shutdown_signal() => End::Signal(signal),

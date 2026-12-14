@@ -4,12 +4,12 @@ use super::WireError;
 use crate::supervisor::{SupervisionError, Supervisor};
 use north_runtime::{self as domain, Fingerprint, Owner, Prompt, RequestKey, Submission};
 use raep_ports::{
-    AgentDiscovery, ExecutionControl, InteractionAccess, InvocationContext, ResourceAccess,
-    RuntimeError, RuntimeFuture, SessionAccess,
+    ExecutionControl, InteractionAccess, InvocationContext, ResourceAccess, RuntimeError,
+    RuntimeFuture, SessionAccess,
 };
 use raep_types::{
-    AgentDescriptor, AgentId, ContentPart, ExecutionId, InteractionAnswer, InteractionId, Message,
-    Principal, ResourceRef, ResourceResult, SessionId, SubjectId,
+    AgentId, ContentPart, ExecutionId, InteractionAnswer, InteractionId, Message, Principal,
+    ResourceRef, ResourceResult, SessionId, SubjectId,
 };
 use sha2::{Digest, Sha256};
 use std::{
@@ -17,7 +17,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-/// One bearer, one configured scope, one authenticated principal; no tenant aliases.
+/// One execution owner and configured scope. Discovery is separate from ownership.
 pub(crate) struct Host {
     pub(super) principal: Principal,
     pub(super) agent: AgentId,
@@ -129,20 +129,6 @@ fn identity(
         request,
         Fingerprint::new(fingerprint).map_err(|_| RuntimeError::InvalidIdentifier)?,
     ))
-}
-
-impl AgentDiscovery for Host {
-    fn discover<'a>(&'a self, principal: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
-        Box::pin(async move {
-            self.check(principal)?;
-            Ok(vec![AgentDescriptor {
-                id: self.agent.clone(),
-                name: "North".into(),
-                description: Some("Single text inference".into()),
-                resources: vec![],
-            }])
-        })
-    }
 }
 
 impl SessionAccess for Host {

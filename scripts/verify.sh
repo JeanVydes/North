@@ -35,3 +35,4 @@ cargo machete
 cargo build --workspace --locked
 python3 tests/first_inference.py --status-peer --recovery-peer
 python3 tests/first_inference.py --icr
+python3 tests/local_service.py

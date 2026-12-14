@@ -9,9 +9,9 @@ use raep_client::{
 };
 use raep_types::{
     AttachAccess, AttachMode, AttachRequest, Attachment, ClientId, CloseRequest, Content,
-    ContentPart, Control, DiscoverRequest, Envelope, ErrorCode, Event, ExecutionId,
-    ExecutionOutcome, Frame, FrameId, InvocationId, Message, MessageId, Negotiate, Request,
-    Response, SessionTarget, StandardErrorCode, SubmitRequest,
+    ContentPart, Control, DiscoverRequest, DiscoveryResult, Envelope, ErrorCode, Event,
+    ExecutionId, ExecutionOutcome, Frame, FrameId, InvocationId, Message, MessageId, Negotiate,
+    Request, Response, SessionTarget, StandardErrorCode, SubmitRequest,
 };
 use std::{
     collections::VecDeque,
@@ -80,11 +80,7 @@ pub(super) async fn prompt<C: Carrier>(
     text: String,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<C::Error>> {
-    let offer = Negotiate {
-        client: ClientId::generate(),
-        capabilities: Vec::new(),
-    };
-    let mut client = Client::connect(carrier, offer, WINDOW).await?;
+    let mut client = connect(carrier).await?;
     let result = run(&mut client, text, output).await;
     let closed = client.shutdown().await;
     result?;
@@ -92,18 +88,20 @@ pub(super) async fn prompt<C: Carrier>(
     Ok(())
 }
 
+pub(super) async fn connect<C: Carrier>(carrier: C) -> Result<Client<C>, Error<C::Error>> {
+    let offer = Negotiate {
+        client: ClientId::generate(),
+        capabilities: Vec::new(),
+    };
+    Ok(Client::connect(carrier, offer, WINDOW).await?)
+}
+
 async fn send<C: Carrier>(
     client: &mut Client<C>,
     request: Request,
 ) -> Result<FrameId, Error<C::Error>> {
-    Ok(client
-        .send(Envelope::new(
-            FrameId::generate(),
-            timestamp()?,
-            (),
-            request,
-        ))
-        .await?)
+    let frame = Envelope::new(FrameId::generate(), timestamp()?, (), request);
+    Ok(client.send(frame).await?)
 }
 
 async fn next<C: Carrier>(client: &mut Client<C>) -> Result<Processed, Error<C::Error>> {
@@ -143,11 +141,18 @@ fn reply<E: std::error::Error + 'static>(
     }
 }
 
-async fn create<C: Carrier>(client: &mut Client<C>) -> Result<Attachment, Error<C::Error>> {
+pub(super) async fn discover<C: Carrier>(
+    client: &mut Client<C>,
+) -> Result<DiscoveryResult, Error<C::Error>> {
     let discovery = send(client, Request::Discover(DiscoverRequest {})).await?;
     let Response::Discovery(catalog) = reply(next(client).await?, &discovery)? else {
         return Err(Error::Binding);
     };
+    Ok(catalog)
+}
+
+async fn create<C: Carrier>(client: &mut Client<C>) -> Result<Attachment, Error<C::Error>> {
+    let catalog = discover(client).await?;
     let [agent] = catalog.agents.as_slice() else {
         return Err(Error::Binding);
     };

@@ -51,4 +51,14 @@ solicitud original. Reproducir con
 build en Linux; comandos, alcance y límites en
 [Decisión 0003](decision-0003-live-retention.md). No cierra W13.
 
-No acreditado: I/O de proveedor live, distribución para otras plataformas, operaciones heterogéneas públicas completas, revocación en vivo, fencing de interacciones protegidas, recovery RAEP durable, bootstrap después de retención y CLI de administración/localización más allá del foreground con origen explícito. W10, W12, W13, W16 y los gates de candidato correspondientes siguen abiertos.
+## Comprobación local de W15
+
+En Linux, la CLI real comprueba el arranque esperado por RAEP con una
+credencial sólo de descubrimiento. Distingue un arranque distinto, un
+localizador inactivo y un listener que no contesta; no repite la inferencia
+al reiniciar. Reproducir con `python3 tests/local_service.py` después del
+build. Véanse alcance y límites en la
+[Decisión 0004](decision-0004-local-service.md). No acredita distribución
+ni sustitución del localizador durante un descubrimiento exitoso.
+
+No acreditado: I/O de proveedor live, distribución para otras plataformas, operaciones heterogéneas públicas completas, revocación en vivo, fencing de interacciones protegidas, recovery RAEP durable, bootstrap después de retención y administración del ciclo de servicio más allá de la CLI foreground en Linux. W10, W12, W13, W16 y los gates de candidato correspondientes siguen abiertos.

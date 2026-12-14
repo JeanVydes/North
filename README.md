@@ -9,6 +9,15 @@ El runtime se puede embeber. Su daemon expone RAEP 2 y la única aplicación cli
 
 ## Verificar desde el repositorio
 
-En Linux, con Rust estable, 1.89.0, Python 3, cargo-deny y cargo-machete, ejecuta `sh scripts/verify.sh`. El test usa los binarios reales y un proveedor SSE local determinista: no necesita credenciales de un servicio ni ejecuta solicitudes live. La prueba ICR usa la revisión bloqueada de su registro, no un checkout hermano. El gesto de lanzar el servicio es `north service run --config <perfil>`; la CLI conecta al origen explícito. Una futura actualización de descubrimiento y gestión local no cambiará este camino remoto.
+En Linux, con Rust estable, 1.89.0, Python 3, cargo-deny y cargo-machete, ejecuta `sh scripts/verify.sh`. El test usa los binarios reales y un proveedor SSE local determinista: no necesita credenciales de un servicio ni ejecuta solicitudes live. La prueba ICR usa la revisión bloqueada de su registro, no un checkout hermano. Para iniciar y comprobar una instancia local en Linux, usa una ruta explícita en un directorio privado:
+
+```sh
+install -d -m 700 "$HOME/.north-instance"
+north service run --config perfil.json --instance "$HOME/.north-instance/north.instance"
+# Desde otra terminal:
+north service status --instance "$HOME/.north-instance/north.instance"
+```
+
+`status` comprueba por RAEP que responde ese arranque; no usa el token del propietario ni ejecuta inferencia. Detén el proceso en foreground con Ctrl-C. El acceso de datos conserva el origen explícito con `north prompt --endpoint …`.
 
 Los tests no acreditan persistencia del journal RAEP tras reinicio, recuperación desde un cursor reclamado ni fencing para respuestas de controladores. Esas capacidades no están anunciadas. No se incluyen plugins, otras aplicaciones cliente ni compatibilidad RAEP 1.

@@ -1,34 +1,136 @@
-//! Single configured owner. RAEP validates attachments; host checks membership.
+//! One owner and an optional per-boot public-discovery credential. RAEP
+//! owns attachment validation; discovery grants no session or operation.
 
 use super::{Host, WireError};
 use raep_http::auth::AuthError;
-use raep_ports::{Authentication, Authenticator, Authorization, Authorizer, BoxFuture, ScopeCheck};
-use raep_types::{AgentId, OperationContractId, Principal, ResourceRef, Scope, StandardScope};
+use raep_ports::{
+    AgentDiscovery, Authentication, Authenticator, Authorization, Authorizer, BoxFuture,
+    RuntimeError, RuntimeFuture, ScopeCheck,
+};
+use raep_types::{
+    AgentDescriptor, AgentId, OperationContractId, Principal, ResourceRef, Scope, StandardScope,
+    SubjectId, TenantId,
+};
+use sha2::{Digest, Sha256};
 use std::{convert::Infallible, sync::Arc};
 use subtle::ConstantTimeEq;
 
 #[derive(Clone)]
+struct Credential([u8; 32]);
+
+impl Credential {
+    fn digest(value: &str) -> Self {
+        Self(Sha256::digest(value.as_bytes()).into())
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        bool::from(self.0.ct_eq(&other.0))
+    }
+}
+
+/// Input to the optional local status binding. Only the public boot label is
+/// advertised. This object intentionally has no debug or serialization support.
+pub(crate) struct ProbeIdentity {
+    token: Credential,
+    boot: Credential,
+    server_version: String,
+}
+
+impl ProbeIdentity {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn new(
+        token: crate::local_service::DiscoveryToken,
+        boot: &crate::local_service::BootId,
+    ) -> Self {
+        let identity = Self {
+            token: Credential::digest(token.as_str()),
+            boot: Credential::digest(boot.as_str()),
+            server_version: boot.server_version(),
+        };
+        drop(token);
+        identity
+    }
+
+    pub(super) fn server_version(&self) -> &str {
+        &self.server_version
+    }
+
+    fn bind(self, owner: &Credential) -> Result<Probe, WireError> {
+        if owner.matches(&self.token)
+            || owner.matches(&self.boot)
+            || owner.matches(&Credential::digest(&self.server_version))
+        {
+            return Err(WireError::InvalidEndpoint);
+        }
+        Ok(Probe {
+            credential: self.token,
+            principal: Principal {
+                subject: SubjectId::new("north-status").map_err(|_| WireError::InvalidEndpoint)?,
+                // Owner identities never carry a tenant, even with the same subject.
+                tenant: Some(TenantId::new("north-local").map_err(|_| WireError::InvalidEndpoint)?),
+            },
+        })
+    }
+}
+
+#[derive(Clone)]
+struct Probe {
+    credential: Credential,
+    principal: Principal,
+}
+
+#[derive(Clone)]
 pub(super) struct Access {
-    bearer: Arc<str>,
+    owner: Credential,
+    probe: Option<Probe>,
     host: Arc<Host>,
     status: OperationContractId,
 }
 
 impl Access {
     pub(super) fn new(
-        bearer: String,
+        bearer: &str,
         host: Arc<Host>,
         status: OperationContractId,
+        probe: Option<ProbeIdentity>,
     ) -> Result<Self, WireError> {
         if !(32..=256).contains(&bearer.len()) || !bearer.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(WireError::InvalidEndpoint);
         }
+        let owner = Credential::digest(bearer);
+        let probe = probe.map(|id| id.bind(&owner)).transpose()?;
+        if probe
+            .as_ref()
+            .is_some_and(|p| p.principal == host.principal)
+        {
+            return Err(WireError::InvalidEndpoint);
+        }
         Ok(Self {
-            bearer: bearer.into(),
+            owner,
+            probe,
             host,
             status,
         })
     }
+
+    fn is_probe(&self, principal: &Principal) -> bool {
+        self.probe
+            .as_ref()
+            .is_some_and(|p| principal == &p.principal)
+    }
+}
+
+// The principal has already been authenticated. Only unqualified discovery
+// on the server is public. Every operation descriptor needs a separate grant.
+fn public_discovery(check: &ScopeCheck) -> bool {
+    matches!(
+        check,
+        ScopeCheck {
+            scope: Scope::Standard(StandardScope::Discover),
+            resource: ResourceRef::Server,
+            operation: None,
+        }
+    )
 }
 
 // A status check must never fall through to a standard action (or vice versa).
@@ -48,6 +150,26 @@ fn permits(agent: &AgentId, status: &OperationContractId, check: &ScopeCheck) ->
     }
 }
 
+fn identify<'a>(
+    owner: &Credential,
+    principal: &'a Principal,
+    probe: Option<&'a Probe>,
+    credential: &str,
+) -> Result<&'a Principal, AuthError> {
+    if !(32..=256).contains(&credential.len()) {
+        return Err(AuthError::Invalid);
+    }
+    let presented = Credential::digest(credential);
+    // Compare both fixed-width digests before selecting either principal.
+    let is_owner = owner.matches(&presented);
+    let matched = probe.filter(|p| p.credential.matches(&presented));
+    match (is_owner, matched) {
+        (true, None) => Ok(principal),
+        (false, Some(p)) => Ok(&p.principal),
+        _ => Err(AuthError::Invalid),
+    }
+}
+
 impl Authenticator for Access {
     type Error = AuthError;
 
@@ -56,23 +178,26 @@ impl Authenticator for Access {
         credential: &'a str,
     ) -> BoxFuture<'a, Result<Authentication, Self::Error>> {
         Box::pin(async move {
-            if !self.host.accepting()
-                || !bool::from(self.bearer.as_bytes().ct_eq(credential.as_bytes()))
-            {
+            let principal = identify(
+                &self.owner,
+                &self.host.principal,
+                self.probe.as_ref(),
+                credential,
+            )?;
+            if !self.host.accepting() {
                 return Err(AuthError::Invalid);
             }
             Ok(Authentication {
-                principal: self.host.principal.clone(),
+                principal: principal.clone(),
                 expires_at_millis: None,
             })
         })
     }
 
-    fn refresh<'a>(
-        &'a self,
-        credential: &'a str,
-    ) -> BoxFuture<'a, Result<Authentication, Self::Error>> {
-        self.authenticate(credential)
+    fn refresh<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Authentication, Self::Error>> {
+        // RAEP §14 renews WebSocket credentials by reconnecting. This port
+        // cannot prove the previous principal, so never switch identity here.
+        Box::pin(async { Err(AuthError::Invalid) })
     }
 }
 
@@ -85,61 +210,39 @@ impl Authorizer for Access {
         check: &'a ScopeCheck,
     ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
         Box::pin(async move {
-            Ok(
-                if self.host.check(principal).is_ok()
-                    && permits(&self.host.agent, &self.status, check)
-                {
-                    Authorization::Allowed
-                } else {
-                    Authorization::Denied {
-                        reason: "scope unavailable".into(),
-                    }
-                },
-            )
+            let allowed = if self.is_probe(principal) {
+                self.host.accepting() && public_discovery(check)
+            } else {
+                self.host.check(principal).is_ok() && permits(&self.host.agent, &self.status, check)
+            };
+            Ok(if allowed {
+                Authorization::Allowed
+            } else {
+                Authorization::Denied {
+                    reason: "scope unavailable".into(),
+                }
+            })
+        })
+    }
+}
+
+impl AgentDiscovery for Access {
+    fn discover<'a>(&'a self, principal: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
+        Box::pin(async move {
+            if !self.host.accepting()
+                || (principal != &self.host.principal && !self.is_probe(principal))
+            {
+                return Err(RuntimeError::NotFound);
+            }
+            Ok(vec![AgentDescriptor {
+                id: self.host.agent.clone(),
+                name: "North".into(),
+                description: Some("Single text inference".into()),
+                resources: vec![],
+            }])
         })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use raep_types::{
-        ContractVersion, ExecutionId, ExtensionName, SessionId,
-        StandardScope::{Control, Discover, Observe},
-    };
-
-    #[test]
-    fn status_grants_are_exact_and_cannot_implicitly_grant_a_standard_action()
-    -> Result<(), raep_types::IdentifierError> {
-        let agent = AgentId::new("north")?;
-        let status = OperationContractId {
-            name: ExtensionName::new("north.execution.status")?,
-            version: ContractVersion::new("1")?,
-        };
-        let allowed = |scope, resource, operation| {
-            permits(
-                &agent,
-                &status,
-                &ScopeCheck {
-                    scope: Scope::Standard(scope),
-                    resource,
-                    operation,
-                },
-            )
-        };
-        let execution = ResourceRef::Execution(ExecutionId::new("one")?);
-        let session = ResourceRef::Session(SessionId::new("one")?);
-        let exact = Some(status.clone());
-        assert!(allowed(Discover, ResourceRef::Server, exact.clone()));
-        assert!(allowed(Observe, execution.clone(), exact.clone()));
-        assert!(!allowed(Control, execution.clone(), exact.clone()));
-        assert!(!allowed(Observe, session, exact.clone()));
-        assert!(!allowed(Discover, execution.clone(), exact));
-        assert!(!allowed(Observe, execution.clone(), None));
-        let mut wrong = status.clone();
-        wrong.version = ContractVersion::new("2")?;
-        assert!(!allowed(Discover, ResourceRef::Server, Some(wrong.clone())));
-        assert!(!allowed(Observe, execution, Some(wrong)));
-        Ok(())
-    }
-}
+mod tests;
