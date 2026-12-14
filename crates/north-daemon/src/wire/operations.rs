@@ -18,6 +18,7 @@ use raep_types::{
     OperationDescriptor, Principal, Request, ResourceKind, ResourceRef, Response, Scope,
     SessionTarget, SideEffect, StandardErrorCode, StandardScope,
 };
+use schemars::{JsonSchema, generate::SchemaSettings};
 use std::{
     convert::Infallible,
     num::NonZeroUsize,
@@ -56,7 +57,7 @@ struct Read<I, O> {
     calls: Arc<AtomicUsize>,
     evaluate: fn(I) -> O,
 }
-impl<I, O> OperationSpec for Read<I, O> {
+impl<I: JsonSchema, O: JsonSchema> OperationSpec for Read<I, O> {
     type Input = I;
     type Output = O;
     fn descriptor(&self) -> OperationDescriptor {
@@ -68,9 +69,16 @@ impl<I, O> OperationSpec for Read<I, O> {
             title: "Fixture".into(),
             scope: Scope::Extension(self.name.clone()),
             description: None,
-            // RAEP replaces these with schemas derived from I and O at registration.
-            input_schema: ().into(),
-            output_schema: ().into(),
+            // The pinned upstream descriptor requires both fields even for typed registration.
+            input_schema: SchemaSettings::draft2020_12()
+                .into_generator()
+                .into_root_schema_for::<I>()
+                .into(),
+            output_schema: SchemaSettings::draft2020_12()
+                .for_serialize()
+                .into_generator()
+                .into_root_schema_for::<O>()
+                .into(),
             resources: vec![ResourceKind::Session],
             requires: CapabilitySet::new(),
             side_effect: SideEffect::ReadOnly,
@@ -79,7 +87,9 @@ impl<I, O> OperationSpec for Read<I, O> {
         }
     }
 }
-impl<I: Send + 'static, O: Send + 'static> OperationHandler for Read<I, O> {
+impl<I: JsonSchema + Send + 'static, O: JsonSchema + Send + 'static> OperationHandler
+    for Read<I, O>
+{
     fn invoke<'a>(
         &'a self,
         _: &'a InvocationContext,

@@ -1480,6 +1480,7 @@ dependencies = [
  "raep-server",
  "raep-types",
  "rusqlite",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
