@@ -19,6 +19,12 @@ or depend on a draft PR without checking integration and the exact head.
 PR #7 remains a documentation checkpoint; Plugin API design waits for this
 correction, not the other way around.
 
+The independent `north-store-memory` crate now implements the public Store
+port and passes the common semantic oracle, with a separate native supervisor
+run. It is volatile and does not change daemon composition. Native async
+storage, independent durable effect-boundary evidence, and the three
+relational conformance gates remain open.
+
 ## Reference audit and first decisions
 
 Frozen Norte Code `292991c9` supplies useful precedents: the async
