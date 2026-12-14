@@ -7,6 +7,8 @@ use tempfile::TempDir;
 
 use super::*;
 
+mod inventory;
+
 fn sandbox() -> Checked<TempDir> {
     Ok(tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
@@ -14,7 +16,7 @@ fn sandbox() -> Checked<TempDir> {
 }
 
 // Trusted, freshly generated fixture directory; no untrusted same-UID writers.
-fn inspect(dir: &TempDir, who: &Owner) -> Checked<[StreamEvent; 2]> {
+fn with_source<T>(dir: &TempDir, check: impl FnOnce(&Connection) -> Checked<T>) -> Checked<T> {
     let path = dir.path().join("source.db");
     let meta = path.symlink_metadata()?;
     if !meta.is_file()
@@ -50,11 +52,11 @@ fn inspect(dir: &TempDir, who: &Owner) -> Checked<[StreamEvent; 2]> {
     if (current.dev(), current.ino()) != (meta.dev(), meta.ino()) {
         return Err("source replaced".into());
     }
-    validate(&db, who)?;
-    events(&db, who)
+    validate_format(&db)?;
+    check(&db)
 }
 
-fn validate(db: &Connection, who: &Owner) -> Checked<()> {
+fn validate_format(db: &Connection) -> Checked<()> {
     let integrity: String = db.query_row("PRAGMA integrity_check(1)", [], |row| row.get(0))?;
     if integrity != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
         return Err("source integrity check failed".into());
@@ -75,26 +77,33 @@ fn validate(db: &Connection, who: &Owner) -> Checked<()> {
     {
         db.query_row("SELECT 1 FROM sqlite_schema WHERE sql=?", [ddl], |_| Ok(()))?;
     }
-    let job = submission()?;
-    let session = job.session().ok_or("missing fixture session")?;
-    db.query_row(
-        "SELECT 1 FROM sessions WHERE principal=? AND scope=? AND session=?
-         AND request='open' AND fingerprint='init' AND closed=0",
-        params![
-            who.principal().as_str(),
-            who.scope().as_str(),
-            session.as_str()
-        ],
-        |_| Ok(()),
-    )?;
-    if scalar("SELECT count(*) FROM sessions")? != 1
-        || scalar("SELECT count(*) FROM executions")? != 1
-        || scalar("SELECT count(*) FROM observations")? != 4
-        || lookup(db, who, &job)?.as_ref() != Some(job.execution())
-    {
-        return Err("unexpected source inventory or receipt".into());
-    }
     Ok(())
+}
+
+fn inspect(dir: &TempDir, who: &Owner) -> Checked<[StreamEvent; 2]> {
+    with_source(dir, |db| {
+        let scalar = |query: &str| db.query_row(query, [], |row| row.get::<_, i64>(0));
+        let job = submission()?;
+        let session = job.session().ok_or("missing fixture session")?;
+        db.query_row(
+            "SELECT 1 FROM sessions WHERE principal=? AND scope=? AND session=?
+         AND request='open' AND fingerprint='init' AND closed=0",
+            params![
+                who.principal().as_str(),
+                who.scope().as_str(),
+                session.as_str()
+            ],
+            |_| Ok(()),
+        )?;
+        if scalar("SELECT count(*) FROM sessions")? != 1
+            || scalar("SELECT count(*) FROM executions")? != 1
+            || scalar("SELECT count(*) FROM observations")? != 4
+            || lookup(db, who, &job)?.as_ref() != Some(job.execution())
+        {
+            return Err("unexpected source inventory or receipt".into());
+        }
+        events(db, who)
+    })
 }
 
 fn events(db: &Connection, who: &Owner) -> Checked<[StreamEvent; 2]> {

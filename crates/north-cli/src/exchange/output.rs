@@ -1,10 +1,25 @@
-//! Only visible text reaches stdout; remote error strings and metadata never do.
+//! Explicit catalog output is separate from streamed prompt text and error diagnostics.
 use super::Error;
 use raep_types::{
     ContentPart, ErrorCode, Event, ExecutionObservation, ExecutionOutcome, MessageEvent,
     StandardErrorCode,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
+
+pub(super) async fn catalog<E: std::error::Error + 'static>(
+    discovery: &raep_types::DiscoveryResult,
+    output: &mut (impl AsyncWrite + Unpin),
+) -> Result<(), Error<E>> {
+    // Serialize only the public, scoped response, not a connection or envelope.
+    let mut line = serde_json::to_string(discovery).map_err(|_| Error::Protocol)?;
+    if line.chars().any(char::is_control) {
+        return Err(Error::ControlCharacter);
+    }
+    line.push('\n');
+    output.write_all(line.as_bytes()).await?;
+    output.flush().await?;
+    Ok(())
+}
 
 pub(super) fn status<E: std::error::Error + 'static>(
     outcome: &ExecutionOutcome,

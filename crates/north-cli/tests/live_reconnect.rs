@@ -2,6 +2,8 @@
 
 #[path = "live_reconnect/authority.rs"]
 mod authority;
+#[path = "live_reconnect/detach.rs"]
+mod detach;
 #[path = "live_reconnect/restart.rs"]
 mod restart;
 
@@ -155,6 +157,7 @@ async fn expect_settlement(
 async fn detach_after_ack(
     client: &mut Client<NetworkCarrier>,
     binding: &Attachment,
+    execution: &ExecutionId,
 ) -> TestResult<()> {
     let id = client
         .send(request(Request::Detach(DetachRequest {
@@ -164,7 +167,16 @@ async fn detach_after_ack(
     for _ in 0..16 {
         let item = client.receive().await?.ok_or("no Detach response")?;
         match item.frame {
-            Frame::Event(_) => {}
+            Frame::Event(event) => {
+                assert!(matches!(item.delivery, Delivery::Deliver { sequence } if sequence > 2));
+                assert_eq!(event.message.execution(), Some(execution));
+            }
+            Frame::Control(control)
+                if detach::reader_revoked(
+                    &binding.attachment,
+                    &control.message,
+                    &item.delivery,
+                ) => {}
             Frame::Response(response) => {
                 assert_eq!(response.header.metadata.request, id);
                 assert_eq!(
@@ -250,7 +262,7 @@ async fn witness() -> Result<(), Box<dyn Error>> {
     let old_connection = first.handshake().welcome.connection.clone();
     let (cursor, execution, unconfirmed) = submit_and_checkpoint(&mut first, &binding).await?;
     restart::save(&binding, &cursor)?;
-    detach_after_ack(&mut first, &binding).await?;
+    detach_after_ack(&mut first, &binding, &execution).await?;
     first.shutdown().await?;
     drop(first);
 

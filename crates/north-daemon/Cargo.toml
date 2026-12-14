@@ -35,6 +35,12 @@ url.workspace = true
 north-store-sql = { path = "../north-store-sql", version = "=0.1.0", optional = true, features = ["sqlite-secure"] }
 
 [dev-dependencies]
+schemars = "1"
+futures-util.workspace = true
+raep-client.workspace = true
+raep-net.workspace = true
+async-trait = "0.1"
+norte-core = "=0.1.0"
 tempfile.workspace = true
 
 [lints]

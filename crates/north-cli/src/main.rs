@@ -12,7 +12,7 @@ use std::{
 };
 use thiserror::Error;
 
-const USAGE: &str = "Usage: north prompt --endpoint <http[s]://host:port> --token-env <NAME> <text>\n       north service run --config <path>";
+const USAGE: &str = "Usage: north discover --endpoint <http[s]://host:port> --token-env <NAME>\n       north prompt --endpoint <http[s]://host:port> --token-env <NAME> <text>\n       north service run --config <path>";
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 const DEADLINE: Duration = Duration::from_secs(120);
 
@@ -34,10 +34,18 @@ enum Error {
     Communication(#[from] exchange::Error<NetworkError>),
 }
 
+enum CommandKind {
+    Discover,
+    Prompt(String),
+}
+
 enum Action {
     Help,
     Serve(PathBuf),
-    Prompt { endpoint: Endpoint, text: String },
+    Remote {
+        endpoint: Endpoint,
+        command: CommandKind,
+    },
 }
 
 fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Error> {
@@ -49,13 +57,20 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Error> {
         {
             Ok(Action::Serve(config.into()))
         }
-        [prompt, endpoint, origin, token, name, input]
-            if prompt == "prompt" && endpoint == "--endpoint" && token == "--token-env" =>
+        [verb, endpoint, origin, token, name, rest @ ..]
+            if endpoint == "--endpoint" && token == "--token-env" =>
         {
-            let text = input
-                .to_str()
-                .filter(|s| !s.trim().is_empty() && s.len() <= MAX_PROMPT_BYTES)
-                .ok_or(Error::Prompt)?;
+            let command = match rest {
+                [] if verb == "discover" => CommandKind::Discover,
+                [input] if verb == "prompt" => CommandKind::Prompt(
+                    input
+                        .to_str()
+                        .filter(|s| !s.trim().is_empty() && s.len() <= MAX_PROMPT_BYTES)
+                        .ok_or(Error::Prompt)?
+                        .to_owned(),
+                ),
+                _ => return Err(Error::Arguments),
+            };
             let origin = origin.to_str().ok_or(Error::Arguments)?;
             let name = name
                 .to_str()
@@ -66,9 +81,9 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Error> {
             {
                 return Err(Error::Credential);
             }
-            Ok(Action::Prompt {
+            Ok(Action::Remote {
                 endpoint: Endpoint::new(origin, &bearer)?,
-                text: text.to_owned(),
+                command,
             })
         }
         _ => Err(Error::Arguments),
@@ -106,14 +121,14 @@ fn run(action: Action) -> Result<ExitCode, Error> {
     match action {
         Action::Help => writeln!(io::stdout().lock(), "{USAGE}")?,
         Action::Serve(config) => return serve(config),
-        Action::Prompt { endpoint, text } => {
+        Action::Remote { endpoint, command } => {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
             let result = runtime.block_on(async {
                 tokio::time::timeout(DEADLINE, async {
                     let carrier = endpoint.websocket().await?;
-                    exchange::prompt(carrier, text, &mut tokio::io::stdout()).await?;
+                    exchange::execute(carrier, command, &mut tokio::io::stdout()).await?;
                     Ok::<(), Error>(())
                 })
                 .await
