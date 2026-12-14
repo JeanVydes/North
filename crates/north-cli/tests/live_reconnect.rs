@@ -1,0 +1,197 @@
+//! Real-daemon witness launched by `tests/first_inference.py`.
+
+use raep_client::{Client, Delivery};
+use raep_net::{Endpoint, NetworkCarrier};
+use raep_types::{
+    AdvertisedCapability, AgentId, AttachAccess, AttachMode, AttachRequest, Attachment, ClientId,
+    Content, ContentPart, Envelope, Event, ExecutionId, ExecutionLifecycle, ExecutionObservation,
+    ExecutionObservationPayload, ExecutionOutcome, Frame, FrameId, InvocationId, Message,
+    MessageId, Negotiate, Request, Response, SessionTarget, StandardCapability, StreamPosition,
+    SubmitRequest,
+};
+use std::{error::Error, time::Duration};
+
+async fn connect(endpoint: &Endpoint) -> Result<Client<NetworkCarrier>, Box<dyn Error>> {
+    Ok(Client::connect(
+        endpoint.websocket().await?,
+        Negotiate {
+            client: ClientId::generate(),
+            capabilities: vec![AdvertisedCapability::Known(
+                StandardCapability::DurableRecovery,
+            )],
+        },
+        16,
+    )
+    .await?)
+}
+
+fn request(message: Request) -> Envelope<Request> {
+    Envelope::new(FrameId::generate(), 0, (), message)
+}
+
+#[tokio::test]
+#[ignore = "requires a real daemon and held SSE peer; run tests/first_inference.py --live-reconnect"]
+async fn live_reconnect() -> Result<(), Box<dyn Error>> {
+    tokio::time::timeout(Duration::from_secs(20), witness()).await?
+}
+
+type TestResult<T> = Result<T, Box<dyn Error>>;
+
+async fn attach(
+    client: &mut Client<NetworkCarrier>,
+    attach: AttachRequest,
+) -> TestResult<Attachment> {
+    let attach_id = client.send(request(Request::Attach(attach))).await?;
+    let reply = client.receive().await?.ok_or("no Attach response")?;
+    let Frame::Response(response) = reply.frame else {
+        return Err("expected Attach response".into());
+    };
+    assert_eq!(response.header.metadata.request, attach_id);
+    match response.message {
+        Response::Attached(binding) => Ok(binding),
+        _ => Err("attachment was rejected".into()),
+    }
+}
+
+async fn submit_and_checkpoint(
+    client: &mut Client<NetworkCarrier>,
+    binding: &Attachment,
+) -> TestResult<(StreamPosition, ExecutionId, Envelope<Event>)> {
+    let submit = client
+        .send(request(Request::Submit(SubmitRequest {
+            attachment: binding.attachment.clone(),
+            invocation: InvocationId::generate(),
+            message: Message {
+                id: MessageId::generate(),
+                content: Content::new(vec![ContentPart::Text("live reconnect".into())])?,
+            },
+        })))
+        .await?;
+    let mut execution = None;
+    let mut unconfirmed = None;
+    while execution.is_none() || unconfirmed.is_none() {
+        let item = client.receive().await?.ok_or("initial delivery stopped")?;
+        match &item.frame {
+            Frame::Response(response) => {
+                assert_eq!(response.header.metadata.request, submit);
+                let Response::Accepted(receipt) = &response.message else {
+                    return Err("Submit was not accepted".into());
+                };
+                assert!(execution.replace(receipt.execution.clone()).is_none());
+            }
+            Frame::Event(event) => match item.delivery {
+                Delivery::Deliver { sequence: 1 } => client.confirm_processed(&item)?,
+                Delivery::Deliver { sequence: 2 } => {
+                    assert!(unconfirmed.replace(event.clone()).is_none());
+                }
+                Delivery::Deliver { sequence } if sequence > 2 => {}
+                _ => return Err("non-contiguous initial delivery".into()),
+            },
+            _ => return Err("unexpected initial frame".into()),
+        }
+    }
+    assert!(client.acknowledge_confirmed(0).await?.is_some());
+    let cursor = client.cursor().ok_or("missing confirmed cursor")?;
+    assert_eq!(cursor.sequence.get(), 1);
+    assert_eq!(cursor.stream, binding.stream);
+    Ok((
+        cursor,
+        execution.ok_or("no accepted execution")?,
+        unconfirmed.ok_or("no unconfirmed frame")?,
+    ))
+}
+
+async fn expect_replay(
+    client: &mut Client<NetworkCarrier>,
+    unconfirmed: &Envelope<Event>,
+) -> TestResult<()> {
+    let replay = client.receive().await?.ok_or("replay stopped")?;
+    assert_eq!(replay.delivery, Delivery::Deliver { sequence: 2 });
+    let Frame::Event(event) = &replay.frame else {
+        return Err("missing retained event".into());
+    };
+    assert_eq!(event, unconfirmed);
+    client.confirm_processed(&replay)?;
+    std::fs::write(std::env::var("NORTH_WITNESS_RELEASE")?, [])?;
+
+    Ok(())
+}
+
+async fn expect_settlement(
+    client: &mut Client<NetworkCarrier>,
+    execution: &ExecutionId,
+) -> TestResult<()> {
+    for sequence in 3..=16 {
+        let item = client.receive().await?.ok_or("observation stopped")?;
+        assert_eq!(item.delivery, Delivery::Deliver { sequence });
+        let Frame::Event(event) = &item.frame else {
+            return Err("expected resumed event".into());
+        };
+        assert_eq!(event.message.execution(), Some(execution));
+        if event.message.is_terminal() {
+            assert!(matches!(
+                event.message,
+                Event::Execution(ExecutionObservationPayload {
+                    observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
+                        outcome: ExecutionOutcome::Completed { .. },
+                    }),
+                    ..
+                })
+            ));
+            return Ok(());
+        }
+        client.confirm_processed(&item)?;
+    }
+    Err("execution did not settle within the witness bound".into())
+}
+
+async fn witness() -> Result<(), Box<dyn Error>> {
+    let endpoint = Endpoint::new(
+        &std::env::var("NORTH_WITNESS_ORIGIN")?,
+        &std::env::var("NORTH_DAEMON_TOKEN")?,
+    )?;
+    let mut first = connect(&endpoint).await?;
+    assert!(
+        !first
+            .handshake()
+            .welcome
+            .capabilities
+            .contains(StandardCapability::DurableRecovery)
+    );
+    let old_connection = first.handshake().welcome.connection.clone();
+    let binding = attach(
+        &mut first,
+        AttachRequest {
+            target: SessionTarget::Create(AgentId::new("north")?),
+            access: AttachAccess::AcquireController,
+            invocation: InvocationId::generate(),
+            after: None,
+        },
+    )
+    .await?;
+    assert_eq!(binding.mode, AttachMode::Controller);
+    let (cursor, execution, unconfirmed) = submit_and_checkpoint(&mut first, &binding).await?;
+    first.shutdown().await?;
+    drop(first);
+
+    let mut second = connect(&endpoint).await?;
+    assert_ne!(second.handshake().welcome.connection, old_connection);
+    let resumed = attach(
+        &mut second,
+        AttachRequest {
+            target: SessionTarget::Existing(binding.session.clone()),
+            access: AttachAccess::Observe,
+            invocation: InvocationId::generate(),
+            after: Some(cursor),
+        },
+    )
+    .await?;
+    assert_eq!(resumed.session, binding.session);
+    assert_eq!(resumed.stream, binding.stream);
+    assert_ne!(resumed.attachment, binding.attachment);
+    assert_eq!(resumed.mode, AttachMode::Observer);
+    expect_replay(&mut second, &unconfirmed).await?;
+    expect_settlement(&mut second, &execution).await?;
+    second.shutdown().await?;
+    Ok(())
+}

@@ -45,6 +45,7 @@ The phase 1 review covers less than the candidate. The integration PR records th
 | W06, W07, W08, W15 | With real processes in explicit mode and known ICR mode, a prompt crosses RAEP WebSocket and the SDK, emits UTF-8 before the terminal outcome, and is not resubmitted. Invalid bearer and mismatched ICR binding are rejected. | `python3 tests/first_inference.py` and `python3 tests/first_inference.py --icr`; deterministic local SSE provider, not live. |
 | W09, W11, W14 | Same storage contract with a fixture and SQLite: CAS, failure before effect, receipts under saturation, bounded orphan handling and observations, startup and shutdown, and late or partial usage. | `cargo test --workspace --locked`. Reopening actual store rows does not establish RAEP journal survival across processes. |
 | W13 | The official client receives 8 positions, applies 6, and sends ACK 6; the gap makes loss explicit and reconnection requests position 6 without resubmission. | `cargo test --locked -p north-cli --test ack_boundary`; typed test carrier, not post-restart bootstrap. |
+| W13 | After one processed event and one unconfirmed event, a new official WebSocket client resumes from the confirmed cursor on the original session and stream. After a clean disconnect, the retained decoded event envelope matches and the same execution settles; the SSE peer receives one request. | `python3 tests/first_inference.py --live-reconnect`; real daemon and SQLite, one live process, held local SSE peer. The daemon does not negotiate durable recovery. |
 
 ## Native generation supervision (partial W05, W06, W09, W11, W14)
 
@@ -76,10 +77,11 @@ publishing the attempted observation or advancing its revision.
 
 ## Remaining boundaries
 
-This branch does not include the operations, retained-replay or service
-readiness slices from the audit checkpoint. Protected controller responses,
-durable RAEP recovery, bootstrap after a reclaimed gap, additional
-platforms, and live-provider validation are not verified here.
+This branch does not include the operations or service readiness slices from
+the audit checkpoint. The live-session witness does not establish CLI resume,
+replay after daemon restart, or recovery when the retained range has expired.
+Protected controller responses, durable RAEP recovery, gap bootstrap,
+additional platforms, and live-provider validation are not verified here.
 
 ## Open protocol and operation evidence
 

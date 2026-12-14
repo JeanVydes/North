@@ -42,6 +42,7 @@ cargo build --workspace --locked
 python3 tests/first_inference.py
 python3 tests/first_inference.py --icr
 if [ "$(uname -s)" = Linux ]; then
+    python3 tests/first_inference.py --live-reconnect
     python3 tests/first_inference.py --usage-recovery
     python3 tests/first_inference.py --fault-then-ok
 fi

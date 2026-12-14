@@ -266,7 +266,39 @@ def reject_unsealed_secure_database(target, root, config, env):
     assert legacy.read_bytes() == before, "secure selection changed legacy state"
 
 
-def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False):
+def verify_live_reconnect(target, root, settings, db, env, model):
+    release = root / "continue-sse"
+    command = ["cargo", "test", "--locked", "-p", "north-cli", "--test", "live_reconnect"]
+    subprocess.run([*command, "--no-run"], cwd=ROOT, check=True, timeout=300)
+    with daemon(target, root, settings, env, "live-reconnect.log") as (process, origin):
+        with subprocess.Popen(
+            [*command, "--", "--ignored", "--exact", "live_reconnect"],
+            cwd=ROOT, env=env | {"NORTH_WITNESS_ORIGIN": origin,
+                                 "NORTH_WITNESS_RELEASE": str(release)},
+        ) as witness:
+            try:
+                until = time.monotonic() + 30
+                while witness.poll() is None and time.monotonic() < until:
+                    if release.is_file():
+                        ProviderPeer.release.set()
+                    time.sleep(0.01)
+                assert witness.poll() == 0, "official client witness failed"
+                assert release.is_file(), "witness did not reconnect before provider release"
+            finally:
+                ProviderPeer.release.set()
+                if witness.poll() is None:
+                    witness.kill()
+        process.terminate()
+        assert process.wait(timeout=10) == 0
+        path, auth, request = ProviderPeer.calls.get_nowait()
+        assert (path, auth, request["model"]) == ("/chat/completions", f"Bearer {KEY}", model)
+        assert request["messages"][-1]["content"] == "live reconnect"
+        assert ProviderPeer.calls.empty(), "reconnection caused a second inference"
+        assert usage_row(db)[3] == "completed"
+    print("PASS: same live RAEP stream resumed with a new WebSocket client and one provider request")
+
+
+def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False, live_reconnect=False):
     provider, model, selection = provider_selection(icr)
     handler = UsagePeer if usage_recovery else ProviderPeer
     peer = ThreadingHTTPServer(("127.0.0.1", 0), handler)
@@ -313,6 +345,9 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False)
                 )
                 assert rejected.returncode != 0 and b"binding identity mismatch" in rejected.stderr, rejected
                 assert b"ready" not in rejected.stderr and handler.calls.empty()
+            if live_reconnect:
+                verify_live_reconnect(target, root, settings, db, env, model)
+                return
             if usage_recovery:
                 usage_restart(target, root, settings, db, env, model, secure)
                 return
@@ -390,5 +425,9 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--usage-recovery", action="store_true")
     mode.add_argument("--fault-then-ok", action="store_true")
+    mode.add_argument("--live-reconnect", action="store_true")
     args = parser.parse_args()
-    verify(args.target.resolve(), args.icr, args.usage_recovery, args.fault_then_ok, args.seaorm_sqlite)
+    if args.live_reconnect and args.seaorm_sqlite:
+        parser.error("the live reconnect witness uses the legacy fixture")
+    verify(args.target.resolve(), args.icr, args.usage_recovery, args.fault_then_ok,
+           args.seaorm_sqlite, args.live_reconnect)
