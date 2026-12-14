@@ -7,8 +7,9 @@ or a migration of Norte Code.
 
 The embeddable generation supervisor lives in `north-runtime`. It accepts
 native Norte SDK requests and uses the same execution path for the daemon's
-SQLite adapter and the in-memory test adapter. The daemon and the sole CLI
-communicate over the official RAEP WebSocket carrier. This slice exposes a
+SQLite adapter and the independent [volatile Memory adapter](crates/north-store-memory/README.md).
+Memory can be embedded by hosts; it is not a daemon configuration option.
+The daemon and the sole CLI communicate over the official RAEP WebSocket carrier. This slice exposes a
 text projection and one configured model binding; it does not expose every
 native SDK output over RAEP.
 
