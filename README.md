@@ -27,3 +27,9 @@ supply its origin explicitly to the CLI. This slice does not advertise
 durable RAEP recovery, protected controller responses, or legacy
 compatibility. The SQLite adapter rejects the previous schema rather than
 modifying existing files. No package is distributed.
+
+Run `north discover --endpoint <origin> --token-env NORTH_DAEMON_TOKEN`
+to print the authenticated RAEP discovery result as one JSON line without
+creating a session or starting inference. The environment variable holds
+the bearer token. The current daemon exposes one agent and no operations.
+A visible contract is not permission to invoke it.

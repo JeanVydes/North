@@ -1,8 +1,9 @@
-//! One text submission over an injected official carrier. The CLI owns only
+//! Discovery and one-shot text submission over an injected official carrier. The CLI owns only
 //! application handoff, never a second replay cursor, journal or frame parser.
 
 mod output;
 
+use super::CommandKind;
 use raep_client::{
     AssemblyError, Carrier, Client, ClientError, ConnectError, Correlated, Delivery,
     MessageAssembler, NextError, Processed, SendError, ShutdownError,
@@ -64,7 +65,7 @@ pub(super) enum Error<E: std::error::Error + 'static> {
     Failed(StandardErrorCode),
     #[error("extension execution failed")]
     ExtensionFailed,
-    #[error("unsupported control character in model output")]
+    #[error("unsupported control character in output")]
     ControlCharacter,
 }
 
@@ -75,9 +76,9 @@ fn timestamp<E: std::error::Error + 'static>() -> Result<i64, Error<E>> {
     i64::try_from(elapsed.as_millis()).map_err(|_| Error::Clock)
 }
 
-pub(super) async fn prompt<C: Carrier>(
+pub(super) async fn execute<C: Carrier>(
     carrier: C,
-    text: String,
+    command: CommandKind,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<C::Error>> {
     let offer = Negotiate {
@@ -85,7 +86,7 @@ pub(super) async fn prompt<C: Carrier>(
         capabilities: Vec::new(),
     };
     let mut client = Client::connect(carrier, offer, WINDOW).await?;
-    let result = run(&mut client, text, output).await;
+    let result = run(&mut client, command, output).await;
     let closed = client.shutdown().await;
     result?;
     closed?;
@@ -143,11 +144,10 @@ fn reply<E: std::error::Error + 'static>(
     }
 }
 
-async fn create<C: Carrier>(client: &mut Client<C>) -> Result<Attachment, Error<C::Error>> {
-    let discovery = send(client, Request::Discover(DiscoverRequest {})).await?;
-    let Response::Discovery(catalog) = reply(next(client).await?, &discovery)? else {
-        return Err(Error::Binding);
-    };
+async fn create<C: Carrier>(
+    client: &mut Client<C>,
+    catalog: &raep_types::DiscoveryResult,
+) -> Result<Attachment, Error<C::Error>> {
     let [agent] = catalog.agents.as_slice() else {
         return Err(Error::Binding);
     };
@@ -189,10 +189,17 @@ async fn admission<C: Carrier>(
 
 async fn run<C: Carrier>(
     client: &mut Client<C>,
-    text: String,
+    command: CommandKind,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<C::Error>> {
-    let binding = create(client).await?;
+    let discovery = send(client, Request::Discover(DiscoverRequest {})).await?;
+    let Response::Discovery(catalog) = reply(next(client).await?, &discovery)? else {
+        return Err(Error::Protocol);
+    };
+    let CommandKind::Prompt(text) = command else {
+        return output::catalog(&catalog, output).await;
+    };
+    let binding = create(client, &catalog).await?;
     let result = submit(client, &binding, text, output).await;
     // Close only this one-shot session, never a session supplied by a user.
     // A cleanup failure must not disguise a known failure or uncertainty.
