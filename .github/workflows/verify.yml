@@ -65,3 +65,10 @@ jobs:
           for witness in refuses_legacy_and_runs_sealed_fresh_store hot_journal_recovers_committed_bytes; do
             grep -Fxq -- "test sqlite_open::tests::secure_profile_${witness} ... ok" "$report"
           done
+
+      - name: Verify the opt-in SeaORM SQLite daemon and CLI
+        run: |
+          cargo build --locked -p north-daemon -p north-cli --features north-daemon/seaorm-sqlite
+          python3 tests/first_inference.py --seaorm-sqlite
+          python3 tests/first_inference.py --seaorm-sqlite --usage-recovery
+          python3 tests/first_inference.py

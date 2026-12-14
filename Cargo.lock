@@ -1469,6 +1469,7 @@ dependencies = [
  "icr",
  "norte",
  "north-runtime",
+ "north-store-sql",
  "raep-http",
  "raep-ports",
  "raep-server",

@@ -1,7 +1,10 @@
 //! Deterministic projection. A cursor can stop between two wire observations
 //! derived from one immutable host record, without consuming the record twice.
 
-use super::host::{execution_id, failure};
+use super::{
+    OperationGate,
+    host::{execution_id, failure},
+};
 use norte::StreamEvent;
 use north_runtime::{Cursor, Observation, Outcome, Owner, Store, supervisor::ObservationReader};
 use raep_ports::{ExecutionObservationPort, ObservationCursor, RuntimeError, RuntimeFuture};
@@ -10,7 +13,7 @@ use raep_types::{
     ExecutionObservationPayload, ExecutionOutcome, MessageEvent, MessageId, Observed, PartAdded,
     PartDelta, StandardErrorCode,
 };
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, sync::Arc};
 
 #[derive(Clone, Copy)]
 enum Progress {
@@ -197,11 +200,20 @@ fn settlement(outcome: Outcome) -> ExecutionOutcome {
 pub(crate) struct Observations<S: Store> {
     owner: Owner,
     reader: ObservationReader<S>,
+    gate: Arc<OperationGate>,
 }
 
 impl<S: Store> Observations<S> {
-    pub(crate) fn new(owner: Owner, reader: ObservationReader<S>) -> Self {
-        Self { owner, reader }
+    pub(crate) fn new(
+        owner: Owner,
+        reader: ObservationReader<S>,
+        gate: Arc<OperationGate>,
+    ) -> Self {
+        Self {
+            owner,
+            reader,
+            gate,
+        }
     }
 }
 
@@ -212,6 +224,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionObservationPort for Observations
         after: Option<&'a ObservationCursor>,
     ) -> RuntimeFuture<'a, Option<(ObservationCursor, Event)>> {
         Box::pin(async move {
+            let _operation = self.gate.enter()?;
             let Some(token) = after else {
                 let start = Position {
                     cursor: Cursor::new(0),

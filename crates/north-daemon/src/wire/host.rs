@@ -2,7 +2,7 @@
 
 mod keys;
 
-use super::WireError;
+use super::{OperationGate, WireError};
 use keys::identity;
 use norte::{ModelRef, ModelRequest, StreamLimits};
 use north_runtime::supervisor::{SupervisionError, Supervisor};
@@ -15,10 +15,8 @@ use raep_types::{
     AgentDescriptor, AgentId, ContentPart, ExecutionId, InteractionAnswer, InteractionId, Message,
     Principal, ResourceRef, ResourceResult, SessionId, SubjectId,
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 /// One bearer, one configured scope, one authenticated principal; no tenant aliases.
 pub(crate) struct Host<S: Store> {
@@ -27,7 +25,7 @@ pub(crate) struct Host<S: Store> {
     owner: Owner,
     supervisor: Supervisor<S>,
     model: ModelRef,
-    pub(super) stopping: Arc<AtomicBool>,
+    pub(super) gate: Arc<OperationGate>,
     binding_fingerprint: [u8; 32],
 }
 
@@ -37,6 +35,7 @@ impl<S: Store> Host<S> {
         supervisor: Supervisor<S>,
         model: ModelRef,
         binding_fingerprint: [u8; 32],
+        gate: Arc<OperationGate>,
     ) -> Result<Self, WireError> {
         Ok(Self {
             principal: Principal {
@@ -48,25 +47,16 @@ impl<S: Store> Host<S> {
             owner,
             supervisor,
             model,
-            stopping: Arc::new(AtomicBool::new(false)),
+            gate,
             binding_fingerprint,
         })
     }
 
-    pub(super) fn stop_admission(&self) {
-        self.stopping.store(true, Ordering::Release);
-    }
-
-    pub(super) fn accepting(&self) -> bool {
-        !self.stopping.load(Ordering::Acquire)
-    }
-
-    fn check(&self, principal: &Principal) -> Result<(), RuntimeError> {
-        if self.accepting() && principal == &self.principal {
-            Ok(())
-        } else {
-            Err(RuntimeError::NotFound)
+    fn enter(&self, principal: &Principal) -> Result<TaskTrackerToken, RuntimeError> {
+        if principal != &self.principal {
+            return Err(RuntimeError::NotFound);
         }
+        self.gate.enter()
     }
 }
 
@@ -112,7 +102,7 @@ pub(super) fn execution_id(id: &ExecutionId) -> Result<domain::ExecutionId, Runt
 impl<S: Store + Send + Sync + 'static> AgentDiscovery for Host<S> {
     fn discover<'a>(&'a self, principal: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
         Box::pin(async move {
-            self.check(principal)?;
+            let _operation = self.enter(principal)?;
             Ok(vec![AgentDescriptor {
                 id: self.agent.clone(),
                 name: "North".into(),
@@ -130,7 +120,7 @@ impl<S: Store + Send + Sync + 'static> SessionAccess for Host<S> {
         agent: &'a AgentId,
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async move {
-            self.check(ctx.principal())?;
+            let _operation = self.enter(ctx.principal())?;
             if agent != &self.agent || ctx.key().resource() != &ResourceRef::Agent(agent.clone()) {
                 return Err(RuntimeError::NotFound);
             }
@@ -151,7 +141,7 @@ impl<S: Store + Send + Sync + 'static> SessionAccess for Host<S> {
         session: &'a SessionId,
     ) -> RuntimeFuture<'a, bool> {
         Box::pin(async move {
-            self.check(principal)?;
+            let _operation = self.enter(principal)?;
             self.supervisor
                 .exists(&self.owner, &session_id(session)?)
                 .await
@@ -165,7 +155,7 @@ impl<S: Store + Send + Sync + 'static> SessionAccess for Host<S> {
         session: &'a SessionId,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
-            self.check(ctx.principal())?;
+            let _operation = self.enter(ctx.principal())?;
             if ctx.key().resource() != &ResourceRef::Session(session.clone()) {
                 return Err(RuntimeError::NotFound);
             }
@@ -185,14 +175,18 @@ impl<S: Store + Send + Sync + 'static> ResourceAccess for Host<S> {
         resource: &'a ResourceRef,
     ) -> RuntimeFuture<'a, bool> {
         Box::pin(async move {
-            self.check(principal)?;
+            let _operation = self.enter(principal)?;
             match resource {
                 ResourceRef::Execution(id) => self
                     .supervisor
                     .belongs_to_session(&self.owner, &execution_id(id)?, &session_id(session)?)
                     .await
                     .map_err(|error| failure(&error)),
-                ResourceRef::Session(id) if id == session => self.exists(principal, session).await,
+                ResourceRef::Session(id) if id == session => self
+                    .supervisor
+                    .exists(&self.owner, &session_id(session)?)
+                    .await
+                    .map_err(|error| failure(&error)),
                 _ => Ok(false),
             }
         })
@@ -215,7 +209,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
         message: Message,
     ) -> RuntimeFuture<'a, ExecutionId> {
         Box::pin(async move {
-            self.check(ctx.principal())?;
+            let _operation = self.enter(ctx.principal())?;
             if ctx.key().resource() != &ResourceRef::Session(session.clone()) {
                 return Err(RuntimeError::NotFound);
             }
@@ -257,7 +251,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
         id: &'a ExecutionId,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
-            self.check(ctx.principal())?;
+            let _operation = self.enter(ctx.principal())?;
             if ctx.key().resource() != &ResourceRef::Execution(id.clone()) {
                 return Err(RuntimeError::NotFound);
             }
