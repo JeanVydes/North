@@ -76,11 +76,10 @@ async fn replay_and_cas<S: Store>(store: &S, owner: &Owner) -> Test {
     assert_eq!(store.snapshot(owner, &id).await?, initial);
     let start = || store.change(owner, &id, initial.revision(), Change::Start);
     let (a, b) = race(start(), start()).await;
-    let active = match (a, b) {
-        (Ok(snapshot), Err(StoreError::Conflict)) | (Err(StoreError::Conflict), Ok(snapshot)) => {
-            snapshot
-        }
-        _ => return Err("expected one Start CAS and one stale revision".into()),
+    let ((Ok(active), Err(StoreError::Conflict)) | (Err(StoreError::Conflict), Ok(active))) =
+        (a, b)
+    else {
+        return Err("expected one Start CAS and one stale revision".into());
     };
     assert_eq!(active.revision(), Revision::new(1));
     assert_eq!(store.snapshot(owner, &id).await?, active);
