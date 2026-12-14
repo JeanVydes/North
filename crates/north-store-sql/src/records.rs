@@ -134,7 +134,12 @@ pub(super) async fn change(
         return Err(StoreError::Conflict);
     }
     let encoded = match &operation {
-        Change::Observe(event) => Some(codec::prepare(event)?),
+        Change::Observe(event) => {
+            if !matches!(prior.state(), State::Active | State::Cancelling) {
+                return Err(StoreError::Conflict);
+            }
+            Some(codec::prepare(event)?)
+        }
         _ => None,
     };
     let (updated, event) = prior.advance(operation).map_err(|_| StoreError::Conflict)?;
