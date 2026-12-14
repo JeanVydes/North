@@ -1,0 +1,327 @@
+"""Witness the production daemon and CLI using an isolated deterministic SSE peer."""
+
+import argparse
+from contextlib import closing, contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import queue
+import select
+import signal
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+
+
+TOKEN = "north-ci-test-client-credential-only-" * 2
+KEY = "north-ci-provider-fixture-only"
+ROOT = Path(__file__).resolve().parent.parent
+ICR_DATASET_DIGEST = "867096518d6ce86f6364f672e06b6ae2b8f173082cffd4b81b868ce86685d13d"
+
+
+RICH_USAGE = {
+    "prompt_tokens": 27,
+    "completion_tokens": 11,
+    "total_tokens": 38,
+    "prompt_tokens_details": {"cached_tokens": 19, "cache_write_tokens": 2, "audio_tokens": 3},
+    "completion_tokens_details": {"reasoning_tokens": 7, "audio_tokens": 1, "text_tokens": 3},
+    "provider_reported": {"batch": True},
+}
+EXPECTED_USAGE = {
+    "input_tokens": 27, "output_tokens": 11, "reasoning_tokens": 7, "cache_read_tokens": 19,
+    "cache_write_tokens": 2, "audio_input_tokens": 3, "audio_output_tokens": 1,
+    "extension": {"completion_text_tokens": 3},
+    "vendor": {"total_tokens": 38, "provider_reported": {"batch": True}},
+}
+
+
+class ProviderPeer(BaseHTTPRequestHandler):
+    calls: queue.Queue = queue.Queue()
+    release = threading.Event()
+    hold_after_usage = False
+
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if not (0 < length <= 65_536):
+            self.send_error(400)
+            return
+        body = json.loads(self.rfile.read(length))
+        self.calls.put((self.path, self.headers.get("Authorization"), body))
+        truncated = body["messages"][-1]["content"] == "truncate before Finish"
+        base = {"id": "provider-witness", "object": "chat.completion.chunk",
+                "created": 1234, "model": body["model"]}
+        usage = RICH_USAGE if self.hold_after_usage else {
+            "prompt_tokens": 3, "completion_tokens": 2, "total_tokens": 5,
+        }
+        messages = [
+            {"choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}]},
+            {"choices": [{"index": 0, "delta": {"content": "café "}, "finish_reason": None}]},
+            {"choices": [{"index": 0, "delta": {"content": "🧭"}, "finish_reason": None}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+            {"choices": [], "usage": usage},
+        ]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for index, message in enumerate(messages):
+            self.wfile.write(("data: " + json.dumps(base | message, ensure_ascii=False)
+                              + "\n\n").encode())
+            self.wfile.flush()
+            if index == 1 and truncated:
+                return
+            if index == 1 and not self.hold_after_usage:
+                assert self.release.wait(8), "client did not deliver text before the terminal"
+        if self.hold_after_usage:
+            # Keep the first socket open after Finish and Usage, before [DONE] and EOF.
+            assert self.release.wait(25), "fixture did not reach restart"
+            return
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+
+
+def await_ready(process, logs):
+    until = time.monotonic() + 15
+    while time.monotonic() < until:
+        if process.poll() is not None:
+            raise RuntimeError(f"daemon exited: {logs.read_text()}")
+        for line in logs.read_text().splitlines():
+            if line.startswith("northd: ready "):
+                return line.removeprefix("northd: ready ")
+        time.sleep(0.02)
+    raise RuntimeError("daemon readiness deadline")
+
+
+def provider_selection(icr):
+    if not icr:
+        return "fixture", "demo", {"mode": "explicit"}
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--offline", "--format-version", "1"],
+        cwd=ROOT, timeout=15,
+    ))
+    package = next(candidate for candidate in metadata["packages"] if candidate["name"] == "icr")
+    registry = Path(package["manifest_path"]).parents[2] / "registry"
+    assert registry.is_dir(), "locked ICR dataset missing"
+    return "openai", "gpt-6.3-astra", {
+        "mode": "icr", "registry": str(registry), "digest": ICR_DATASET_DIGEST,
+        "request": {"offering": "openai/gpt-6.3-astra", "surface": "openai/chat-completions",
+                    "operation": "generation", "conditions": {"execution": [{"mode": "stream"}]},
+                    "as_of": "2026-12-14T09:00:00Z"}
+    }
+
+
+def wait_for_text(pipe, expected):
+    output = b""
+    deadline = time.monotonic() + 5
+    while len(output) < len(expected):
+        ready, _, _ = select.select([pipe], [], [], max(deadline - time.monotonic(), 0))
+        assert ready, "no streaming bytes before provider terminal barrier"
+        new = os.read(pipe.fileno(), len(expected) - len(output))
+        assert new, "CLI exited before first streamed part"
+        output += new
+    assert output == expected, output
+    return output
+
+
+class UsagePeer(ProviderPeer):
+    hold_after_usage = True
+    calls = queue.Queue()
+    release = threading.Event()
+
+
+@contextmanager
+def daemon(target, root, settings, env, name):
+    logs = root / name
+    with logs.open("w") as log:
+        process = subprocess.Popen(
+            [target / "northd", "--config", settings], cwd=root, env=env,
+            stdout=subprocess.DEVNULL, stderr=log,
+        )
+        try:
+            yield process, await_ready(process, logs)
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=10)
+            assert TOKEN not in logs.read_text() and KEY not in logs.read_text()
+
+
+def usage_row(db):
+    with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=0.1)) as audit:
+        rows = audit.execute(
+            "SELECT execution,revision,cursor,state,usage FROM executions LIMIT 2"
+        ).fetchall()
+    if rows:
+        assert len(rows) == 1, "restart created a second execution"
+        return rows[0]
+    return None
+
+
+def await_committed_usage(db, process):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline and process.poll() is None:
+        row = usage_row(db)
+        if row and row[4] and json.loads(row[4]) == EXPECTED_USAGE:
+            assert row[3] == "active", "held stream unexpectedly settled before EOF"
+            assert row[1] == row[2] and row[2] > 1
+            return row
+        # Polling only detects durable SQLite evidence; the fixture never releases here.
+        time.sleep(0.01)
+    raise AssertionError("native usage did not become durable before EOF")
+
+
+def usage_restart(target, root, settings, db, env, model):
+    with daemon(target, root, settings, env, "initial-stderr") as (process, origin):
+        args = [target / "north", "prompt", "--endpoint", origin,
+                "--token-env", "NORTH_DAEMON_TOKEN", "native usage recovery"]
+        with subprocess.Popen(args, env=env, cwd=root, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as cli:
+            try:
+                before = await_committed_usage(db, process)
+                path, auth, request = UsagePeer.calls.get_nowait()
+                assert path == "/chat/completions" and auth == f"Bearer {KEY}"
+                assert request["model"] == model and request["stream"] is True
+                assert UsagePeer.calls.empty()
+                assert not UsagePeer.release.is_set()
+                process.kill()
+                assert process.wait(timeout=5) == -signal.SIGKILL
+                output, error = cli.communicate(timeout=5)
+                for secret in (TOKEN.encode(), KEY.encode()):
+                    assert secret not in output and secret not in error
+            finally:
+                if cli.poll() is None:
+                    cli.kill()
+                    cli.wait(timeout=5)
+    id_, revision, cursor, _, raw_usage = before
+    assert usage_row(db) == before, "snapshot changed outside recovery"
+    with daemon(target, root, settings, env, "recovered-stderr") as (process, _):
+        assert usage_row(db) == (id_, revision + 1, cursor + 1, "indeterminate", raw_usage)
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=10) == 0
+    assert UsagePeer.calls.empty(), "restart sent another provider POST"
+    print("PASS: native usage survives SIGKILL after Finish+Usage and before EOF; no resubmit")
+
+
+def verify_fault_then_ok(args, root, env, model, db):
+    truncated = subprocess.run(
+        [*args[:-1], "truncate before Finish"], env=env, cwd=root,
+        capture_output=True, timeout=15,
+    )
+    assert truncated.returncode == 1 and truncated.stdout == "café ".encode()
+    assert all(secret.encode() not in truncated.stderr for secret in (TOKEN, KEY))
+    path, auth, request = ProviderPeer.calls.get_nowait()
+    assert (path, auth, request["model"]) == ("/chat/completions", f"Bearer {KEY}", model)
+    assert request["messages"][-1]["content"] == "truncate before Finish"
+    assert ProviderPeer.calls.empty(), "incomplete provider stream retried"
+    assert usage_row(db)[3] == "indeterminate"
+
+
+def verify(target, icr, usage_recovery=False, fault_then_ok=False):
+    provider, model, selection = provider_selection(icr)
+    handler = UsagePeer if usage_recovery else ProviderPeer
+    peer = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    server = threading.Thread(target=peer.serve_forever, daemon=True)
+    server.start()
+    try:
+        with tempfile.TemporaryDirectory(prefix="north-e2e-") as temporary:
+            root = Path(temporary)
+            settings = root / "north.json"
+            db = root / "north.sqlite"
+            config = {
+                "listen": "127.0.0.1:0", "database": str(db), "principal": "ci-owner",
+                "scope": "local-ci", "parallelism": 2, "recovery_bound": 16,
+                "provider": {"provider": provider, "model": model,
+                             "base_url": f"http://127.0.0.1:{peer.server_port}/",
+                             "route": "chat/completions",
+                             "credential_env": "NORTH_PROVIDER_KEY",
+                             "selection": selection}
+            }
+            settings.write_text(json.dumps(config))
+            env = os.environ | {"NORTH_DAEMON_TOKEN": TOKEN, "NORTH_PROVIDER_KEY": KEY}
+            if icr:
+                invalid = config | {"provider": config["provider"] | {"model": "wrong-model"}}
+                wrong = root / "wrong.json"
+                wrong.write_text(json.dumps(invalid))
+                rejected = subprocess.run(
+                    [target / "northd", "--config", wrong], cwd=root, env=env,
+                    capture_output=True, timeout=15,
+                )
+                assert rejected.returncode != 0 and b"binding identity mismatch" in rejected.stderr, rejected
+                assert b"ready" not in rejected.stderr and handler.calls.empty()
+            if usage_recovery:
+                usage_restart(target, root, settings, db, env, model)
+                return
+            logs = root / "stderr"
+            with logs.open("w") as log:
+                process = subprocess.Popen(
+                    [target / "north", "service", "run", "--config", settings],
+                    cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=log,
+                )
+                try:
+                    origin = await_ready(process, logs)
+                    args = [target / "north", "prompt", "--endpoint", origin,
+                            "--token-env", "NORTH_DAEMON_TOKEN", "orientation"]
+                    denied = subprocess.run(
+                        args, env=env | {"NORTH_DAEMON_TOKEN": "wrong" * 13},
+                        cwd=root, capture_output=True, timeout=15,
+                    )
+                    assert denied.returncode != 0 and not denied.stdout, denied
+                    assert ProviderPeer.calls.empty(), "rejected peer reached inference"
+                    if fault_then_ok:
+                        verify_fault_then_ok(args, root, env, model, db)
+                    with subprocess.Popen(args, env=env, cwd=root, stdout=subprocess.PIPE,
+                                          stderr=subprocess.PIPE) as good:
+                        try:
+                            first = wait_for_text(good.stdout, "café ".encode())
+                        finally:
+                            ProviderPeer.release.set()
+                        output, error = good.communicate(timeout=15)
+                        assert good.returncode == 0, (error, logs.read_text())
+                        assert (first + output).decode() == "café 🧭", (first, output)
+                    path, auth, request = ProviderPeer.calls.get_nowait()
+                    assert path == "/chat/completions" and auth == f"Bearer {KEY}", path
+                    assert request["model"] == model and request["stream"] is True
+                    assert request["messages"][-1]["content"] == "orientation"
+                    assert ProviderPeer.calls.empty(), "observed a duplicate inference"
+                finally:
+                    if process.poll() is None:
+                        process.send_signal(signal.SIGTERM)
+                        try:
+                            process.wait(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+                            raise
+                assert process.returncode == 0, logs.read_text()
+            with sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True) as audit:
+                assert audit.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+                assert audit.execute("PRAGMA user_version").fetchone() != (0,)
+                if fault_then_ok:
+                    assert audit.execute("SELECT state FROM executions ORDER BY state").fetchall() == [
+                        ("completed",), ("indeterminate",),
+                    ]
+            assert TOKEN not in logs.read_text() and KEY not in logs.read_text()
+            scenario = "one incomplete then one completed" if fault_then_ok else "one streamed request"
+            print(f"PASS ({selection['mode']}): real CLI/daemon/RAEP/Norte SDK, deny before send, "
+                  f"{scenario}, clean shutdown")
+    finally:
+        handler.release.set()
+        peer.shutdown()
+        peer.server_close()
+        server.join(timeout=5)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--target", type=Path, default=Path("target/debug"))
+    parser.add_argument("--icr", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--usage-recovery", action="store_true")
+    mode.add_argument("--fault-then-ok", action="store_true")
+    args = parser.parse_args()
+    verify(args.target.resolve(), args.icr, args.usage_recovery, args.fault_then_ok)

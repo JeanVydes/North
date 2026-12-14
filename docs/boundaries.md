@@ -1,61 +1,61 @@
-# Decisiones de vocabulario y frontera
+# Terminology and boundary decisions
 
-## Vocabulario adicional
+## Additional terminology
 
-No todos los términos se convierten en tipos. Identidad propia sólo si se correlaciona, autoriza o conserva de forma independiente.
+Not every term needs its own type. Give an entity a distinct identity only when it is correlated, authorized, or retained independently.
 
-| Término | Semántica normativa y límite |
+| Term | Normative meaning and boundary |
 |---|---|
-| Runtime / Host / Service / Daemon | Runtime posee ejecución/lifecycle; host autoriza y compone capacidades; service es una instancia configurada, no un trait universal; daemon supervisa su proceso y transportes. |
-| Adapter | Traducción explícita hacia un sistema externo y sus fallos; no decide política ni recibe autoridad implícita. |
-| Execution / Attempt / Invocation | Execution es trabajo admitido, con terminal único; attempt es una ocasión de intento dentro de la ejecución, inicialmente una sola, nunca retry automático; invocation es una petición a una operación con correlación y recibo, que puede devolver inmediatamente o admitir ejecución. ID de cada uno sólo si tiene lifecycle/correlación propios. |
-| Admission / Effect | Admission ordena precondiciones y reserva el trabajo; effect cruza frontera externa y no se revierte al cancelar. Nunca se infiere de haber observado un lease. |
-| Result / Outcome | Result son datos tipados de la operación, posiblemente parciales. Outcome expresa conclusión de la ejecución y si un efecto pudo suceder. El primero no reemplaza al segundo. |
-| State / Record / Revision | Estado canónico bajo dueño; record es persistencia de un hecho/transición, no formato SQL ni un evento de socket; revision es un token de concurrencia, no reloj ni posición RAEP. |
-| Resource / Reference | Recurso provisto por un dueño y obtenido sólo con autorización; referencia lo identifica o queda ausente, nunca concede acceso ni causa fetch. |
-| Scope / Principal / Authority / Grant | Scope delimita pertenencia, principal identifica al caller, autoridad permite decidir de acuerdo con política vigente, grant es permiso revocable del host, no descriptor ni hecho. |
-| Capability / Contract | Capability es soporte técnico de un mecanismo; siempre calificar si es protocolaria, SDK/modelo u ofrecida por una extensión. Contract fija tipos, efectos, scope e invariantes verificables. |
-| Extension / Plugin | Extensión es un consumidor o sustituto ligado por contrato; plugin es carga/distribución de código; esta campaña no implementa plugins. |
-| Layer / Strategy | Layer compone comportamiento mediante un contrato existente y no toma autoridad; Strategy elige comportamiento, fuera del core. |
-| Observation / Event | Observación es proyección canónica acotada del estado North, correlacionable y sin mutación; evento es representación externa de una observación o señal protocolaria, no segunda fuente. |
-| Interaction | Pregunta/respuesta correlacionada a un scope/ejecución; vencimiento, audiencia y settlement de un uso; no es una política Approval. |
-| Lease / Fence | Lease representa vigencia temporal y ámbito de una asignación; fence impide nuevas admisiones de dueños obsoletos, debe compararse en punto de mutación. RAEP attachment/controller no equivale al fence de aplicación. |
-| Checkpoint / Recovery | Checkpoint es estado observable y cursor coherentes dentro de un dueño; recovery reconstruye estado comprobado después de una falla, nunca decide retomar. |
-| Binding | Identidad autorizada de vendor/wire/service/model efectivo, asociada a la revisión pertinente; ni elección automática ni sinónimo de registro ICR. |
+| Runtime / Host / Service / Daemon | The runtime owns execution and its lifecycle. The host authorizes and composes capabilities. A service is a configured instance, not a universal trait. The daemon supervises its process and transports. |
+| Adapter | Explicitly translates to and from an external system, including its failures. It neither sets policy nor acquires authority implicitly. |
+| Execution / Attempt / Invocation | An execution is admitted work with a single terminal outcome. An attempt is one try within an execution: initially just one, with no automatic retry. An invocation is a correlated operation request with a receipt. It may return immediately or admit an execution. Give each a distinct ID only if it has its own lifecycle or correlation. |
+| Admission / Effect | Admission checks and orders preconditions and reserves work. An effect crosses an external boundary and cannot be undone by cancellation. Observing a lease does not establish that an effect occurred. |
+| Result / Outcome | A result contains typed, possibly partial operation data. An outcome records how execution ended and whether an effect could have occurred. Neither substitutes for the other. |
+| State / Record / Revision | State is canonical and has an owner. A record persists a fact or transition; it is not a SQL format or a socket event. A revision is a concurrency token, not a clock or RAEP position. |
+| Resource / Reference | A resource is provided by an owner and obtained only with authorization. A reference identifies a resource or is absent; it never grants access or triggers a fetch. |
+| Scope / Principal / Authority / Grant | Scope defines membership. A principal identifies the caller. Authority permits decisions under current policy. A grant is revocable permission from the host, not a descriptor or a fact. |
+| Capability / Contract | A capability describes technical support for a mechanism. Always specify whether it belongs to the protocol, SDK or model, or an extension. A contract specifies types, effects, scope, and verifiable invariants. |
+| Extension / Plugin | An extension is a consumer or replacement bound by a contract. A plugin is a means of loading or distributing code. This effort does not implement plugins. |
+| Layer / Strategy | A layer composes behavior through an existing contract without taking authority. A strategy chooses behavior outside the core. |
+| Observation / Event | An observation is a bounded, correlatable projection of canonical North state and does not mutate it. An event represents an observation externally or carries a protocol signal; it is not a second source of truth. |
+| Interaction | A question and answer correlated with a scope or execution, with expiration, an audience, and one-time settlement. It is not an approval policy. |
+| Lease / Fence | A lease defines the lifetime and scope of an assignment. A fence prevents stale owners from making new admissions and must be checked at the point of mutation. RAEP attachment or controller status is not an application fence. |
+| Checkpoint / Recovery | A checkpoint is a consistent observable state and cursor under one owner. Recovery reconstructs verified state after failure; it never decides to resume work. |
+| Binding | The authorized identity of the effective vendor, wire, service, and model at the relevant revision. A binding is neither an automatic choice nor an ICR registry entry. |
 
-Core no requiere conversación, sesión RAEP ni agente persistente. Un scope explícito de aplicación puede admitir inferencia aislada u operación sin inferencia. El adaptador RAEP resuelve (principal, scope, sesión de North, attachment) mediante vínculo validado; el dominio no usa el ID protocolario. No se introduce grafo padre-hijo en esta campaña; cada referencia válida se confirma antes de commit, una ausente se rechaza y no se crea implícitamente.
+The core does not require a conversation, a RAEP session, or a persistent agent. An explicit application scope can admit isolated inference or operations that do not use inference. The RAEP adapter resolves the principal, scope, North session, and attachment through a validated binding. The domain does not use protocol IDs. This effort introduces no parent-child graph. Each reference must be verified before commit; missing references are rejected, never created implicitly.
 
-## Disposición de los 30 vectores (§10)
+## Disposition of the 30 vectors (§10)
 
-| Vector | Frontera y justificación |
+| Vector | Boundary and rationale |
 |---|---|
-| Session | Composición/adaptador RAEP: agrupación con vínculo de scope; no requisito de toda ejecución ni conversación. |
-| Agent | Descripción pública del servicio RAEP, no entidad de dominio persistente ni política. |
-| Agent loop | Futuro consumidor de resultados/operaciones, no plantilla impuesta. |
-| Turn | No aplicable: ningún owner en North; respectar discriminadores upstream sólo en el adapter. |
-| Fork | Futuro uso de referencias y autorización, no tipo, operación ni UI ahora. |
-| Rewind | Futuro uso de revisiones y mutations; no editar historial canónico. |
-| History | Core conserva registros de lifecycle/outcome/authority; proyección conversacional no pertenece al core. |
-| Context | Input tipado al SDK, no selección, compaction, memoria ni dependencia de conversación. |
-| Job | No entidad separada; ejecución con ID y lifecycle cubre trabajo autónomo limitado. |
-| Scheduler | Core admission/supervision/limits fairness local, no política de prioridades ni scheduling distribuido. |
-| Queue | Mecanismo limitado del supervisor/adapter; presión explícita y no una segunda base de jobs. |
-| Agent hierarchy | Fuera de alcance, no relación implícita owner/padre. |
-| Background work | Propiedad de ejecución supervisada independiente de la conexión; no class paralelo. |
-| Attachment | Primitiva protocolaria RAEP, no scope o autoridad North por sí sola. |
-| Model selection | Host amarra binding explícito o asistido por ICR; SDK lo valida, estrategia autónoma fuera. |
-| Retry | Un attempt inicial; esperas/reties bajo política SDK explícita. No reenvío automático, ni policy genérica ahora. |
-| Recovery | Core de estado, adapter protocolario para replay; consumidor decide continuación. |
-| Approval | Caso futuro de interacción y grants; autoridad del host, no política ni operación hard-coded. |
-| Budget | Host asigna, core aplica límites y contabiliza con unidades/ausencia; no pricing/scheduler. |
-| Workspace | Scope genérico para owner, no carpetas ni concepto de coding agent. |
-| Memory | Fuera de alcance: no semántica de recall, sustitución ni memoria conversacional en runtime. |
-| Artifact | Recurso sólo si existe un uso con dueño, no categoría general ni store de bytes por anticipado. |
-| Command | Contrato de operación, con exposición concreta; algunos comandos CLI legítimos administran el daemon. |
-| Tool | Tool schema/roundtrip del SDK en adapter; comparte autorización/operación cuando aplica, sin ejecutar automáticamente. |
-| Action | Operación tipada con clasificación de efecto; no infraestructura privada paralela. |
-| Event | Observación North y projection RAEP son dueños distintos; commit antes de delivery. |
-| Hook | Futuro contrato sólo si hay un punto real de observación/intercepción; no callbacks universales. |
-| Layer | Reusar Norte Layer/Continuation para inferencia; composición estática para otros contratos demostrados; no framework paralelo. |
-| View | Proyección declarada autorizada independiente de UI; RAEP Presentation cuando esté disponible y probada. |
-| Plugin | No aplica: no carga dinámica ni fixtures instalables; demostrar sustitución con consumidores de test. |
+| Session | Composition and the RAEP adapter group work through an explicit scope binding. Sessions are not required for every execution or conversation. |
+| Agent | A public description of the RAEP service, not a persistent domain entity or policy. |
+| Agent loop | A possible future consumer of results and operations, not a prescribed template. |
+| Turn | Not applicable: North assigns no owner to turns. Honor upstream discriminants only in the adapter. |
+| Fork | A future use of references and authorization, not a type, operation, or UI in this effort. |
+| Rewind | A future use of revisions and mutations. Do not edit canonical history. |
+| History | The core retains lifecycle, outcome, and authority records. Conversational projections do not belong to the core. |
+| Context | Typed SDK input, not selection, compaction, memory, or a dependency on conversations. |
+| Job | No separate entity. An identified execution with a lifecycle covers bounded autonomous work. |
+| Scheduler | The core owns admission, supervision, bounds, and local fairness, not priority policy or distributed scheduling. |
+| Queue | A bounded mechanism within the supervisor or adapter. It makes backpressure explicit and is not a second jobs database. |
+| Agent hierarchy | Out of scope. Ownership does not imply a parent relationship. |
+| Background work | Supervised execution whose ownership is independent of the connection, not a separate class of work. |
+| Attachment | A RAEP protocol primitive. It is not a North scope or authority by itself. |
+| Model selection | The host establishes an explicit or ICR-assisted binding. The SDK validates it; autonomous strategy is out of scope. |
+| Retry | One initial attempt. Waits and retries require an explicit SDK policy. No automatic resubmission or general retry policy in this effort. |
+| Recovery | The core owns state recovery; the protocol adapter owns replay. The consumer decides whether to continue. |
+| Approval | A future use of interactions and grants under host authority, not a hard-coded policy or operation. |
+| Budget | The host allocates budgets. The core enforces bounds and accounts for usage with explicit units and absence; it does not price or schedule work. |
+| Workspace | A generic ownership scope, not a directory or coding-agent concept. |
+| Memory | Out of scope: the runtime has no recall, substitution, or conversational memory semantics. |
+| Artifact | A resource only when a real use has an owner. No general category or speculative byte store. |
+| Command | An operation contract with a concrete exposure path. Some CLI commands legitimately administer the daemon. |
+| Tool | The adapter uses the SDK's tool schema and round trip. Authorization and operation primitives are shared where applicable. No automatic tool execution. |
+| Action | A typed operation with an effect classification, not parallel private infrastructure. |
+| Event | North's observations and their RAEP projection have distinct owners. Commit before delivery. |
+| Hook | A future contract only when a real observation or interception point warrants it. No universal callbacks. |
+| Layer | Reuse Norte Layer and Continuation for inference and static composition for other demonstrated contracts. No parallel framework. |
+| View | A declared, authorized projection independent of the UI. Use RAEP Presentation when available and verified. |
+| Plugin | Not applicable: no dynamic loading or installable fixtures. Demonstrate substitution with test consumers. |

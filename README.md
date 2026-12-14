@@ -1,7 +1,28 @@
 # North
 
-Infraestructura Rust para componer runtimes de inferencia. North admite y supervisa ejecuciones, preserva estado e identidad y aplica autoridad; el consumidor decide qué hacer con cada resultado. No es un agente de programación, ni una migración de Norte Code.
+North supervises inference, commits execution state, and enforces host
+authority. It uses Norte SDK for model bindings and inference, ICR for
+reviewed facts, and RAEP 2 as its only protocol. It is not a coding agent
+or a migration of Norte Code.
 
-El runtime se puede embeber. Su daemon expone RAEP 2 y la única aplicación cliente del proyecto es la CLI, basada en raep-client. Norte SDK proporciona la ejecución de inferencia y el transporte del proveedor; ICR aporta conocimiento verificable sobre bindings y capacidades, nunca permisos.
+The embeddable generation supervisor lives in `north-runtime`. It accepts
+native Norte SDK requests and uses the same execution path for the daemon's
+SQLite adapter and the in-memory test adapter. The daemon and the sole CLI
+communicate over the official RAEP WebSocket carrier. This slice exposes a
+text projection and one configured model binding; it does not expose every
+native SDK output over RAEP.
 
-**Estado: arquitectura en revisión (fase 0).** No se distribuye todavía un binario. Véanse la [arquitectura normativa](ARCHITECTURE.md), el [registro de requisitos](docs/traceability.md) y los [gates de aceptación](docs/acceptance.md). Los tres originales, en [docs/mandate](docs/mandate/), determinan el alcance.
+See the [architecture](ARCHITECTURE.md), [acceptance gates](docs/acceptance.md),
+and [traceability](docs/traceability.md). The three [historical source
+documents](docs/mandate/) are preserved unchanged.
+
+On Linux, install stable Rust, Rust 1.89.0, Python 3, cargo-deny, and
+cargo-machete, then run `sh scripts/verify.sh`. Verification uses the real
+CLI and daemon, the locked ICR revision, and a deterministic local SSE
+provider. It needs no live provider credentials.
+
+Start a foreground daemon with `north service run --config <path>` and
+supply its origin explicitly to the CLI. This slice does not advertise
+durable RAEP recovery, protected controller responses, or legacy
+compatibility. The SQLite adapter rejects the previous schema rather than
+modifying existing files. No package is distributed.

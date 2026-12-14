@@ -1,0 +1,222 @@
+//! Owner-scoped atomic admission, observation and reconciliation.
+
+use std::{error::Error, num::NonZeroUsize};
+
+use crate::{
+    Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision, SessionId,
+    Snapshot,
+};
+
+/// Host request commitment. The prompt stays with the single dispatch owner;
+/// a fingerprint must include the validated binding and exact input.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Submission {
+    session: Option<SessionId>,
+    key: RequestKey,
+    fingerprint: Fingerprint,
+    execution: ExecutionId,
+}
+
+impl Submission {
+    /// Associates an unused execution ID with the scoped request key.
+    #[must_use]
+    pub const fn new(
+        session: Option<SessionId>,
+        key: RequestKey,
+        fingerprint: Fingerprint,
+        execution: ExecutionId,
+    ) -> Self {
+        Self {
+            session,
+            key,
+            fingerprint,
+            execution,
+        }
+    }
+
+    /// Optional grouping. Embedded execution does not require a session.
+    #[must_use]
+    pub fn session(&self) -> Option<&SessionId> {
+        self.session.as_ref()
+    }
+
+    /// Stable key scoped to the owner, operation and optional session.
+    #[must_use]
+    pub const fn key(&self) -> &RequestKey {
+        &self.key
+    }
+
+    /// Commitment to the effective request, excluding the proposed execution ID.
+    #[must_use]
+    pub const fn fingerprint(&self) -> &Fingerprint {
+        &self.fingerprint
+    }
+
+    /// Candidate ID, discarded when an identical request already exists.
+    #[must_use]
+    pub const fn execution(&self) -> &ExecutionId {
+        &self.execution
+    }
+}
+
+/// Atomic receipt. Neither case alone permits external I/O.
+#[must_use]
+#[derive(Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// The supervisor may attempt the initial [`Change::Start`] CAS.
+    Fresh(ExecutionId),
+    /// Return this original identity without dispatching.
+    Replay(ExecutionId),
+}
+
+/// Persistence failures retain the original backend error as a typed source.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError<E> {
+    /// Record does not exist or is outside the caller's active scope.
+    #[error("record unavailable")]
+    Missing,
+    /// Stale revision, illegal change or incompatible reuse of an identity.
+    #[error("conflicting mutation")]
+    Conflict,
+    /// The operation would exceed the work or storage envelope.
+    #[error("capacity exceeded")]
+    Limit,
+    /// Untrustworthy stored data. Do not replay or silently repair it.
+    #[error("incoherent stored record")]
+    Corrupt,
+    /// Failure of a specific adapter. The outcome of a write can be ambiguous.
+    #[error("storage failure")]
+    Backend(#[source] E),
+}
+
+/// Result of a scoped store operation with adapter-specific error source.
+pub type Stored<T, E> = Result<T, StoreError<E>>;
+
+/// Authoritative execution store. Bind each call to the currently authorized
+/// owner; a borrowed ID does not confer a grant. Operate synchronously on a
+/// dedicated blocking thread when backed by blocking I/O. Never run effects
+/// inside a transaction, and never expose this port to extensions.
+///
+/// Mutations check scope, preconditions and capacity atomically. Rejecting
+/// an invalid request leaves all prior state intact. A backend failure is not
+/// proof that the transaction did not commit; reconcile without resending.
+pub trait Store {
+    /// Typed operational cause, never a formatted substitute.
+    type Error: Error + Send + Sync + 'static;
+
+    /// Return the original open session on exact replay.
+    ///
+    /// # Errors
+    /// Conflict on fingerprint mismatch, closed receipt or duplicate ID.
+    fn create(
+        &self,
+        owner: &Owner,
+        key: &RequestKey,
+        fingerprint: &Fingerprint,
+        session: &SessionId,
+    ) -> Stored<SessionId, Self::Error>;
+
+    /// Foreign and closed sessions are indistinguishable from missing ones.
+    ///
+    /// # Errors
+    /// Reports storage unavailability or corruption, not false absence.
+    fn exists(&self, owner: &Owner, session: &SessionId) -> Stored<bool, Self::Error>;
+
+    /// Close an owned session idempotently.
+    ///
+    /// # Errors
+    /// Missing for a foreign session; conflict while work is pending.
+    fn close(&self, owner: &Owner, session: &SessionId) -> Stored<(), Self::Error>;
+
+    /// Verify the exact owner, open session and execution association.
+    /// This relationship alone does not grant authorization.
+    ///
+    /// # Errors
+    /// Reports any inability to verify the relationship.
+    fn belongs_to_session(
+        &self,
+        owner: &Owner,
+        execution: &ExecutionId,
+        session: &SessionId,
+    ) -> Stored<bool, Self::Error>;
+
+    /// Look up a prior admission without reserving an ID or consuming capacity.
+    /// Check the current owner and optional open session, then return the original
+    /// execution for an identical scoped request. Ignore the proposed execution ID.
+    /// A miss is not a reservation: [`Self::admit`] must repeat the check atomically.
+    ///
+    /// # Errors
+    /// Missing for foreign or closed sessions, conflict if the scoped key already
+    /// commits to another fingerprint. Storage failures must not become misses.
+    fn receipt(
+        &self,
+        owner: &Owner,
+        submission: &Submission,
+    ) -> Stored<Option<ExecutionId>, Self::Error>;
+
+    /// Establish exactly one initial state and receipt for this request.
+    ///
+    /// # Errors
+    /// Invisible or closed sessions yield missing. A changed fingerprint or
+    /// a reused candidate execution ID on a fresh request yields conflict.
+    fn admit(&self, owner: &Owner, submission: &Submission) -> Stored<Admission, Self::Error>;
+
+    /// Read a single coherent snapshot.
+    ///
+    /// # Errors
+    /// Missing for unknown or foreign work; corruption for invalid states.
+    fn snapshot(&self, owner: &Owner, execution: &ExecutionId) -> Stored<Snapshot, Self::Error>;
+
+    /// Check scope and expected revision, apply [`Snapshot::advance`], and
+    /// commit state and observation atomically before returning success.
+    ///
+    /// # Errors
+    /// Reject stale or illegal changes; never dispatch on backend error.
+    fn change(
+        &self,
+        owner: &Owner,
+        execution: &ExecutionId,
+        expected: Revision,
+        change: Change,
+    ) -> Stored<Snapshot, Self::Error>;
+
+    /// Read one consecutive committed observation after a host cursor. This
+    /// never consumes the observation or causes a transition.
+    ///
+    /// # Errors
+    /// Conflict for a cursor ahead of the snapshot; reject gaps as corruption.
+    fn next(
+        &self,
+        owner: &Owner,
+        execution: &ExecutionId,
+        after: Cursor,
+    ) -> Stored<Option<(Cursor, Observation)>, Self::Error>;
+
+    /// Obtain the bounded non-terminal set at exclusive startup.
+    ///
+    /// # Errors
+    /// Fail with limit rather than returning a partial set; reject incoherent
+    /// records without mutating them or records of other owners.
+    fn pending(
+        &self,
+        owner: &Owner,
+        bound: NonZeroUsize,
+    ) -> Stored<Vec<(ExecutionId, Snapshot)>, Self::Error>;
+}
+
+/// Close abandoned reservations without interpreting pending intent as a
+/// decision to re-send. Only call under exclusive ownership before admission.
+///
+/// # Errors
+/// Stops on the first failed CAS or inconsistent record. Each earlier CAS
+/// remains committed; a subsequent exclusive startup revisits only pending work.
+pub fn recover<S: Store>(store: &S, owner: &Owner, bound: NonZeroUsize) -> Stored<(), S::Error> {
+    let pending = store.pending(owner, bound)?;
+    if pending.len() > bound.get() {
+        return Err(StoreError::Limit);
+    }
+    for (id, prior) in pending {
+        store.change(owner, &id, prior.revision(), Change::Recover)?;
+    }
+    Ok(())
+}
