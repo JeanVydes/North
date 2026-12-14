@@ -9,7 +9,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{Shared, Submit, Supervised, SupervisionError, Supervisor, execution};
+use super::{Shared, Submit, Supervised, SupervisionError, Supervisor, execution, store_error};
 
 impl<S: Store + Send + Sync + 'static> Supervisor<S> {
     /// Persist a scoped generation before dispatch, or return its existing receipt.
@@ -40,11 +40,12 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             Ok(lease) => lease,
             Err(_) if self.inbox.is_closed() => return Err(SupervisionError::Closed),
             Err(_) => {
-                let owner = owner.clone();
                 return self
                     .shared
-                    .access(move |store| store.receipt(&owner, &request))
-                    .await?
+                    .store
+                    .receipt(owner, &request)
+                    .await
+                    .map_err(store_error)?
                     .ok_or(SupervisionError::Limit);
             }
         };
@@ -157,10 +158,11 @@ async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
         lease,
         reply,
     } = submit;
-    let caller = owner.clone();
     let admission = shared
-        .access(move |store| store.admit(&caller, &request))
-        .await;
+        .store
+        .admit(&owner, &request)
+        .await
+        .map_err(store_error);
     match admission {
         Ok(Admission::Fresh(id)) => {
             let token = stop.child_token();

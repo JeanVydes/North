@@ -57,7 +57,7 @@ async fn embedded_memory_inference_orders_effects_and_replays_under_saturation()
         saturated(&runtime, &user, &id).await?;
         control.release.notify_one();
         trace(&runtime, &user, &id).await?;
-        assert_eq!(db.snapshot(&user, &id)?.usage(), &final_usage());
+        assert_eq!(db.snapshot(&user, &id).await?.usage(), &final_usage());
         assert_eq!(control.calls.load(Ordering::SeqCst), 1);
         stop.cancel();
         worker.await??;
@@ -152,7 +152,7 @@ async fn rejected_start_and_orphan_do_not_issue_or_wait_for_inference() -> Check
     tokio::time::timeout(DEADLINE, async {
         let orphan = request("new", "exact", "orphan")?;
         assert_eq!(
-            db.admit(&user, &orphan)?,
+            db.admit(&user, &orphan).await?,
             Admission::Fresh(orphan.execution().clone())
         );
         assert!(matches!(
@@ -166,7 +166,7 @@ async fn rejected_start_and_orphan_do_not_issue_or_wait_for_inference() -> Check
             runtime.next(&user, &id, Cursor::new(0)).await,
             Err(SupervisionError::Unknown)
         ));
-        assert_eq!(db.snapshot(&user, &id)?.state(), State::Admitted);
+        assert_eq!(db.snapshot(&user, &id).await?.state(), State::Admitted);
         assert_eq!(control.calls.load(Ordering::SeqCst), 0);
         stop.cancel();
         worker.await??;
@@ -198,13 +198,14 @@ async fn shutdown_between_admission_and_start_cancels_without_send() -> Check {
     let submit = tokio::spawn(async move { submitter.submit(&caller, initial, prompt).await });
     tokio::time::timeout(DEADLINE, async {
         barrier.waiting.notified().await;
-        assert_eq!(db.snapshot(&user, &id)?.state(), State::Admitted);
+        assert_eq!(db.snapshot(&user, &id).await?.state(), State::Admitted);
         stop.cancel();
         release.send(())?;
         assert_eq!(submit.await??, id);
         worker.await??;
         let (_, event) = db
-            .next(&user, &id, Cursor::new(0))?
+            .next(&user, &id, Cursor::new(0))
+            .await?
             .ok_or("missing cancellation")?;
         assert_eq!(event, Observation::Terminal(Outcome::Cancelled));
         assert_eq!(control.calls.load(Ordering::SeqCst), 0);

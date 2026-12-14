@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
-use super::{Shared, Supervised, SupervisionError};
+use super::{Shared, Supervised, SupervisionError, store_error};
 
 const MAX_EVENTS: usize = 16_384;
 const MAX_GENERATION_TIME: Duration = Duration::from_secs(120);
@@ -126,28 +126,34 @@ pub(super) async fn begin<S: Store + Send + Sync + 'static>(
     id: &ExecutionId,
     stop: &CancellationToken,
 ) -> Supervised<bool, S::Error> {
-    let (caller, target, stop) = (owner.clone(), id.clone(), stop.clone());
-    let permit = shared
-        .access(move |store| {
-            let current = store.snapshot(&caller, &target)?;
-            if current.state() != State::Admitted {
-                return Ok(false);
-            }
-            let cancelled = stop.is_cancelled();
-            let action = if cancelled {
-                Change::Cancel
-            } else {
-                Change::Start
-            };
-            store.change(&caller, &target, current.revision(), action)?;
-            Ok(!cancelled)
-        })
-        .await;
+    let permit = claim_start(&shared.store, owner, id, stop)
+        .await
+        .map_err(store_error);
     shared.changed.notify_waiters();
     match permit {
         Err(SupervisionError::Conflict) => Ok(false),
         result => result,
     }
+}
+
+async fn claim_start<S: Store>(
+    store: &S,
+    owner: &Owner,
+    id: &ExecutionId,
+    stop: &CancellationToken,
+) -> Result<bool, StoreError<S::Error>> {
+    let current = store.snapshot(owner, id).await?;
+    if current.state() != State::Admitted {
+        return Ok(false);
+    }
+    let cancelled = stop.is_cancelled();
+    let action = if cancelled {
+        Change::Cancel
+    } else {
+        Change::Start
+    };
+    store.change(owner, id, current.revision(), action).await?;
+    Ok(!cancelled)
 }
 
 async fn record<S: Store + Send + Sync + 'static>(
@@ -177,20 +183,24 @@ async fn change<S: Store + Send + Sync + 'static>(
     id: &ExecutionId,
     make: impl Fn() -> Change + Send + 'static,
 ) -> Supervised<(), S::Error> {
-    let (owner, id) = (owner.clone(), id.clone());
-    shared
-        .access(move |store| {
-            for _ in 0..3 {
-                let current = store.snapshot(&owner, &id)?;
-                match store.change(&owner, &id, current.revision(), make()) {
-                    Ok(_) => return Ok(()),
-                    Err(StoreError::Conflict) => (),
-                    Err(error) => return Err(error),
-                }
+    for _ in 0..3 {
+        let current = shared
+            .store
+            .snapshot(owner, id)
+            .await
+            .map_err(store_error)?;
+        match shared
+            .store
+            .change(owner, id, current.revision(), make())
+            .await
+        {
+            Ok(_) => {
+                shared.changed.notify_waiters();
+                return Ok(());
             }
-            Err(StoreError::Conflict)
-        })
-        .await?;
-    shared.changed.notify_waiters();
-    Ok(())
+            Err(StoreError::Conflict) => (),
+            Err(error) => return Err(store_error(error)),
+        }
+    }
+    Err(SupervisionError::Conflict)
 }

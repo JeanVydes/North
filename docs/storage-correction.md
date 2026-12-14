@@ -122,6 +122,25 @@ driver availability; verify SQLite, PostgreSQL, and MySQL separately.
 
 ## Asynchronous design review
 
+The asynchronous transition uses borrowed, statically dispatched `Send`
+futures with typed associated errors. It removes unconditional blocking
+tasks from the runtime. Startup awaits bounded recovery before exposing
+the dispatcher. Generation, cancellation and their settlement keep one
+lifecycle; the cancellation tracker retains accepted work after caller drop.
+A dropped session mutation or incomplete startup is not evidence of
+non-commit. Reconcile before assuming absence, and keep recovery exclusive.
+
+The existing SQLite adapter remains a **temporary** blocking implementation.
+Only that adapter offloads work, with separate fixed one-slot read and mutation
+lanes and a single existing lock for the connection. A dispatched blocking
+call retains its slot and database lease even if the waiter drops. Async
+waiters hold no blocking thread; current daemon ingress bounds their number.
+This prevents a backlog of blocking workers. It does not provide cancellation
+of an in-flight SQL call, a separate connection reserved for settlement, a
+bounded filesystem wait, SeaORM support, or the final storage architecture.
+SQLite read-versus-write locking and asynchronous pool fairness must be
+proved by the relational migration, not inferred from this checkpoint.
+
 Evaluate borrowed, statically dispatched futures, and add erasure only
 at a boundary that demonstrably needs it. Resolve Send, Sync, lifetimes,
 pool exhaustion, deadlines, resource limits, quiescent shutdown, and

@@ -33,7 +33,7 @@ async fn dropped_cancellation_caller_does_not_strand_committed_request() -> Chec
         waiter.abort();
         assert!(matches!(waiter.await, Err(error) if error.is_cancelled()));
         reached?;
-        assert_eq!(db.snapshot(&user, &id)?.state(), State::Cancelling);
+        assert_eq!(db.snapshot(&user, &id).await?.state(), State::Cancelling);
         release.send(())?;
         let (cursor, first) = runtime
             .next(&user, &id, Cursor::new(0))

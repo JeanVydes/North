@@ -3,7 +3,7 @@ use std::error::Error as StdError;
 use std::process::Command;
 
 use norte as scenario_sdk;
-use north_runtime::{Change, Outcome, PrincipalId, ScopeId, State, recover};
+use north_runtime::{Change, Outcome, PrincipalId, ScopeId, State, Store, recover};
 
 use super::*;
 mod native;
@@ -26,8 +26,8 @@ fn request(id: &str) -> Check<Submission> {
     ))
 }
 
-#[test]
-fn process_lease_and_crash_recovery() -> Check {
+#[tokio::test]
+async fn process_lease_and_crash_recovery() -> Check {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("state");
     let run = |stage: &str| -> Check {
@@ -47,29 +47,29 @@ fn process_lease_and_crash_recovery() -> Check {
     let db = SqliteStore::open(&path)?;
     let user = owner()?;
     assert!(matches!(
-        db.pending(&user, NonZeroUsize::MIN),
+        db.pending(&user, NonZeroUsize::MIN).await,
         Err(StoreError::Limit)
     ));
-    recover(&db, &user, NonZeroUsize::new(2).ok_or("invalid limit")?)?;
+    recover(&db, &user, NonZeroUsize::new(2).ok_or("invalid limit")?).await?;
     for (key, expected) in [
         ("started", Outcome::Indeterminate),
         ("reserved", Outcome::Cancelled),
     ] {
         let job = request(key)?;
         assert_eq!(
-            db.snapshot(&user, job.execution())?.state(),
+            db.snapshot(&user, job.execution()).await?.state(),
             State::Terminal(expected)
         );
         assert_eq!(
-            db.admit(&user, &job)?,
+            db.admit(&user, &job).await?,
             Admission::Replay(job.execution().clone())
         );
     }
     Ok(())
 }
 
-#[test]
-fn north_storage_process_witness() -> Check {
+#[tokio::test]
+async fn north_storage_process_witness() -> Check {
     let Some(directory) = std::env::var_os("NORTH_STORE_TEST_DIR") else {
         return Ok(());
     };
@@ -85,14 +85,16 @@ fn north_storage_process_witness() -> Check {
             let db = SqliteStore::open(&path)?;
             let user = owner()?;
             let job = request("started")?;
-            let _receipt = db.admit(&user, &job)?;
-            let _receipt = db.admit(&user, &request("reserved")?)?;
-            let _committed = db.change(
-                &user,
-                job.execution(),
-                Snapshot::admitted().revision(),
-                Change::Start,
-            )?;
+            let _receipt = db.admit(&user, &job).await?;
+            let _receipt = db.admit(&user, &request("reserved")?).await?;
+            let _committed = db
+                .change(
+                    &user,
+                    job.execution(),
+                    Snapshot::admitted().revision(),
+                    Change::Start,
+                )
+                .await?;
             std::fs::File::create_new(directory.join("crash"))?;
             // Deliberately bypass Drop on both connection and process lease.
             std::process::exit(0);
@@ -102,8 +104,8 @@ fn north_storage_process_witness() -> Check {
     Ok(())
 }
 
-#[test]
-fn incompatible_schema_fails_closed() -> Check {
+#[tokio::test]
+async fn incompatible_schema_fails_closed() -> Check {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("state");
     drop(SqliteStore::open(&path)?);
@@ -112,14 +114,15 @@ fn incompatible_schema_fails_closed() -> Check {
     Ok(())
 }
 
-#[test]
-fn failure_of_observation_rolls_back_dispatch() -> Check {
+#[tokio::test]
+async fn failure_of_observation_rolls_back_dispatch() -> Check {
     let temp = tempfile::tempdir()?;
     let db = SqliteStore::open(&temp.path().join("state"))?;
     let user = owner()?;
     let job = request("job")?;
-    let _receipt = db.admit(&user, &job)?;
-    db.connection
+    let _receipt = db.admit(&user, &job).await?;
+    db.database
+        .connection
         .lock()
         .map_err(|_| "poisoned")?
         .execute_batch(
@@ -128,63 +131,57 @@ fn failure_of_observation_rolls_back_dispatch() -> Check {
         )?;
     let first = Snapshot::admitted();
     assert!(matches!(
-        db.change(&user, job.execution(), first.revision(), Change::Start),
+        db.change(&user, job.execution(), first.revision(), Change::Start)
+            .await,
         Err(StoreError::Backend(_))
     ));
-    assert_eq!(db.snapshot(&user, job.execution())?, first);
+    assert_eq!(db.snapshot(&user, job.execution()).await?, first);
     Ok(())
 }
 
 #[path = "../../../../tests/storage_contract/mod.rs"]
 mod contract;
 
-#[test]
-fn public_contract() -> Check {
+#[tokio::test]
+async fn public_contract() -> Check {
     let temp = tempfile::tempdir()?;
     let db = SqliteStore::open(&temp.path().join("state"))?;
-    contract::assert_store_contract(&db)
+    contract::assert_store_contract(&db).await
 }
 
-#[test]
-fn competing_start_claims_have_one_winner() -> Check {
+#[tokio::test]
+async fn competing_start_claims_have_one_winner() -> Check {
     let temp = tempfile::tempdir()?;
     let db = SqliteStore::open(&temp.path().join("state"))?;
     let user = owner()?;
     let job = request("race")?;
-    let _receipt = db.admit(&user, &job)?;
-    let barrier = std::sync::Barrier::new(2);
-    let start = || {
-        barrier.wait();
-        db.change(
-            &user,
-            job.execution(),
-            Snapshot::admitted().revision(),
-            Change::Start,
-        )
+    let _receipt = db.admit(&user, &job).await?;
+    let barrier = tokio::sync::Barrier::new(2);
+    let id = job.execution();
+    let start = || async {
+        barrier.wait().await;
+        db.change(&user, id, Snapshot::admitted().revision(), Change::Start)
+            .await
     };
-    let (first, second) = std::thread::scope(|scope| {
-        let worker = scope.spawn(start);
-        (start(), worker.join())
-    });
-    let second = second.map_err(|_| "competitor failed")?;
+    let (first, second) = tokio::join!(start(), start());
     assert!(matches!(
         (first, second),
         (Ok(_), Err(StoreError::Conflict)) | (Err(StoreError::Conflict), Ok(_))
     ));
     assert_eq!(
-        db.snapshot(&user, job.execution())?.cursor(),
+        db.snapshot(&user, job.execution()).await?.cursor(),
         Cursor::new(1)
     );
     Ok(())
 }
 
-#[test]
-fn storage_ceiling_applies_on_every_open() -> Check {
+#[tokio::test]
+async fn storage_ceiling_applies_on_every_open() -> Check {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("state");
     for _ in 0..2 {
         let db = SqliteStore::open(&path)?;
-        let connection = db.connection.lock().map_err(|_| "poisoned")?;
+        let connection = db.database.connection.lock().map_err(|_| "poisoned")?;
         let page: u32 = connection.query_row("PRAGMA page_size", [], |r| r.get(0))?;
         let count: u32 = connection.query_row("PRAGMA max_page_count", [], |r| r.get(0))?;
         assert_eq!(page.checked_mul(count), Some(268_435_456));
@@ -194,50 +191,59 @@ fn storage_ceiling_applies_on_every_open() -> Check {
     Ok(())
 }
 
-#[test]
-fn damaged_tail_is_not_settled_or_exposed_to_another_scope() -> Check {
+#[tokio::test]
+async fn damaged_tail_is_not_settled_or_exposed_to_another_scope() -> Check {
     let temp = tempfile::tempdir()?;
     let db = SqliteStore::open(&temp.path().join("state"))?;
     let user = owner()?;
     let neighbor = Owner::new(user.principal().clone(), ScopeId::new("other")?);
     let job = request("same")?;
     for scope in [&user, &neighbor] {
-        let _receipt = db.admit(scope, &job)?;
-        let _active = db.change(
-            scope,
-            job.execution(),
-            Snapshot::admitted().revision(),
-            Change::Start,
-        )?;
+        let _receipt = db.admit(scope, &job).await?;
+        let _active = db
+            .change(
+                scope,
+                job.execution(),
+                Snapshot::admitted().revision(),
+                Change::Start,
+            )
+            .await?;
     }
-    db.connection.lock().map_err(|_| "poisoned")?.execute(
-        "DELETE FROM observations WHERE principal=? AND scope=?",
-        params![user.principal().as_str(), user.scope().as_str()],
-    )?;
+    db.database
+        .connection
+        .lock()
+        .map_err(|_| "poisoned")?
+        .execute(
+            "DELETE FROM observations WHERE principal=? AND scope=?",
+            params![user.principal().as_str(), user.scope().as_str()],
+        )?;
     assert!(matches!(
-        recover(&db, &user, NonZeroUsize::MIN),
+        recover(&db, &user, NonZeroUsize::MIN).await,
         Err(StoreError::Corrupt)
     ));
-    recover(&db, &neighbor, NonZeroUsize::MIN)?;
+    recover(&db, &neighbor, NonZeroUsize::MIN).await?;
     assert_eq!(
-        db.snapshot(&neighbor, job.execution())?.state(),
+        db.snapshot(&neighbor, job.execution()).await?.state(),
         State::Terminal(Outcome::Indeterminate)
     );
     Ok(())
 }
 
-#[test]
-fn receipt_does_not_reserve_the_database_writer() -> Check {
+#[tokio::test]
+async fn receipt_does_not_reserve_the_database_writer() -> Check {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("state");
     let db = SqliteStore::open(&path)?;
     let user = owner()?;
     let job = request("existing")?;
-    let _receipt = db.admit(&user, &job)?;
+    let _receipt = db.admit(&user, &job).await?;
     // A competing write reservation permits read snapshots but not BEGIN IMMEDIATE.
     let mut other = Connection::open(&path)?;
     let _writer = other.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    assert_eq!(db.receipt(&user, &job)?, Some(job.execution().clone()));
-    assert_eq!(db.receipt(&user, &request("unseen")?)?, None);
+    assert_eq!(
+        db.receipt(&user, &job).await?,
+        Some(job.execution().clone())
+    );
+    assert_eq!(db.receipt(&user, &request("unseen")?).await?, None);
     Ok(())
 }

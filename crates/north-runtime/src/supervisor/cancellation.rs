@@ -10,7 +10,7 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{Change, ExecutionId, Owner, State, Store, StoreError};
 
-use super::{Supervised, SupervisionError, Supervisor};
+use super::{Supervised, SupervisionError, Supervisor, store_error};
 
 pub(super) struct CancellationTasks {
     // Serialize registration against close. The gate is never held across an await.
@@ -71,10 +71,9 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         self.shared
             .cancellations
             .spawn(async move {
-                let committed = target.clone();
-                shared
-                    .access(move |store| commit_cancel(store, &caller, &committed))
-                    .await?;
+                commit_cancel(&shared.store, &caller, &target)
+                    .await
+                    .map_err(store_error)?;
                 let signal = shared.token(&target).map(|token| {
                     if let Some(token) = token {
                         token.cancel();
@@ -87,17 +86,20 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
     }
 }
 
-fn commit_cancel<S: Store>(
+async fn commit_cancel<S: Store>(
     store: &S,
     owner: &Owner,
     id: &ExecutionId,
 ) -> Result<(), StoreError<S::Error>> {
     for _ in 0..3 {
-        let current = store.snapshot(owner, id)?;
+        let current = store.snapshot(owner, id).await?;
         if matches!(current.state(), State::Terminal(_) | State::Cancelling) {
             return Ok(());
         }
-        match store.change(owner, id, current.revision(), Change::Cancel) {
+        match store
+            .change(owner, id, current.revision(), Change::Cancel)
+            .await
+        {
             Ok(_) => return Ok(()),
             Err(StoreError::Conflict) => (),
             Err(error) => return Err(error),

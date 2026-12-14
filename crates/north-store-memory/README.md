@@ -1,6 +1,6 @@
 # North Memory store
 
-This adapter implements the public synchronous North Store contract. It is
+This adapter implements the public asynchronous North Store contract. It is
 volatile: neither receipts nor execution state survive destruction of the
 instance or process. An instance is not cloneable and can be moved into one
 supervisor. An embedding host using a shared wrapper must exclude concurrent
