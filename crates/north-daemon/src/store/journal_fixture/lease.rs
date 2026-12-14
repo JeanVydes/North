@@ -38,6 +38,8 @@ fn check_capacity(
          AND (holder IS NULL OR deadline<=?)
          AND NOT EXISTS(SELECT 1 FROM operations o WHERE o.principal=resources.principal
                          AND o.scope=resources.scope AND o.session=resources.session)
+         AND NOT EXISTS(SELECT 1 FROM interaction_ledgers i WHERE i.principal=resources.principal
+                         AND i.scope=resources.scope AND i.session=resources.session)
          AND NOT EXISTS(SELECT 1 FROM pending_executions p WHERE p.principal=resources.principal
                          AND p.scope=resources.scope AND p.session=resources.session)",
         params![

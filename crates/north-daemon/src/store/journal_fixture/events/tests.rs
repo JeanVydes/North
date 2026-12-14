@@ -6,7 +6,7 @@ use north_runtime::{Owner, PrincipalId, ScopeId};
 use raep_core::OperationKey;
 use raep_ports::{ObservationCursor, PendingExecution};
 use raep_types::{
-    Envelope, EventPosition, ExecutionId, ExecutionLifecycle as Phase, ExecutionObservation,
+    Envelope, Event, EventPosition, ExecutionId, ExecutionLifecycle as Phase, ExecutionObservation,
     ExecutionObservationPayload, ExecutionOutcome, FrameId, InvocationId, Principal, ResourceRef,
     StreamPosition, SubjectId,
 };

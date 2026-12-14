@@ -1,10 +1,10 @@
-//! Fenced event mutations for a previously initialized stream. No settlement
-//! or interaction claims yet. Keep the transaction-local operations reusable
-//! for a future combined receipt + event commit; never nest transactions.
+//! Fenced event mutations for an initialized stream, shared by append and
+//! combined receipt settlement. Advance execution and interaction projections
+//! in the caller’s transaction; never nest writes.
 
 use super::{DurableStorageError, Journal, ResultOf, codec, invalid, sql};
 use raep_ports::JournalEntry;
-use raep_types::{Event, Sequence, SessionId, StreamId};
+use raep_types::{Sequence, SessionId, StreamId};
 use rusqlite::{Connection, params};
 
 pub(super) mod pending;
@@ -19,6 +19,13 @@ const MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(super) struct Retention {
     pub(super) count: usize,
     pub(super) bytes: usize,
+}
+
+impl Retention {
+    pub(super) const FULL: Self = Self {
+        count: MAX_EVENTS,
+        bytes: MAX_BYTES,
+    };
 }
 
 pub(super) struct Tail {
@@ -150,12 +157,15 @@ pub(super) fn append(
             sequence: entry.sequence(),
         });
     }
-    if matches!(entry.envelope.message, Event::Interaction(_)) {
-        return Err(invalid("interaction ledger required"));
-    }
     let encoded = codec::encode_entry(entry)?;
     let first = cutoff(window(tx, key, high)?, expected, encoded.len(), limits)?;
     pending::advance(tx, key, entry)?;
+    super::interactions::observe(
+        tx,
+        key,
+        &entry.envelope.message,
+        super::receipts::MAX_OPERATIONS,
+    )?;
     persist(tx, key, first, expected, &encoded)
 }
 

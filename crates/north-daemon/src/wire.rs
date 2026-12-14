@@ -106,3 +106,38 @@ pub(crate) fn prepare(
         Ok(())
     })
 }
+
+/// Isolated terminal-only restart witness. Production remains volatile.
+#[cfg(test)]
+pub(crate) fn restart_server(
+    host: Arc<Host>,
+    execution: Arc<dyn raep_ports::ExecutionControl>,
+    journal: Arc<dyn raep_ports::DurableSessionJournal>,
+    bearer: &str,
+) -> Result<
+    (
+        ProtocolServer,
+        impl raep_ports::Authenticator<Error = raep_http::auth::AuthError>
+        + raep_ports::Authorizer
+        + Sync,
+    ),
+    WireError,
+> {
+    let mut config = limits(None);
+    config.admission.ownership_lease = std::time::Duration::from_secs(120);
+    let (operations, status) = operations::register(host.clone())?;
+    let access = Access::new(bearer, host.clone(), status, None)?;
+    let runtime = RuntimeBinding::new(
+        Arc::new(access.clone()),
+        host.clone(),
+        execution,
+        host.clone(),
+        host.clone(),
+        host,
+        operations,
+    );
+    Ok((
+        ProtocolServer::with_runtime(config, runtime)?.with_durable_journal(journal),
+        access,
+    ))
+}

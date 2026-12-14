@@ -280,9 +280,8 @@ as a BLOB and validates the typed session, stream, sequence and opaque
 host cursor. The 96 KiB fixture budget leaves 32 KiB headroom under the
 128 KiB SQLite limit; measure actual row overhead again when defining the
 full schema. Withheld is rejected as a projection, never stored. This
-covers transport types and transaction prerequisites only: no trait
-implementation, replay tail, receipt settlement, production migration,
-recovery generation bridge or DurableRecovery advertisement is installed.
+establishes the bounded encoding prerequisite. It is not a production
+migration, recovery generation bridge or DurableRecovery advertisement.
 
 ## Fenced transaction rehearsal
 
@@ -297,9 +296,35 @@ changing an in-flight reservation to indeterminate, without changing
 original negotiation or input. That comparison cannot prove the contents
 of an evicted prefix or defend against whole-database rollback.
 
-Typed commands and submissions can reserve and be looked up in this
-fixture. Terminal response lookup is tested using seeded rows; generic
-settlement, interaction claims, protected host admission, retention
-expiry for terminal receipts and full port conformance are not yet
-implemented. Stable-key reclamation here is only a journal transition;
-there is no runtime callback or provider send on this path.
+The fixture implements the pinned `DurableSessionJournal` port and passes
+`raep_conformance::storage::run_storage_conformance` against its separately
+identified disposable database. SQLite runs on a bounded blocking lane.
+Resource teardown and settled-receipt expiry are distinct; only strictly
+expired terminal receipts without pending work can be reclaimed. The
+combined settlement/append transaction can roll back the receipt,
+prepared input, pending checkpoint and retained event together. The
+pinned interaction ledger persists claims independently of replay.
+A non-definitive Indeterminate response cannot settle or reopen one;
+the explicit indeterminate transition preserves the claim after reopen.
+See `cargo test --locked -p north-daemon --bin northd store::journal_fixture::port`.
+
+This verifies the disposable storage port, not host authorization,
+cross-database exclusion, real-time fencing, migration or production
+recovery. Stable-key reclamation here is only a journal transition, not
+authority to dispatch an effect. The production server is unchanged.
+
+A separate completed-terminal witness in
+`journal_fixture::port::restart::completed_stream_after_process_exit`
+proves exact post-exit replay using the pinned dispatcher, the real North
+host/supervisor and one local Norte SDK request. The first process proves
+journal and host terminal commitment, then exits without Close, ACK or
+Drop. A fresh observer initially fails against the still-live lease.
+With the fixture clock advanced to the persisted deadline, the new fence
+restores the exact seven envelopes; old mutations do not acquire
+authority. A restart-only execution sentinel remains at zero calls and
+the independent listener observes no second provider request.
+
+This test uses a private dispatcher composition with separate host and
+journal SQLite files. Those files cannot establish the one-shot atomic
+bridge. Do not infer in-flight admission or re-execution safety from this
+completed-terminal witness, and do not advertise it in production.

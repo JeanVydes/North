@@ -13,6 +13,7 @@ north-runtime = { path = "crates/north-runtime", version = "=0.1.0" }
 norte = { version = "=0.1.0", default-features = false, features = ["openai"] }
 icr = { git = "https://github.com/JeanVydes/ICR", rev = "5d4c7980015c3b5730c408bcea0feebfc9ebddf2", version = "=0.1.0" }
 raep-client = { git = "https://github.com/JeanVydes/RAEP", rev = "b086a9bd4074fc854b6373781d1b818ea224f4bb", version = "=0.2.0" }
+raep-conformance = { git = "https://github.com/JeanVydes/RAEP", rev = "b086a9bd4074fc854b6373781d1b818ea224f4bb", version = "=0.2.0" }
 raep-core = { git = "https://github.com/JeanVydes/RAEP", rev = "b086a9bd4074fc854b6373781d1b818ea224f4bb", version = "=0.2.0" }
 raep-http = { git = "https://github.com/JeanVydes/RAEP", rev = "b086a9bd4074fc854b6373781d1b818ea224f4bb", version = "=0.2.0" }
 raep-net = { git = "https://github.com/JeanVydes/RAEP", rev = "b086a9bd4074fc854b6373781d1b818ea224f4bb", version = "=0.2.0" }

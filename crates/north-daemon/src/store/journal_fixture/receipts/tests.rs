@@ -11,16 +11,16 @@ use raep_types::{
 };
 use std::path::Path;
 
-type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
+pub(super) type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-fn database(path: &Path) -> Check<Journal> {
+pub(super) fn database(path: &Path) -> Check<Journal> {
     Ok(Journal::open(
         path,
         Owner::new(PrincipalId::new("owner")?, ScopeId::new("work")?),
     )?)
 }
 
-fn command() -> Check<OperationReservation> {
+pub(super) fn command() -> Check<OperationReservation> {
     let session = SessionId::generate();
     let key = OperationKey::new(
         Principal {
@@ -42,7 +42,7 @@ fn command() -> Check<OperationReservation> {
     })
 }
 
-fn submission(text: String) -> Check<OperationReservation> {
+pub(super) fn submission(text: String) -> Check<OperationReservation> {
     Ok(OperationReservation {
         intent: OperationIntent::Submission {
             input: Box::new(Message {
@@ -55,7 +55,7 @@ fn submission(text: String) -> Check<OperationReservation> {
     })
 }
 
-fn reserve(
+pub(super) fn reserve(
     db: &Journal,
     request: &OperationReservation,
     token: u64,
@@ -65,7 +65,7 @@ fn reserve(
     Ok(())
 }
 
-fn prepared_input(
+pub(super) fn prepared_input(
     db: &Journal,
     request: &OperationReservation,
     token: u64,

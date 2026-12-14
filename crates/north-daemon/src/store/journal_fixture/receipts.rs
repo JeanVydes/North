@@ -1,7 +1,4 @@
-//! Fenced protocol reservations only. Reserved is never a host dispatch grant.
-//! This fixture retains even expired records until explicit resource retirement:
-//! expiry cannot safely reclaim a terminal receipt without its pending index.
-
+//! Fenced admission, classification and settlement. Reserved is never a host dispatch grant.
 use super::{Journal, ResultOf, codec, invalid, sql};
 use raep_ports::{
     DurableAdmission, DurableStorageError, OperationIntent, OperationReservation, PendingSubmission,
@@ -9,10 +6,11 @@ use raep_ports::{
 use raep_types::{ResourceRef, Response};
 use rusqlite::{Connection, Row, params, types::ValueRef};
 
+mod expiry;
 mod inputs;
 mod tests;
 
-const MAX_OPERATIONS: usize = 128;
+pub(super) const MAX_OPERATIONS: usize = 128;
 
 /// Bound all receipts before a recovery phase changes any in-flight state.
 pub(super) fn check_bound(tx: &Connection, key: [&str; 3], max: usize) -> ResultOf<()> {
@@ -52,30 +50,8 @@ pub(super) fn prepared(
     inputs::load(tx, key, count)
 }
 
-#[derive(Clone, Copy)]
-enum Kind {
-    Command,
-    Submission,
-}
-
-impl Kind {
-    fn of(intent: &OperationIntent) -> ResultOf<Self> {
-        match intent {
-            OperationIntent::Command => Ok(Self::Command),
-            OperationIntent::Submission { .. } => Ok(Self::Submission),
-            OperationIntent::Invocation { .. } | OperationIntent::RespondInteraction { .. } => {
-                Err(invalid("unsupported journal fixture intent"))
-            }
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Command => "command",
-            Self::Submission => "submission",
-        }
-    }
-}
+mod settlement;
+use settlement::kind::Kind;
 
 impl Journal {
     /// The namespace encloses the structural operation identity. The session
@@ -86,12 +62,13 @@ impl Journal {
         token: u64,
     ) -> ResultOf<DurableAdmission> {
         self.fenced(&reservation.session, token, |tx| {
-            let kind = Kind::of(&reservation.intent)?;
+            let kind = Kind::of(&reservation.intent);
             if reservation.retention_millis <= 0 || reservation.now_millis < 0 {
                 return Err(invalid("invalid receipt time"));
             }
             let key = codec::encode_record(&reservation.key)?;
-            if let Some(found) = self.lookup_operation(tx, reservation, kind, &key)? {
+            expiry::expire(tx, self.key(&reservation.session), reservation)?;
+            if let Some(found) = self.lookup_operation(tx, reservation, &kind, &key)? {
                 return Ok(found);
             }
             if matches!(reservation.key.resource(), ResourceRef::Session(id) if id != &reservation.session) {
@@ -100,8 +77,7 @@ impl Journal {
             if !reservation.allow_effect {
                 return Ok(DurableAdmission::EffectLimit);
             }
-            self.insert_operation(tx, reservation, kind, &key)?;
-            Ok(DurableAdmission::Reserved)
+            self.insert_operation(tx, reservation, &kind, &key)
         })
     }
 
@@ -109,13 +85,13 @@ impl Journal {
         &self,
         tx: &Connection,
         request: &OperationReservation,
-        kind: Kind,
+        kind: &Kind,
         key: &[u8],
     ) -> ResultOf<Option<DurableAdmission>> {
         let [p, s, session] = self.key(&request.session);
         let mut query = tx
             .prepare(
-                "SELECT o.session,o.fingerprint,o.kind,o.state,o.outcome,p.input
+                "SELECT o.session,o.fingerprint,o.kind,o.state,o.outcome,p.input,o.intent_ref
              FROM operations o LEFT JOIN prepared_submissions p USING(principal,scope,op_key)
              WHERE o.principal=? AND o.scope=? AND o.op_key=?",
             )
@@ -125,7 +101,10 @@ impl Journal {
             return Ok(None);
         };
         let found = classify(row, request, kind)?;
-        if found != DurableAdmission::Indeterminate || !request.retry_with_stable_key {
+        if found != DurableAdmission::Indeterminate
+            || !request.retry_with_stable_key
+            || matches!(kind, Kind::Interaction(_))
+        {
             return Ok(Some(found));
         }
         if !request.allow_effect {
@@ -151,36 +130,41 @@ impl Journal {
         &self,
         tx: &Connection,
         request: &OperationReservation,
-        kind: Kind,
+        kind: &Kind,
         key: &[u8],
-    ) -> ResultOf<()> {
+    ) -> ResultOf<DurableAdmission> {
         let [p, s, session] = self.key(&request.session);
         if operation_count(tx, [p, s, session])? >= MAX_OPERATIONS {
             return Err(DurableStorageError::Capacity {
                 max: MAX_OPERATIONS,
             });
         }
+        if matches!(kind, Kind::Interaction(_))
+            && let Err(denial) = super::interactions::claim(tx, [p, s, session], request)?
+        {
+            return Ok(DurableAdmission::InteractionDenied(denial));
+        }
         tx.execute(
-            "INSERT INTO operations(principal,scope,session,op_key,fingerprint,state,kind)
-             VALUES(?,?,?,?,?,'in_flight',?)",
+            "INSERT INTO operations(principal,scope,session,op_key,fingerprint,state,kind,intent_ref)
+             VALUES(?,?,?,?,?,'in_flight',?,?)",
             params![
                 p,
                 s,
                 session,
                 key,
                 request.fingerprint.as_bytes().as_slice(),
-                kind.name()
+                kind.name(),kind.reference()?
             ],
         )
         .map_err(|e| sql(&e))?;
         if let OperationIntent::Submission { input, negotiated } = &request.intent {
             inputs::insert(tx, [p, s], key, request, input, negotiated)?;
         }
-        Ok(())
+        Ok(DurableAdmission::Reserved)
     }
 }
 
-fn same_identity(row: &Row<'_>, request: &OperationReservation, kind: Kind) -> ResultOf<bool> {
+fn same_identity(row: &Row<'_>, request: &OperationReservation, kind: &Kind) -> ResultOf<bool> {
     let session = row.get_ref(0).map_err(|e| sql(&e))?;
     let fingerprint = row.get_ref(1).map_err(|e| sql(&e))?;
     let stored_kind = row.get_ref(2).map_err(|e| sql(&e))?;
@@ -190,17 +174,14 @@ fn same_identity(row: &Row<'_>, request: &OperationReservation, kind: Kind) -> R
                 .as_blob()
                 .map_err(|_| invalid("invalid fingerprint"))?
                 == request.fingerprint.as_bytes()
-            && stored_kind
-                .as_str()
-                .map_err(|_| invalid("invalid operation kind"))?
-                == kind.name(),
+            && &Kind::read(stored_kind, row.get_ref(6).map_err(|e| sql(&e))?)? == kind,
     )
 }
 
 fn classify(
     row: &Row<'_>,
     request: &OperationReservation,
-    kind: Kind,
+    kind: &Kind,
 ) -> ResultOf<DurableAdmission> {
     if !same_identity(row, request, kind)? {
         return Ok(DurableAdmission::Conflict);
@@ -215,7 +196,7 @@ fn classify(
         "terminal" if input == ValueRef::Null => {
             let response =
                 codec::decode_record(outcome.as_blob().map_err(|_| invalid("missing outcome"))?)?;
-            validate_outcome(kind, &response, request)?;
+            kind.validate(&response, &request.session)?;
             Ok(DurableAdmission::Replayed {
                 outcome: Box::new(response),
             })
@@ -231,25 +212,5 @@ fn classify(
             }
         }
         _ => Err(invalid("inconsistent operation state")),
-    }
-}
-
-fn validate_outcome(
-    kind: Kind,
-    response: &Response,
-    request: &OperationReservation,
-) -> ResultOf<()> {
-    match (kind, response) {
-        (Kind::Command, Response::Closed(session)) if session == &request.session => Ok(()),
-        (_, Response::Rejected(_))
-        | (Kind::Submission, Response::Accepted(_))
-        | (
-            Kind::Command,
-            Response::CancellationRequested(_)
-            | Response::Steered(_)
-            | Response::InputReceived(_)
-            | Response::Transferred(_),
-        ) => Ok(()),
-        _ => Err(invalid("receipt does not match its operation")),
     }
 }

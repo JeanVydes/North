@@ -91,6 +91,23 @@ migración de producción. Véase el [diseño propuesto](decision-0006-durable-r
 La prueba del supervisor usa claves de dominio, no un cliente RAEP que
 recupere después del reinicio; esa parte de W13 sigue abierta.
 
+## Conformidad y reinicio RAEP aislados (W13 parcial)
+
+`cargo test --locked -p north-daemon --bin northd store::journal_fixture::port`
+ejecuta la suite de almacenamiento del RAEP fijado y la prueba en dos
+procesos. Una ejecución terminada con el host y el SDK reales deja siete
+eventos y su checkpoint antes de salir sin cierre ordenado. El proceso
+nuevo, que recibe sólo el ID de sesión, rechaza primero el lease ajeno vivo.
+Tras avanzar el reloj de prueba hasta su vencimiento exacto, conserva el
+stream e iguala los siete envelopes tipados con un token mayor; el
+anterior se rechaza. No se llama al puerto de ejecución en el segundo
+proceso y el proveedor SSE local recibe una sola solicitud total.
+
+Se prueba el dispatcher RAEP, no el carrier WebSocket ni la CLI tras ese
+reinicio. Son dos bases desechables y sólo el caso de ejecución terminada.
+No acreditan admisión atómica entre journal y host ni recuperación durante
+inferencia. La composición de producción no anuncia DurableRecovery.
+
 ## Comprobación local de W15
 
 En Linux, la CLI real comprueba el arranque esperado por RAEP con una

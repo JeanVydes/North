@@ -47,16 +47,26 @@ fn decode(input: ValueRef<'_>) -> ResultOf<PendingSubmission> {
     )
 }
 
+pub(super) fn checked(
+    input: ValueRef<'_>,
+    session: &SessionId,
+    key: &raep_core::OperationKey,
+    fingerprint: &raep_core::Fingerprint,
+) -> ResultOf<PendingSubmission> {
+    let pending = decode(input)?;
+    check_session(&pending.key, session)?;
+    if &pending.key != key || &pending.fingerprint != fingerprint {
+        return Err(invalid("prepared identity mismatch"));
+    }
+    Ok(pending)
+}
+
 pub(super) fn matches(input: ValueRef<'_>, request: &OperationReservation) -> ResultOf<bool> {
     if let OperationIntent::Submission {
         input: expected, ..
     } = &request.intent
     {
-        let pending = decode(input)?;
-        check_session(&pending.key, &request.session)?;
-        if pending.key != request.key || pending.fingerprint != request.fingerprint {
-            return Err(invalid("prepared identity mismatch"));
-        }
+        let pending = checked(input, &request.session, &request.key, &request.fingerprint)?;
         Ok(&pending.input == expected.as_ref())
     } else if input == ValueRef::Null {
         Ok(true)

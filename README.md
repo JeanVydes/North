@@ -46,4 +46,4 @@ falta el origen, el prefijo contiene una ejecución visible sin terminar o
 la proyección no cabe, el comando devuelve un error. Necesitas un ID de
 sesión abierta autorizado; `north prompt` sigue cerrando su propia sesión.
 
-Los tests no acreditan persistencia del journal RAEP tras reinicio, recuperación desde un cursor reclamado ni fencing para respuestas de controladores. Esas capacidades no están anunciadas. No se incluyen plugins, otras aplicaciones cliente ni compatibilidad RAEP 1.
+La composición de producción aún no acredita replay durable tras reinicio, recuperación desde un cursor reclamado ni fencing para respuestas de controladores. Esas capacidades no están anunciadas. No se incluyen plugins, otras aplicaciones cliente ni compatibilidad RAEP 1.

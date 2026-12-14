@@ -36,7 +36,7 @@ pub(in super::super) fn load(
     let [p, s, r] = key;
     let mut stmt = tx
         .prepare(
-            "SELECT pending FROM pending_executions
+            "SELECT op_key,pending FROM pending_executions
          WHERE principal=? AND scope=? AND session=? AND execution=?",
         )
         .map_err(|e| sql(&e))?;
@@ -46,13 +46,7 @@ pub(in super::super) fn load(
     let Some(row) = rows.next().map_err(|e| sql(&e))? else {
         return Ok(None);
     };
-    let data = row
-        .get_ref(0)
-        .map_err(|e| sql(&e))?
-        .as_blob()
-        .map_err(|_| invalid("invalid pending record"))?;
-    let value = codec::decode_record(data)?;
-    validate(&value, id, r)?;
+    let value = decode(row, id, r)?;
     Ok(Some(value))
 }
 
@@ -73,13 +67,14 @@ pub(in super::super) fn insert(
     }
     let changed = tx
         .execute(
-            "INSERT INTO pending_executions(principal,scope,session,execution,pending)
-        VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING",
+            "INSERT INTO pending_executions(principal,scope,session,execution,op_key,pending)
+        VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
             params![
                 p,
                 s,
                 r,
                 value.execution_id.as_str(),
+                codec::encode_record(&value.key)?,
                 codec::encode_record(value)?
             ],
         )
@@ -153,24 +148,33 @@ pub(in super::super) fn list(
     }
     let mut stmt = tx
         .prepare(
-            "SELECT execution,pending FROM pending_executions
+            "SELECT op_key,pending,execution FROM pending_executions
         WHERE principal=? AND scope=? AND session=? ORDER BY execution",
         )
         .map_err(|e| sql(&e))?;
     let mut rows = stmt.query(key).map_err(|e| sql(&e))?;
     let mut result = Vec::with_capacity(total);
     while let Some(row) = rows.next().map_err(|e| sql(&e))? {
-        let id = ExecutionId::new(row.get::<_, String>(0).map_err(|e| sql(&e))?)
+        let id = ExecutionId::new(row.get::<_, String>(2).map_err(|e| sql(&e))?)
             .map_err(|_| invalid("invalid execution"))?;
-        let data = row
-            .get_ref(1)
-            .map_err(|e| sql(&e))?
-            .as_blob()
-            .map_err(|_| invalid("invalid pending record"))?;
-        let value = codec::decode_record(data)?;
         let [_, _, session] = key;
-        validate(&value, &id, session)?;
+        let value = decode(row, &id, session)?;
         result.push(value);
     }
     Ok(result)
+}
+
+fn decode(row: &rusqlite::Row<'_>, id: &ExecutionId, session: &str) -> ResultOf<PendingExecution> {
+    let blob = |n: usize| {
+        row.get_ref(n)
+            .map_err(|e| sql(&e))?
+            .as_blob()
+            .map_err(|_| invalid("invalid pending record"))
+    };
+    let value = codec::decode_record(blob(1)?)?;
+    validate(&value, id, session)?;
+    if codec::encode_record(&value.key)? != blob(0)? {
+        return Err(invalid("inconsistent pending operation index"));
+    }
+    Ok(value)
 }

@@ -1119,6 +1119,7 @@ dependencies = [
  "icr",
  "norte",
  "north-runtime",
+ "raep-conformance",
  "raep-core",
  "raep-http",
  "raep-ports",
@@ -1413,6 +1414,21 @@ version = "0.2.0"
 source = "git+https://github.com/JeanVydes/RAEP?rev=b086a9bd4074fc854b6373781d1b818ea224f4bb#b086a9bd4074fc854b6373781d1b818ea224f4bb"
 dependencies = [
  "raep-types",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "raep-conformance"
+version = "0.2.0"
+source = "git+https://github.com/JeanVydes/RAEP?rev=b086a9bd4074fc854b6373781d1b818ea224f4bb#b086a9bd4074fc854b6373781d1b818ea224f4bb"
+dependencies = [
+ "raep-core",
+ "raep-ports",
+ "raep-server",
+ "raep-types",
+ "schemars",
+ "serde",
  "serde_json",
  "thiserror",
 ]

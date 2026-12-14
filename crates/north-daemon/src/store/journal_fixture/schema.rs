@@ -5,7 +5,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, li
 use std::path::Path;
 
 const APPLICATION: i64 = 0x4e52_4a46; // NRJF
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 const DDL: &str = "
 CREATE TABLE clock (
     slot INTEGER PRIMARY KEY CHECK(slot=1),
@@ -31,8 +31,16 @@ CREATE TABLE journal_events (
 CREATE TABLE pending_executions (
     principal TEXT NOT NULL, scope TEXT NOT NULL, session TEXT NOT NULL,
     execution TEXT NOT NULL,
+    op_key BLOB NOT NULL CHECK(length(op_key) BETWEEN 1 AND 16384),
     pending BLOB NOT NULL CHECK(length(pending) BETWEEN 1 AND 98304),
     PRIMARY KEY(principal,scope,session,execution),
+    FOREIGN KEY(principal,scope,session) REFERENCES resources
+) STRICT, WITHOUT ROWID;
+CREATE INDEX pending_operation ON pending_executions(principal,scope,session,op_key);
+CREATE TABLE interaction_ledgers (
+    principal TEXT NOT NULL, scope TEXT NOT NULL, session TEXT NOT NULL,
+    body BLOB NOT NULL CHECK(length(body) BETWEEN 2 AND 98304),
+    PRIMARY KEY(principal,scope,session),
     FOREIGN KEY(principal,scope,session) REFERENCES resources
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE operations (
@@ -40,11 +48,14 @@ CREATE TABLE operations (
     op_key BLOB NOT NULL CHECK(length(op_key) BETWEEN 1 AND 16384),
     fingerprint BLOB NOT NULL CHECK(length(fingerprint)=32),
     state TEXT NOT NULL CHECK(state IN ('in_flight','indeterminate','terminal')),
-    kind TEXT NOT NULL CHECK(kind IN ('command','submission')),
+    kind TEXT NOT NULL CHECK(kind IN ('command','submission','invocation','interaction')),
+    intent_ref BLOB CHECK(length(intent_ref) BETWEEN 1 AND 16384),
     outcome BLOB CHECK(length(outcome) BETWEEN 1 AND 98304),
     recorded_at INTEGER CHECK(recorded_at>=0),
+    CHECK((kind IN ('invocation','interaction'))=(intent_ref IS NOT NULL)),
     CHECK((state='terminal')=(recorded_at IS NOT NULL)),
     CHECK((state='terminal')=(outcome IS NOT NULL)),
+    CHECK(length(op_key)+coalesce(length(intent_ref),0)+coalesce(length(outcome),0)<=126976),
     PRIMARY KEY(principal,scope,op_key),
     FOREIGN KEY(principal,scope,session) REFERENCES resources
 ) STRICT, WITHOUT ROWID;

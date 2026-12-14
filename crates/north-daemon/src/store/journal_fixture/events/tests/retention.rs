@@ -203,11 +203,17 @@ fn recovery_detects_checkpoint_rollback_deletion_and_terminal_resurrection() -> 
     raw.execute("DELETE FROM pending_executions", [])?;
     assert!(matches!(recover(), Err(DurableStorageError::Integrity(_))));
     let encoded = codec::encode_record(&latest)?;
+    let op_key = codec::encode_record(&latest.key)?;
     let restore = || {
         raw.execute(
-            "INSERT INTO pending_executions(principal,scope,session,execution,pending)
-        VALUES('local','test',?,?,?)",
-            params![case.id.as_str(), latest.execution_id.as_str(), encoded],
+            "INSERT INTO pending_executions(principal,scope,session,execution,op_key,pending)
+        VALUES('local','test',?,?,?,?)",
+            params![
+                case.id.as_str(),
+                latest.execution_id.as_str(),
+                op_key,
+                encoded
+            ],
         )
     };
     restore()?;

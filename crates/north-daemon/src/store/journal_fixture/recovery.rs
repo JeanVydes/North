@@ -1,7 +1,7 @@
 //! Read one typed recovery snapshot and reclassify unfinished operations
 //! atomically. No host execution or durable capability is activated here.
 
-use super::{Journal, ResultOf, events, invalid, receipts, session, sql};
+use super::{Journal, ResultOf, events, interactions, invalid, receipts, session, sql};
 use raep_ports::{DurableStorageError, JournalEntry, JournalRecovery, PendingExecution};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,6 +23,7 @@ impl Journal {
         self.fenced(&id, token, |tx| {
             let key = self.key(&id);
             receipts::check_bound(tx, key, max_operations)?;
+            interactions::check_bound(tx, key, max_operations)?;
             let pending_submissions = receipts::prepared(tx, key, max_operations)?;
             let pending_executions = events::pending::list(tx, key, max_operations)?;
             self.stream_in(tx, &id)?;

@@ -1,4 +1,4 @@
-//! Isolated synchronous RAEP journal experiments; not a port implementation.
+//! Disposable SQLite backing for the pinned RAEP storage conformance suite.
 //! Only disposable test databases accept synthetic session IDs without host
 //! rows. No production migration, ownership grant or recovery capability.
 //! Callers never receive a live transaction or hold one across a future.
@@ -11,7 +11,9 @@ use std::{path::Path, sync::Mutex};
 
 mod codec;
 mod events;
+mod interactions;
 mod lease;
+mod port;
 mod receipts;
 mod recovery;
 mod schema;
@@ -124,6 +126,7 @@ impl Journal {
             for statement in [
                 "DELETE FROM journal_events WHERE principal=? AND scope=? AND session=?",
                 "DELETE FROM pending_executions WHERE principal=? AND scope=? AND session=?",
+                "DELETE FROM interaction_ledgers WHERE principal=? AND scope=? AND session=?",
                 "DELETE FROM operations WHERE principal=? AND scope=? AND session=?",
                 "UPDATE resources SET stream=NULL,high_water=X'0000000000000000'
                  WHERE principal=? AND scope=? AND session=?",

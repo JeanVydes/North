@@ -47,7 +47,7 @@ fn over_budget_negotiation_leaves_the_key_free() -> Check {
 }
 
 #[test]
-fn unsupported_invocation_cannot_fall_back_to_command() -> Check {
+fn invocation_cannot_fall_back_to_command() -> Check {
     let dir = tempfile::tempdir()?;
     let db = database(&dir.path().join("db"))?;
     let request = command()?;
@@ -63,16 +63,25 @@ fn unsupported_invocation_cannot_fall_back_to_command() -> Check {
         },
         ..request.clone()
     };
-    assert!(matches!(
-        db.reserve_operation(&invocation, token),
-        Err(DurableStorageError::Integrity(_))
-    ));
-    reserve(&db, &request, token, &Reserved)?;
+    reserve(&db, &invocation, token, &Reserved)?;
+    reserve(&db, &request, token, &Conflict)?;
+    assert!(
+        db.settle_operation(
+            &request.session,
+            &request.key,
+            &request.fingerprint,
+            &Response::Closed(request.session.clone()),
+            1000,
+            token
+        )
+        .is_err()
+    );
+    reserve(&db, &invocation, token, &InFlight)?;
     Ok(())
 }
 
 #[test]
-fn seeded_terminal_remains_replayable_at_saturation_and_past_retention() -> Check {
+fn seeded_terminal_remains_replayable_at_saturation_until_strict_expiry() -> Check {
     let dir = tempfile::tempdir()?;
     let db = database(&dir.path().join("db"))?;
     let mut request = command()?;
@@ -81,7 +90,7 @@ fn seeded_terminal_remains_replayable_at_saturation_and_past_retention() -> Chec
         .fencing_token;
     reserve(&db, &request, token, &Reserved)?;
     // Seed an exact typed outcome solely to exercise the lookup path.
-    // Settlement, interaction claims and expiry are not tested here.
+    // Settlement and interaction claims are not tested here.
     let reply = Response::Closed(request.session.clone());
     db.fenced(&request.session, token, |tx| {
         assert_eq!(
@@ -98,7 +107,7 @@ fn seeded_terminal_remains_replayable_at_saturation_and_past_retention() -> Chec
         Ok(())
     })?;
     request.allow_effect = false;
-    request.now_millis = i64::MAX;
+    request.now_millis = 101;
     request.retry_with_stable_key = true;
     reserve(
         &db,
@@ -110,5 +119,10 @@ fn seeded_terminal_remains_replayable_at_saturation_and_past_retention() -> Chec
     )?;
     request.fingerprint = Fingerprint::new([9; 32]);
     reserve(&db, &request, token, &Conflict)?;
+    request.now_millis = 102;
+    reserve(&db, &request, token, &EffectLimit)?;
+    request.allow_effect = true;
+    reserve(&db, &request, token, &Reserved)?;
+    reserve(&db, &request, token, &InFlight)?;
     Ok(())
 }
