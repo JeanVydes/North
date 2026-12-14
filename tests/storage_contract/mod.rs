@@ -1,5 +1,9 @@
-//! Shared behavioral oracle; also compiled by the durable adapter tests.
+//! Shared storage behavioral oracle, compiled against only public contracts.
+//! Mount this module in each adapter test with its published Norte SDK crate
+//! in scope as `scenario_sdk`. Do not fork backend expectations.
 use std::num::NonZeroUsize;
+
+use super::scenario_sdk::{StreamEvent, Usage};
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -66,7 +70,45 @@ pub fn assert_store_contract<S: Store>(store: &S) -> Check {
         store.create(&alice, &key, &fp, &session),
         Err(StoreError::Conflict)
     ));
-    reconcile(store, &alice, &bob)
+    reconcile(store, &alice, &bob)?;
+    assert_exact_identity(store)
+}
+
+fn assert_exact_identity<S: Store>(store: &S) -> Check {
+    // Domain identifiers compare exact bytes, not collated text.
+    for (left, right) in [("Case", "case"), ("caf\u{e9}", "cafe\u{301}")] {
+        let who = owner(left)?;
+        let other_scope = owner(right)?;
+        let other_principal = Owner::new(PrincipalId::new("Reader")?, who.scope().clone());
+        let session = SessionId::new(left)?;
+        let other_session = SessionId::new(right)?;
+        for name in [&session, &other_session] {
+            let key = RequestKey::new(name.as_str())?;
+            let fp = Fingerprint::new("exact")?;
+            assert_eq!(store.create(&who, &key, &fp, name)?, *name);
+        }
+        let scoped = request(Some(session.clone()), left, "exact", left)?;
+        let unscoped = request(None, left, "exact", right)?;
+        let other_key = request(None, right, "exact", "different-request")?;
+        for req in [&scoped, &unscoped, &other_key] {
+            assert_eq!(store.receipt(&who, req)?, None);
+            assert_eq!(
+                store.admit(&who, req)?,
+                Admission::Fresh(req.execution().clone())
+            );
+        }
+        for req in [&scoped, &unscoped, &other_key] {
+            assert_eq!(store.receipt(&who, req)?, Some(req.execution().clone()));
+        }
+        assert!(store.belongs_to_session(&who, scoped.execution(), &session)?);
+        assert!(!store.belongs_to_session(&who, scoped.execution(), &other_session)?);
+        assert!(!store.belongs_to_session(&who, unscoped.execution(), &session)?);
+        for outsider in [&other_scope, &other_principal] {
+            assert_hidden(store, outsider, &session, &scoped)?;
+            assert_eq!(store.receipt(outsider, &unscoped)?, None);
+        }
+    }
+    Ok(())
 }
 
 fn assert_hidden<S: Store>(
@@ -125,8 +167,6 @@ fn assert_replay<S: Store>(
     ));
     Ok(())
 }
-
-use super::{StreamEvent, Usage};
 
 fn race_and_settle<S: Store>(store: &S, owner: &Owner, id: &ExecutionId) -> Check {
     let first = Snapshot::admitted();

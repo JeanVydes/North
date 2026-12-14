@@ -2,7 +2,7 @@
 use std::error::Error as StdError;
 use std::process::Command;
 
-use norte::{StreamEvent, Usage};
+use norte::{self as scenario_sdk, StreamEvent, Usage};
 use north_runtime::{Change, Outcome, PrincipalId, ScopeId, State, recover};
 
 use super::*;
@@ -135,7 +135,7 @@ fn failure_of_observation_rolls_back_dispatch() -> Check {
     Ok(())
 }
 
-#[path = "../../../north-runtime/tests/contract/mod.rs"]
+#[path = "../../../../tests/storage_contract/mod.rs"]
 mod contract;
 
 #[test]
