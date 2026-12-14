@@ -1,21 +1,34 @@
 """Check source and architectural boundaries in Cargo's actual resolved graph."""
 import collections
 import json
+from pathlib import Path
 import subprocess
 import sys
+import tomllib
 
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 NORTE_REV = "0.1.0"
 RAEP_REV = "b086a9bd4074fc854b6373781d1b818ea224f4bb"
 ICR_REV = "5d4c7980015c3b5730c408bcea0feebfc9ebddf2"
+RAEP_SOURCE = f"git+https://github.com/JeanVydes/RAEP?rev={RAEP_REV}#{RAEP_REV}"
+ICR_SOURCE = f"git+https://github.com/JeanVydes/ICR?rev={ICR_REV}#{ICR_REV}"
+WORKSPACE = {"north-runtime", "north-cli", "north-daemon"}
+
+
+def lint_inheritance(manifest):
+    """Cargo doesn't include the lint inheritance flag in its resolved graph."""
+    with Path(manifest).open("rb") as stream:
+        policy = tomllib.load(stream).get("lints")
+    if policy == {"workspace": True}:
+        return []
+    return [f"{manifest}: expected [lints] with workspace = true"]
 
 
 def check(graph):
     errors = []
     packages = {pkg["id"]: pkg for pkg in graph["packages"]}
     members = {packages[key]["name"]: key for key in graph["workspace_members"]}
-    expected = {"north-runtime", "north-cli", "north-daemon"}
-    if set(members) != expected:
+    if set(members) != WORKSPACE:
         errors.append("Workspace must contain exactly runtime, CLI and daemon")
     nodes = {node["id"]: node for node in graph["resolve"]["nodes"]}
 
@@ -39,9 +52,9 @@ def check(graph):
             families[name] += 1
             if source != REGISTRY or package["version"] != NORTE_REV:
                 errors.append(f"{name}: must resolve once to crates.io {NORTE_REV}")
-        if name.startswith("raep-") and not (source or "").endswith(f"#{RAEP_REV}"):
+        if name.startswith("raep-") and source != RAEP_SOURCE:
             errors.append(f"{name}: unexpected published/working RAEP source")
-        if name == "icr" and not (source or "").endswith(f"#{ICR_REV}"):
+        if name == "icr" and source != ICR_SOURCE:
             errors.append("ICR source must match the verified registry contract")
     if not families["norte"] or any(count != 1 for count in families.values()):
         errors.append("Missing or duplicate SDK package identity")
@@ -62,7 +75,12 @@ def check(graph):
 
 if __name__ == "__main__":
     cmd = ["cargo", "metadata", "--locked", "--format-version", "1", *sys.argv[1:]]
-    problems = check(json.loads(subprocess.check_output(cmd)))
+    resolved = json.loads(subprocess.check_output(cmd))
+    problems = check(resolved)
+    members = set(resolved["workspace_members"])
+    for package in resolved["packages"]:
+        if package["id"] in members:
+            problems.extend(lint_inheritance(package["manifest_path"]))
     if problems:
         sys.exit("\n".join(problems))
     print("PASS: one registral Norte SDK, reviewed RAEP/ICR identities, isolated CLI/runtime")

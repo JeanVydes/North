@@ -1,10 +1,24 @@
 //! Observation does not own execution, and missing task ownership is explicit.
 
-use north_runtime::{Cursor, ExecutionId, Observation, Owner, State, Store};
+use north_runtime::{Cursor, ExecutionId, Observation, Owner, Snapshot, State, Store};
 
 use super::{Supervised, SupervisionError, Supervisor};
 
 impl Supervisor {
+    /// Read only the current state of an execution belonging to an open session.
+    /// The adapter must establish attachment membership before calling this path.
+    pub(crate) async fn open_session_snapshot(
+        &self,
+        owner: &Owner,
+        id: &ExecutionId,
+    ) -> Supervised<Snapshot> {
+        self.shared.authorize(owner)?;
+        let (caller, target) = (owner.clone(), id.clone());
+        self.shared
+            .access(move |store| store.open_session_snapshot(&caller, &target))
+            .await
+    }
+
     pub(crate) async fn next(
         &self,
         owner: &Owner,

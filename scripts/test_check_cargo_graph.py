@@ -1,17 +1,19 @@
 """Regression fixtures for false negatives in the source/closure checker."""
 
 import copy
+from pathlib import Path
+import tempfile
 import unittest
 
-from check_cargo_graph import check, ICR_REV, REGISTRY, RAEP_REV
+from check_cargo_graph import ICR_SOURCE, RAEP_SOURCE, REGISTRY, check, lint_inheritance
 
 
 def graph():
     references = {
         "north-cli": None, "north-runtime": None, "north-daemon": None,
         "norte": REGISTRY, "norte-types": REGISTRY,
-        "raep-client": f"git+https://github.com/JeanVydes/RAEP#{RAEP_REV}",
-        "icr": f"git+https://github.com/JeanVydes/ICR#{ICR_REV}",
+        "raep-client": RAEP_SOURCE,
+        "icr": ICR_SOURCE,
         "codec-check": REGISTRY,
     }
     edges = {"north-cli": ["raep-client", "codec-check"],
@@ -36,6 +38,24 @@ class CargoGraphTest(unittest.TestCase):
         invalid = copy.deepcopy(clean)
         next(p for p in invalid["packages"] if p["id"] == "norte-types")["source"] = "git+Norte"
         self.assertTrue(any("crates.io" in item for item in check(invalid)))
+
+    def test_expected_git_object_does_not_authorize_another_repository(self):
+        for name in ("raep-client", "icr"):
+            with self.subTest(package=name):
+                altered = graph()
+                package = next(p for p in altered["packages"] if p["id"] == name)
+                package["source"] = package["source"].replace("JeanVydes", "unreviewed-owner")
+                self.assertEqual(1, len(check(altered)))
+
+    def test_workspace_lint_inheritance_cannot_be_omitted_or_switched_off(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            manifest = Path(temporary) / "Cargo.toml"
+            for contents in ("[package]\n", "[lints]\nworkspace = false\n",
+                             '[lints.rust]\nunsafe_code = "allow"\n'):
+                manifest.write_text(contents, encoding="utf-8")
+                self.assertEqual(1, len(lint_inheritance(manifest)))
+            manifest.write_text("[lints]\nworkspace = true\n", encoding="utf-8")
+            self.assertEqual([], lint_inheritance(manifest))
 
     def test_transitive_aliased_build_edge(self):
         invalid = graph()

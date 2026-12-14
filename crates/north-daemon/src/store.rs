@@ -1,6 +1,6 @@
 //! Synchronous transactional storage for one daemon's domain state.
 //! Only called on blocking workers. RAEP delivery and ACK state live elsewhere.
-use std::{fs::File, num::NonZeroUsize, sync::Mutex};
+use std::{num::NonZeroUsize, sync::Mutex};
 
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
@@ -16,7 +16,8 @@ mod tests;
 /// Exclusive cooperative lease lives at least as long as the connection.
 pub(crate) struct SqliteStore {
     connection: Mutex<Connection>,
-    _lease: File,
+    // Declaration order keeps the lease alive through connection destruction.
+    _lease: schema::DatabaseLease,
 }
 
 /// Diagnostics never display prompts, results, or scoped identifiers.
@@ -43,6 +44,22 @@ fn sql(error: rusqlite::Error) -> StoreError<Error> {
 }
 
 impl SqliteStore {
+    /// RAEP already proved membership in the authenticated attachment. The
+    /// parent is immutable. Order this read against close at the first SELECT;
+    /// state and usage come from that same snapshot, never from observation bodies.
+    pub(crate) fn open_session_snapshot(
+        &self,
+        owner: &Owner,
+        execution: &ExecutionId,
+    ) -> ResultOf<Snapshot> {
+        self.transaction(TransactionBehavior::Deferred, |db| {
+            if open_parent(db, owner, execution)?.is_none() {
+                return Err(StoreError::Missing);
+            }
+            records::load(db, owner, execution)
+        })
+    }
+
     fn transaction<T>(
         &self,
         behavior: TransactionBehavior,
@@ -57,6 +74,31 @@ impl SqliteStore {
         tx.commit().map_err(sql)?;
         Ok(result)
     }
+}
+
+fn open_parent(
+    db: &Connection,
+    owner: &Owner,
+    execution: &ExecutionId,
+) -> ResultOf<Option<SessionId>> {
+    let parent: Option<String> = db
+        .query_row(
+            "SELECT e.session FROM executions e
+         JOIN sessions s USING(principal, scope, session)
+         WHERE e.principal=? AND e.scope=? AND e.execution=? AND s.closed=0",
+            params![
+                owner.principal().as_str(),
+                owner.scope().as_str(),
+                execution.as_str()
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql)?;
+    parent
+        .map(SessionId::new)
+        .transpose()
+        .map_err(|_| StoreError::Corrupt)
 }
 
 fn exists(db: &Connection, owner: &Owner, session: &SessionId) -> ResultOf<bool> {
@@ -178,12 +220,7 @@ impl Store for SqliteStore {
         session: &SessionId,
     ) -> ResultOf<bool> {
         self.transaction(TransactionBehavior::Deferred, |db| {
-            if !exists(db, owner, session)? { return Ok(false); }
-            db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM executions WHERE principal=? AND scope=? AND execution=? AND session=?)",
-                params![owner.principal().as_str(), owner.scope().as_str(), execution.as_str(), session.as_str()],
-                |r| r.get(0),
-            ).map_err(sql)
+            Ok(open_parent(db, owner, execution)?.as_ref() == Some(session))
         })
     }
 

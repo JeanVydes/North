@@ -13,12 +13,24 @@ const VERSION: i64 = 1;
 // The main file alone, excluding SQLite's transient rollback journal.
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
+/// Release explicitly as well as closing: a concurrent fork can temporarily
+/// retain the same open file description even with close-on-exec.
+pub(super) struct DatabaseLease(File);
+
+impl Drop for DatabaseLease {
+    fn drop(&mut self) {
+        // No database connection remains. Closing the handle is still the OS
+        // fallback for unlock failure; an uncleared lease fails future opens closed.
+        let _unlock = self.0.unlock();
+    }
+}
+
 impl SqliteStore {
     /// The composition root supplies a path under a private, trusted directory.
     /// Open once before serving. The file lease spans recovery and all work.
     pub(crate) fn open(path: &Path) -> Result<Self, Error> {
         let lease = lock(path)?;
-        if lease.metadata()?.len() > MAX_FILE_BYTES {
+        if lease.0.metadata()?.len() > MAX_FILE_BYTES {
             return Err(Error::Incompatible);
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -51,7 +63,7 @@ impl SqliteStore {
     }
 }
 
-fn lock(path: &Path) -> Result<File, Error> {
+fn lock(path: &Path) -> Result<DatabaseLease, Error> {
     if !path.is_absolute() || path.try_exists()? && !path.symlink_metadata()?.is_file() {
         return Err(Error::InvalidPath);
     }
@@ -78,7 +90,7 @@ fn lock(path: &Path) -> Result<File, Error> {
         }
     }
     file.try_lock()?;
-    Ok(file)
+    Ok(DatabaseLease(file))
 }
 
 fn initialize(db: &Connection) -> Result<(), Error> {
@@ -115,5 +127,23 @@ fn initialize(db: &Connection) -> Result<(), Error> {
         }
         _ => return Err(Error::Incompatible),
     }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn owner_releases_lease_even_if_the_open_description_still_has_a_duplicate()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("state");
+    let lease = lock(&path)?;
+    // On Linux, dup and fork both keep the same flock open description.
+    let duplicate = lease.0.try_clone()?;
+    assert!(matches!(lock(&path), Err(Error::Lease(_))));
+    drop(lease);
+    let reopened = lock(&path)?;
+    drop(duplicate);
+    assert!(matches!(lock(&path), Err(Error::Lease(_))));
+    drop(reopened);
     Ok(())
 }

@@ -100,7 +100,27 @@ def wait_for_text(pipe, expected):
     return output
 
 
-def verify(target, icr):
+def execution_status(origin, model):
+    witness = subprocess.run(
+        ["cargo", "test", "--locked", "--offline", "-p", "north-cli", "--test",
+         "status_wire", "--", "--ignored", "--exact", "execution_status_over_real_daemon"],
+        cwd=ROOT, env=os.environ | {
+            "NORTH_TEST_STATUS_ORIGIN": origin,
+            "NORTH_TEST_STATUS_BEARER": TOKEN,
+            "CARGO_TERM_COLOR": "never",
+        }, capture_output=True, text=True, timeout=90,
+    )
+    assert witness.returncode == 0, (witness.stdout, witness.stderr)
+    assert "test execution_status_over_real_daemon ... ok" in witness.stdout, witness.stdout
+    path, auth, request = ProviderPeer.calls.get_nowait()
+    assert path == "/chat/completions" and auth == f"Bearer {KEY}", path
+    assert request["model"] == model and request["stream"] is True
+    assert request["messages"][-1]["content"] == "status witness"
+    assert ProviderPeer.calls.empty(), "typed queries reached the provider"
+    print("PASS: real RAEP discovery and execution snapshot, one provider request")
+
+
+def verify(target, icr, status_peer=False):
     provider, model, selection = provider_selection(icr)
     peer = ThreadingHTTPServer(("127.0.0.1", 0), ProviderPeer)
     server = threading.Thread(target=peer.serve_forever, daemon=True)
@@ -161,6 +181,8 @@ def verify(target, icr):
                     assert request["model"] == model and request["stream"] is True
                     assert request["messages"][-1]["content"] == "orientation"
                     assert ProviderPeer.calls.empty(), "observed a duplicate inference"
+                    if status_peer:
+                        execution_status(origin, model)
                 finally:
                     if process.poll() is None:
                         process.send_signal(signal.SIGTERM)
@@ -171,6 +193,7 @@ def verify(target, icr):
                             process.wait()
                             raise
                 assert process.returncode == 0, logs.read_text()
+                assert ProviderPeer.calls.empty(), "provider called during drain"
             with sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True) as audit:
                 assert audit.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                 assert audit.execute("PRAGMA user_version").fetchone() != (0,)
@@ -186,5 +209,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", type=Path, default=Path("target/debug"))
     parser.add_argument("--icr", action="store_true")
+    parser.add_argument("--status-peer", action="store_true")
     args = parser.parse_args()
-    verify(args.target.resolve(), args.icr)
+    verify(args.target.resolve(), args.icr, args.status_peer)

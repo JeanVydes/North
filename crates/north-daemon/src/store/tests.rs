@@ -6,6 +6,8 @@ use north_runtime::{Change, Delta, Outcome, PrincipalId, ScopeId, State, Usage, 
 
 use super::*;
 
+mod scope;
+
 type Check<T = ()> = Result<T, Box<dyn StdError>>;
 
 fn owner() -> Check<Owner> {

@@ -55,7 +55,7 @@ impl Host {
         !self.stopping.load(Ordering::Acquire)
     }
 
-    fn check(&self, principal: &Principal) -> Result<(), RuntimeError> {
+    pub(super) fn check(&self, principal: &Principal) -> Result<(), RuntimeError> {
         if self.accepting() && principal == &self.principal {
             Ok(())
         } else {

@@ -3,6 +3,7 @@
 mod access;
 mod host;
 mod observe;
+mod operations;
 
 use access::Access;
 use axum::{
@@ -12,7 +13,7 @@ use axum::{
     response::Response,
 };
 pub(crate) use host::Host;
-use raep_server::{OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig};
+use raep_server::{ProtocolServer, RuntimeBinding, ServerConfig};
 use std::{future::Future, num::NonZeroUsize, sync::Arc};
 use tokio::net::TcpListener;
 
@@ -21,6 +22,10 @@ use tokio::net::TcpListener;
 pub(crate) enum WireError {
     #[error("RAEP requires a loopback listener and an explicit bearer")]
     InvalidEndpoint,
+    #[error("invalid operation identity")]
+    OperationId(#[from] raep_types::IdentifierError),
+    #[error("could not install typed operation")]
+    Operation(#[from] raep_server::OperationError),
     #[error("invalid RAEP limits")]
     Limits(#[from] raep_server::ConfigError),
     #[error("invalid RAEP adapter: {0}")]
@@ -63,7 +68,8 @@ pub(crate) async fn serve(
     if !listener.local_addr()?.ip().is_loopback() {
         return Err(WireError::InvalidEndpoint);
     }
-    let access = Access::new(bearer, host.clone())?;
+    let (operations, status) = operations::register(host.clone())?;
+    let access = Access::new(bearer, host.clone(), status)?;
     let runtime = RuntimeBinding::new(
         host.clone(),
         host.clone(),
@@ -71,7 +77,7 @@ pub(crate) async fn serve(
         host.clone(),
         host.clone(),
         host.clone(),
-        OperationRegistry::new(0, 16_384, 16_384),
+        operations,
     );
     let server = ProtocolServer::with_runtime(limits(), runtime)?;
     let state =
