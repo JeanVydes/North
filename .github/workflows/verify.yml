@@ -53,6 +53,7 @@ jobs:
       - name: Validate exact workspace
         env:
           NORTH_CHECK_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          NORTH_TEST_SQLITE_ATTESTED: "1"
           NORTH_CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         shell: bash
         run: |
@@ -62,6 +63,7 @@ jobs:
           for engine in sqlite postgres mysql; do
             grep -Fxq -- "test conformance::${engine}_shared_public_store_contract ... ok" "$report"
           done
+          grep -Fxq -- 'test store::tests::compatibility::native_payloads_survive_independent_reopen ... ok' "$report"
           for witness in refuses_legacy_and_runs_sealed_fresh_store hot_journal_recovers_committed_bytes; do
             grep -Fxq -- "test sqlite_open::tests::secure_profile_${witness} ... ok" "$report"
           done
