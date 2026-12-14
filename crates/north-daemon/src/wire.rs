@@ -1,6 +1,8 @@
 //! Loopback RAEP 2 endpoint. The caller owns execution shutdown and its deadline.
 
 mod access;
+#[cfg(test)]
+mod authority;
 mod host;
 mod observe;
 mod operations;
