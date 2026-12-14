@@ -1,5 +1,6 @@
 //! Bounded supervision over host-owned persistence and Norte SDK inference.
 
+mod cancellation;
 mod dispatcher;
 mod execution;
 mod observe;
@@ -46,6 +47,12 @@ pub enum SupervisionError<E> {
     /// The supervisor no longer accepts queued submissions.
     #[error("the supervisor is closed")]
     Closed,
+    /// The cancellation task was not registered because its capacity is exhausted.
+    #[error("cancellation capacity exhausted before registration")]
+    CancellationLimit,
+    /// The cancellation task was not registered because shutdown closed its gate.
+    #[error("cancellation unavailable during shutdown")]
+    CancellationClosed,
     /// The outcome cannot be confirmed; do not assume no effect.
     #[error("the outcome is indeterminate")]
     Unknown,
@@ -100,6 +107,7 @@ struct Shared<S> {
     changed: Notify,
     active: Mutex<HashMap<ExecutionId, CancellationToken>>,
     capacity: Arc<Semaphore>,
+    cancellations: cancellation::CancellationTasks,
 }
 
 impl<S: Store + Send + Sync + 'static> Shared<S> {
@@ -162,7 +170,8 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
     /// Reconcile bounded unfinished work, then start one dispatch owner.
     ///
     /// Call from a Tokio runtime with exclusive ownership of this store scope.
-    /// Capacity bounds queued and admitted work, not the number of observers.
+    /// Capacity independently bounds generation work and in-flight cancellations,
+    /// not the number of observers.
     /// Cancel `stop` and await the worker to shut down. Dropping the join
     /// handle alone does not stop the worker.
     ///
@@ -187,6 +196,7 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             changed: Notify::new(),
             active: Mutex::new(HashMap::new()),
             capacity: Arc::new(Semaphore::new(capacity.get())),
+            cancellations: cancellation::CancellationTasks::new(capacity, stop.clone()),
         });
         let owner = owner.clone();
         shared

@@ -45,6 +45,11 @@ Independent audits of North found three issues that influence the design:
   mutations and their follow-up under a retained lifecycle owner.
   Receipt and observation reads must not exhaust permits needed for
   settlement. An expired shutdown deadline is not proof of quiescence.
+  North now retains accepted cancellation work through commit and signaling
+  with a bounded, separately tracked slot. Dispatcher admission does not
+  consume that slot. Shutdown closes registration and waits for accepted
+  cancellation work, which does not imply all requests succeeded or that
+  an adapter stalled in I/O can be forced to stop.
 - The current revision check and session admission versus close rely on
   the SQLite immediate transaction plus exclusive writer lease. The
   relational cut needs an update guarded by scope, expected revision,

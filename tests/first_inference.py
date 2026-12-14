@@ -165,7 +165,15 @@ def usage_row(db):
 def await_committed_usage(db, process):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline and process.poll() is None:
-        row = usage_row(db)
+        try:
+            row = usage_row(db)
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                raise
+            # An audit read can overlap a commit's exclusive lock. Only retry
+            # in this bounded wait, not while verifying reopened state below.
+            time.sleep(0.01)
+            continue
         if row and row[4] and json.loads(row[4]) == EXPECTED_USAGE:
             assert row[3] == "active", "held stream unexpectedly settled before EOF"
             assert row[1] == row[2] and row[2] > 1
