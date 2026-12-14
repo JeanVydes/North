@@ -18,7 +18,7 @@ async fn observe(
     .await
 }
 
-fn initial_usage() -> Check<Usage> {
+pub(super) fn initial_usage() -> serde_json::Result<Usage> {
     let mut usage: Usage =
         serde_json::from_str(r#"{"vendor":{"future":{"buckets":[0,{"opaque":"retained"}]}}}"#)?;
     usage.input_tokens = Some(u64::MAX);

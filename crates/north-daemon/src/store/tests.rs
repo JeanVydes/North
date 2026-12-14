@@ -6,6 +6,8 @@ use norte as scenario_sdk;
 use north_runtime::{Change, Outcome, PrincipalId, ScopeId, State, Store, recover};
 
 use super::*;
+#[cfg(all(target_os = "linux", feature = "seaorm-sqlite"))]
+mod compatibility;
 mod native;
 
 type Check<T = ()> = Result<T, Box<dyn StdError>>;
