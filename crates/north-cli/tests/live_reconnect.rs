@@ -2,6 +2,8 @@
 
 #[path = "live_reconnect/authority.rs"]
 mod authority;
+#[path = "live_reconnect/restart.rs"]
+mod restart;
 
 use raep_client::{Client, Delivery};
 use raep_net::{Endpoint, NetworkCarrier};
@@ -247,6 +249,7 @@ async fn witness() -> Result<(), Box<dyn Error>> {
     let (mut first, binding) = authority::replace(&endpoint, first, binding).await?;
     let old_connection = first.handshake().welcome.connection.clone();
     let (cursor, execution, unconfirmed) = submit_and_checkpoint(&mut first, &binding).await?;
+    restart::save(&binding, &cursor)?;
     detach_after_ack(&mut first, &binding).await?;
     first.shutdown().await?;
     drop(first);

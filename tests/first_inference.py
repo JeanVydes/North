@@ -267,6 +267,7 @@ def reject_unsealed_secure_database(target, root, config, env):
 
 
 def verify_live_reconnect(target, root, settings, db, env, model):
+    env = env | {"NORTH_WITNESS_CHECKPOINT": str(root / "volatile-cursor")}
     release = root / "continue-sse"
     command = ["cargo", "test", "--locked", "-p", "north-cli", "--test", "live_reconnect"]
     subprocess.run([*command, "--no-run"], cwd=ROOT, check=True, timeout=300)
@@ -294,8 +295,20 @@ def verify_live_reconnect(target, root, settings, db, env, model):
         assert (path, auth, request["model"]) == ("/chat/completions", f"Bearer {KEY}", model)
         assert request["messages"][-1]["content"] == "live reconnect"
         assert ProviderPeer.calls.empty(), "reconnection caused a second inference"
-        assert usage_row(db)[3] == "completed"
-    print("PASS: live RAEP resume, reclaimed origin rejected, one provider request")
+        before = usage_row(db)
+        assert before[3] == "completed"
+    with daemon(target, root, settings, env, "restart-observe.log") as (process, origin):
+        result = subprocess.run(
+            [*command, "--", "--ignored", "--exact", "restart::stale_cursor"],
+            cwd=ROOT, env=env | {"NORTH_WITNESS_ORIGIN": origin},
+            check=True, timeout=30, text=True, stdout=subprocess.PIPE,
+        )
+        assert "test restart::stale_cursor ... ok" in result.stdout, result.stdout
+        process.terminate()
+        assert process.wait(timeout=10) == 0
+    assert usage_row(db) == before, "observe after restart changed the execution"
+    assert ProviderPeer.calls.empty(), "observe after restart triggered provider I/O"
+    print("PASS: live RAEP resume, reclaimed origin rejected, stale cursor rejected after restart, one provider request")
 
 
 def immediately_term_ready_daemon(target, root, settings, env):
