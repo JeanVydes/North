@@ -4,10 +4,10 @@ use raep_client::{Client, Delivery};
 use raep_net::{Endpoint, NetworkCarrier};
 use raep_types::{
     AdvertisedCapability, AgentId, AttachAccess, AttachMode, AttachRequest, Attachment, ClientId,
-    Content, ContentPart, Envelope, Event, ExecutionId, ExecutionLifecycle, ExecutionObservation,
-    ExecutionObservationPayload, ExecutionOutcome, Frame, FrameId, InvocationId, Message,
-    MessageId, Negotiate, Request, Response, SessionTarget, StandardCapability, StreamPosition,
-    SubmitRequest,
+    Content, ContentPart, DetachRequest, Envelope, ErrorCode, Event, ExecutionId,
+    ExecutionLifecycle, ExecutionObservation, ExecutionObservationPayload, ExecutionOutcome, Frame,
+    FrameId, InvocationId, Message, MessageId, Negotiate, Request, Response, SessionTarget,
+    StandardCapability, StandardErrorCode, StreamPosition, SubmitRequest,
 };
 use std::{error::Error, time::Duration};
 
@@ -120,7 +120,7 @@ async fn expect_replay(
 async fn expect_settlement(
     client: &mut Client<NetworkCarrier>,
     execution: &ExecutionId,
-) -> TestResult<()> {
+) -> TestResult<u64> {
     for sequence in 3..=16 {
         let item = client.receive().await?.ok_or("observation stopped")?;
         assert_eq!(item.delivery, Delivery::Deliver { sequence });
@@ -138,11 +138,83 @@ async fn expect_settlement(
                     ..
                 })
             ));
-            return Ok(());
+            return Ok(sequence);
         }
         client.confirm_processed(&item)?;
     }
     Err("execution did not settle within the witness bound".into())
+}
+
+// An ACK has no positive response. Wait for the later ordered Detach
+// response on the same carrier so closure cannot cancel the queued ACK.
+async fn detach_after_ack(
+    client: &mut Client<NetworkCarrier>,
+    binding: &Attachment,
+) -> TestResult<()> {
+    let id = client
+        .send(request(Request::Detach(DetachRequest {
+            attachment: binding.attachment.clone(),
+        })))
+        .await?;
+    for _ in 0..16 {
+        let item = client.receive().await?.ok_or("no Detach response")?;
+        match item.frame {
+            Frame::Event(_) => {}
+            Frame::Response(response) => {
+                assert_eq!(response.header.metadata.request, id);
+                assert_eq!(
+                    response.message,
+                    Response::Detached(binding.attachment.clone())
+                );
+                return Ok(());
+            }
+            _ => return Err("unexpected frame while detaching".into()),
+        }
+    }
+    Err("Detach did not settle within the witness bound".into())
+}
+
+// The ACK from the first client reclaimed sequence one. A new client
+// with no checkpoint must not be silently advanced to the retained tail.
+async fn expect_reclaimed_origin(
+    client: &mut Client<NetworkCarrier>,
+    binding: &Attachment,
+    terminal: u64,
+) -> TestResult<()> {
+    let id = client
+        .send(request(Request::Attach(AttachRequest {
+            target: SessionTarget::Existing(binding.session.clone()),
+            access: AttachAccess::Observe,
+            invocation: InvocationId::generate(),
+            after: None,
+        })))
+        .await?;
+    let item = client
+        .receive()
+        .await?
+        .ok_or("no response for reclaimed origin")?;
+    let Frame::Response(response) = item.frame else {
+        return Err("expected rejection before any observations".into());
+    };
+    assert_eq!(response.header.metadata.request, id);
+    let Response::Rejected(error) = response.message else {
+        return Err("server silently accepted a reclaimed origin".into());
+    };
+    assert_eq!(
+        error.code,
+        ErrorCode::Standard(StandardErrorCode::ReplayUnavailable)
+    );
+    let gap = error.replay_gap.ok_or("rejection omitted replay bounds")?;
+    assert_eq!(gap.stream, binding.stream);
+    assert_eq!(
+        gap.high_water
+            .ok_or("gap omitted the terminal position")?
+            .get(),
+        terminal
+    );
+    assert!(gap.earliest.is_none_or(|earliest| earliest.get() > 1));
+    assert!(client.attachment().is_none());
+    Ok(())
 }
 
 async fn witness() -> Result<(), Box<dyn Error>> {
@@ -171,6 +243,7 @@ async fn witness() -> Result<(), Box<dyn Error>> {
     .await?;
     assert_eq!(binding.mode, AttachMode::Controller);
     let (cursor, execution, unconfirmed) = submit_and_checkpoint(&mut first, &binding).await?;
+    detach_after_ack(&mut first, &binding).await?;
     first.shutdown().await?;
     drop(first);
 
@@ -191,7 +264,14 @@ async fn witness() -> Result<(), Box<dyn Error>> {
     assert_ne!(resumed.attachment, binding.attachment);
     assert_eq!(resumed.mode, AttachMode::Observer);
     expect_replay(&mut second, &unconfirmed).await?;
-    expect_settlement(&mut second, &execution).await?;
+    let terminal = expect_settlement(&mut second, &execution).await?;
+    let second_connection = second.handshake().welcome.connection.clone();
     second.shutdown().await?;
+
+    let mut third = connect(&endpoint).await?;
+    assert_ne!(third.handshake().welcome.connection, old_connection);
+    assert_ne!(third.handshake().welcome.connection, second_connection);
+    expect_reclaimed_origin(&mut third, &binding, terminal).await?;
+    third.shutdown().await?;
     Ok(())
 }

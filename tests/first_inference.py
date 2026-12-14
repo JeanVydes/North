@@ -295,7 +295,7 @@ def verify_live_reconnect(target, root, settings, db, env, model):
         assert request["messages"][-1]["content"] == "live reconnect"
         assert ProviderPeer.calls.empty(), "reconnection caused a second inference"
         assert usage_row(db)[3] == "completed"
-    print("PASS: same live RAEP stream resumed with a new WebSocket client and one provider request")
+    print("PASS: live RAEP resume, reclaimed origin rejected, one provider request")
 
 
 def immediately_term_ready_daemon(target, root, settings, env):
