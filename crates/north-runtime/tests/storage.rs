@@ -3,7 +3,6 @@
 mod contract;
 #[path = "storage/embedded.rs"]
 mod embedded;
-
 use std::{
     convert::Infallible,
     num::NonZeroUsize,
