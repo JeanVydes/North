@@ -222,6 +222,25 @@ def usage_restart(target, root, settings, db, env, model, secure):
     print("PASS: native usage survives SIGKILL after Finish+Usage and before EOF; no resubmit")
 
 
+def verify_discovery(target, root, origin, env, db):
+    command = [target / "north", "discover", "--endpoint", origin,
+               "--token-env", "NORTH_DAEMON_TOKEN"]
+    denied = subprocess.run(command, env=env | {"NORTH_DAEMON_TOKEN": "wrong" * 13},
+                            cwd=root, capture_output=True, timeout=15)
+    assert denied.returncode != 0 and not denied.stdout
+    assert b"wrong" * 13 not in denied.stderr
+    found = subprocess.run(command, env=env, cwd=root, capture_output=True, timeout=15)
+    assert found.returncode == 0 and not found.stderr
+    assert TOKEN.encode() not in found.stdout and KEY.encode() not in found.stdout
+    catalog = json.loads(found.stdout)
+    assert [agent["id"] for agent in catalog["agents"]] == ["north"]
+    assert catalog["operations"] == []
+    assert ProviderPeer.calls.empty(), "discovery dispatched inference"
+    with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as audit:
+        assert audit.execute("SELECT COUNT(*) FROM sessions").fetchone() == (0,)
+        assert audit.execute("SELECT COUNT(*) FROM executions").fetchone() == (0,)
+
+
 def verify_fault_then_ok(args, root, env, model, db):
     truncated = subprocess.run(
         [*args[:-1], "truncate before Finish"], env=env, cwd=root,
@@ -401,6 +420,7 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False,
                 )
                 try:
                     origin = await_ready(process, logs)
+                    verify_discovery(target, root, origin, env, db)
                     args = [target / "north", "prompt", "--endpoint", origin,
                             "--token-env", "NORTH_DAEMON_TOKEN", "orientation"]
                     denied = subprocess.run(
