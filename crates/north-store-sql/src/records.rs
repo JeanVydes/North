@@ -133,10 +133,14 @@ pub(super) async fn change(
     if prior.revision() != expected {
         return Err(StoreError::Conflict);
     }
+    let encoded = match &operation {
+        Change::Observe(event) => Some(codec::prepare(event)?),
+        _ => None,
+    };
     let (updated, event) = prior.advance(operation).map_err(|_| StoreError::Conflict)?;
     compare_and_swap(&tx, owner, id, expected, &updated).await?;
     if let Some(event) = event.as_ref() {
-        crate::observe::append(&tx, owner, id, updated.cursor(), event).await?;
+        crate::observe::append(&tx, owner, id, updated.cursor(), event, encoded).await?;
     }
     tx.commit().await.map_err(database)?;
     Ok(updated)

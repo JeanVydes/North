@@ -11,17 +11,13 @@ pub(super) async fn append(
     id: &ExecutionId,
     cursor: Cursor,
     event: &Observation,
+    encoded: Option<Vec<u8>>,
 ) -> ResultOf<()> {
-    let (kind, body) = match event {
-        Observation::Started => ("started", None),
-        Observation::Inference(event) => {
-            let bytes = codec::encode_event(event)?;
-            if codec::decode_event(&bytes)? != **event {
-                return Err(StoreError::Corrupt);
-            }
-            ("inference", Some(bytes))
-        }
-        Observation::Terminal(outcome) => (label(State::Terminal(*outcome)), None),
+    let (kind, body) = match (event, encoded) {
+        (Observation::Started, None) => ("started", None),
+        (Observation::Inference(_), Some(bytes)) => ("inference", Some(bytes)),
+        (Observation::Terminal(outcome), None) => (label(State::Terminal(*outcome)), None),
+        _ => return Err(StoreError::Corrupt),
     };
     let insert = bound(
         tx.get_database_backend(),

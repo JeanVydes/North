@@ -1,5 +1,8 @@
 //! Bounded typed relational records. The SDK owns the serialized event shape.
-use std::io::{self, Write};
+use std::{
+    cell::Cell,
+    io::{self, Write},
+};
 
 use north_runtime::StoreError;
 use serde::{Serialize, de::DeserializeOwned};
@@ -8,6 +11,7 @@ use super::ResultOf;
 
 /// Maximum encoded byte length for a native usage or event record.
 const MAX_BYTES: usize = 96 * 1024;
+const MAX_DEPTH: usize = 64;
 
 #[derive(Default)]
 struct Bounded {
@@ -30,15 +34,75 @@ impl Write for Bounded {
     }
 }
 
+// Intercept each container before Serde recurses into children. Raw fragments
+// would bypass this boundary; no persisted native StreamEvent needs one.
+struct Depth<'a> {
+    current: usize,
+    exceeded: &'a Cell<bool>,
+}
+
+impl Depth<'_> {
+    fn begin(&mut self, writer: &mut (impl Write + ?Sized), open: &[u8]) -> io::Result<()> {
+        self.current = self
+            .current
+            .checked_add(1)
+            .filter(|depth| *depth <= MAX_DEPTH)
+            .ok_or_else(|| {
+                self.exceeded.set(true);
+                io::Error::other("record exceeds storage depth")
+            })?;
+        writer.write_all(open)
+    }
+
+    fn end(&mut self, writer: &mut (impl Write + ?Sized), close: &[u8]) -> io::Result<()> {
+        self.current = self
+            .current
+            .checked_sub(1)
+            .ok_or_else(|| io::Error::other("unbalanced storage record"))?;
+        writer.write_all(close)
+    }
+}
+
+impl serde_json::ser::Formatter for Depth<'_> {
+    fn begin_array<W: Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.begin(writer, b"[")
+    }
+
+    fn end_array<W: Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.end(writer, b"]")
+    }
+
+    fn begin_object<W: Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.begin(writer, b"{")
+    }
+
+    fn end_object<W: Write + ?Sized>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.end(writer, b"}")
+    }
+
+    fn write_raw_fragment<W: Write + ?Sized>(&mut self, _: &mut W, _: &str) -> io::Result<()> {
+        Err(io::Error::other("raw fragments cannot be depth checked"))
+    }
+}
+
 pub(super) fn encode<T: Serialize>(value: &T) -> ResultOf<Vec<u8>> {
     let mut out = Bounded::default();
-    serde_json::to_writer(&mut out, value).map_err(|_| {
-        if out.exceeded {
-            StoreError::Limit
-        } else {
-            StoreError::Corrupt
-        }
-    })?;
+    let exceeded = Cell::new(false);
+    let formatter = Depth {
+        current: 0,
+        exceeded: &exceeded,
+    };
+    value
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut out, formatter,
+        ))
+        .map_err(|_| {
+            if out.exceeded || exceeded.get() {
+                StoreError::Limit
+            } else {
+                StoreError::Corrupt
+            }
+        })?;
     Ok(out.bytes)
 }
 
@@ -59,12 +123,21 @@ enum Inference<T, F> {
     Finish(F),
 }
 
-pub(super) fn encode_event(event: &norte_core::StreamEvent) -> ResultOf<Vec<u8>> {
+fn encode_event(event: &norte_core::StreamEvent) -> ResultOf<Vec<u8>> {
     let record = match event {
         norte_core::StreamEvent::Finish(reason) => Inference::Finish(reason),
         event => Inference::Event(event),
     };
     encode(&record)
+}
+
+/// Validate and encode before the lifecycle transition clones any native payload.
+pub(super) fn prepare(event: &norte_core::StreamEvent) -> ResultOf<Vec<u8>> {
+    let bytes = encode_event(event)?;
+    if decode_event(&bytes)? != *event {
+        return Err(StoreError::Corrupt);
+    }
+    Ok(bytes)
 }
 
 pub(super) fn decode_event(bytes: &[u8]) -> ResultOf<norte_core::StreamEvent> {
