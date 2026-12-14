@@ -23,7 +23,7 @@ jobs:
           toolchain: stable
           components: rustfmt, clippy
       - name: Install the minimum supported compiler
-        run: rustup toolchain install 1.89.0 --profile minimal
+        run: rustup toolchain install 1.94.0 --profile minimal
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny@0.22.3,cargo-machete@0.10.1

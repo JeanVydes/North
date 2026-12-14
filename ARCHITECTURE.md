@@ -24,6 +24,9 @@ Each invariant has one owner. North owns domain identity, lifecycle, authorizati
 
 ## A2. Minimal dependency graph and composition
 
+The minimum supported compiler is Rust 1.94. Verify the locked workspace
+at that floor and on stable.
+
 Maintain an embeddable runtime with no production dependencies on RAEP, ICR, database mechanisms, or concrete stores, and no direct production dependency on Serde. The daemon is composition for official RAEP, Norte, and ICR adapters, and selects storage at its explicit entry point. Storage implementations live in independent Memory and SeaORM crates, never in the operational daemon. The CLI uses official RAEP client, types, and carriers plus argument and I/O utilities; it never reads the database. Do not add another crate by symmetry. These are target boundaries; see the [storage correction](docs/storage-correction.md) for the current gap and migration gates. No alternate endpoints or execution paths.
 
 The domain does not know Tokio, wall time, sockets, SQL, persistence formats, or JSON. Inject only needed substitution contracts: inference, state storage, and a clock where authority or deadlines require it. A local scheduler uses bounded queues and gives independent scopes a turn. No distributed scheduler, general agent engine, or unowned detached tasks. Apply timeouts, backpressure, and separate limits on bytes, objects, concurrency, processing, pagination, lifetime, and retention. Adapters check external limits before allocation or decoding; domain limits apply at admission and reconciliation. Progress never depends on a stream consumer.
