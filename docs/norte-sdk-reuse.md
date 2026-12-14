@@ -56,6 +56,14 @@ Record durable usage from committed native events, never from an
 exporter or timing metric. No performance or instrumentation result is
 claimed here.
 
+Independent upstream-only check: the published package passed all 22 tests
+from `transport`, `privacy`, and `http_measurement` on Linux, Rust 1.100.1,
+with `cargo test --offline --locked --test transport --test privacy --test
+http_measurement`. Its in-memory fixtures observed one scripted send,
+no default propagation, and no content sentinels, but did record raw
+request and response IDs. This does not verify a North filter,
+North integration, an exporter or any latency claim.
+
 ## Supervisor corrections, in scoped increments
 
 - **Request identity:** bind invocation, scope, exact trusted service binding,
