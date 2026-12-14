@@ -29,7 +29,7 @@ for path in (domain / "identity.rs", domain / "lifecycle.rs", domain / "store.rs
 if errors:
     raise SystemExit("\n".join(errors))
 CHECK_SOURCE
-cargo +1.89.0 check --workspace --all-targets --locked
+cargo +1.94.0 check --workspace --all-targets --all-features --locked
 cargo fmt --all -- --check
 cargo check --workspace --all-targets --locked
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings

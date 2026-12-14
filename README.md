@@ -16,7 +16,7 @@ See the [architecture](ARCHITECTURE.md), [acceptance gates](docs/acceptance.md),
 and [traceability](docs/traceability.md). The three [historical source
 documents](docs/mandate/) are preserved unchanged.
 
-On Linux, install stable Rust, Rust 1.89.0, Python 3, cargo-deny, and
+On Linux, install stable Rust, Rust 1.94.0, Python 3, cargo-deny, and
 cargo-machete, then run `sh scripts/verify.sh`. Verification uses the real
 CLI and daemon, the locked ICR revision, and a deterministic local SSE
 provider. It needs no live provider credentials.

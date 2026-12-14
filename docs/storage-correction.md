@@ -58,11 +58,13 @@ Tokio/driver types in the port. Confirm borrowing and cancellation with
 an external consumer before settling the API. Attribute progress
 permits explicitly instead of adding another executor or supervisor.
 
-Candidate dependency: [SeaORM 1.1.20](https://docs.rs/crate/sea-orm/1.1.20/source/Cargo.toml)
+Historical dependency probe: [SeaORM 1.1.20](https://docs.rs/crate/sea-orm/1.1.20/source/Cargo.toml)
 with defaults off, Tokio plus macros and only intended SQLx drivers.
-Released SeaORM 2.0.0–2.0.4 declare Rust 1.94, above North's 1.89
-floor. A standalone Linux probe compiled the three SQLx drivers with Rust
-1.89 and SeaORM 1.1.20; check North's integrated feature graph before pinning.
+Released SeaORM 2.0.0–2.0.4 declare Rust 1.94. North formerly required
+Rust 1.89; the current floor is Rust 1.94. The compiler change does not
+pin SeaORM or authorize dependency exceptions. A standalone Linux probe
+compiled the three SQLx drivers with Rust 1.89 and SeaORM 1.1.20. Check
+North's integrated feature graph at the current floor before pinning.
 Under North's advisory policy the probe passed with PostgreSQL alone,
 but failed with bundled SQLite (RUSTSEC-2026-0459) and MySQL
 (RUSTSEC-2023-0071). These dependency blockers must be resolved before
@@ -103,7 +105,7 @@ translation stay inside the relational adapter. Prefer a common
 implementation with justified backend-specific mechanisms, not a
 SQLite-shaped common path or three copied implementations. SeaORM is
 required, using its asynchronous API. Audit released versions, supported
-features, effective dependency graph and migrations at the Rust 1.89
+features, effective dependency graph and migrations at the Rust 1.94
 floor before pinning. Support is demonstrated on real engines, not by
 driver availability; verify SQLite, PostgreSQL, and MySQL separately.
 
