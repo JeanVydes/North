@@ -1,8 +1,8 @@
 //! Public store conformance with a model that has no durable backend.
+#[path = "../../../tests/storage_contract/mod.rs"]
 mod contract;
 #[path = "storage/embedded.rs"]
 mod embedded;
-
 use std::{
     convert::Infallible,
     num::NonZeroUsize,
@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, mpsc},
 };
 
-use norte_core::{StreamEvent, Usage};
+use norte_core as scenario_sdk;
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
     SessionId, Snapshot, State, Store, StoreError, Stored, Submission,

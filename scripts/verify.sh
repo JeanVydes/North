@@ -18,7 +18,7 @@ from pathlib import Path
 import re
 
 errors = []
-for path in Path("crates").rglob("*.rs"):
+for path in (*Path("crates").rglob("*.rs"), *Path("tests").rglob("*.rs")):
     count = len(path.read_bytes().splitlines())
     if count > 300:
         errors.append(f"{path}: {count} physical lines (max 300)")
