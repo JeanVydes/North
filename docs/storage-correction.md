@@ -1,11 +1,47 @@
 # Storage boundary correction
 
-Status: priority in the foundation; architecture and migration work are open.
 This correction supersedes the three-crate topology and fixture-only Memory
-disposition in the first vertical decision. It does not invalidate the
-previously executed tests or approve a concrete asynchronous API yet.
+disposition in the first vertical decision. Storage cutover remains a
+prerequisite for stabilizing extension contracts.
 
-## Baseline
+## Verified scope through `64db129`
+
+The public asynchronous `Store` port supports the independent, volatile
+`north-store-memory` adapter and the SeaORM adapter. Memory runs the
+supervisor in process; it is not a daemon option or a restart guarantee.
+Both SQLite implementations use the same generic daemon runner.
+
+- [#15, `f5d3420`](https://github.com/JeanVydes/North/actions/runs/49405204467):
+  the same `tests/storage_contract` suite ran against file-backed SQLite,
+  PostgreSQL 17.7 and MySQL 8.4.7. The [CI workflow](../.github/workflows/verify.yml)
+  runs `sh scripts/verify.sh` with disposable services and checks all three
+  named results. The Linux daemon still defaults to rusqlite. SeaORM SQLite
+  requires the `north-daemon/seaorm-sqlite` feature, explicit
+  `storage_backend` selection (`seaorm-sqlite`) and a
+  [provisioned, sealed store](../crates/north-daemon/SEAORM-SQLITE.md).
+  `python3 tests/first_inference.py --seaorm-sqlite --usage-recovery`
+  exercises real binaries with a local SSE fixture: after restart, usage
+  survives and the execution remains indeterminate without a second send.
+- [#19, `7a63b6a`](https://github.com/JeanVydes/North/actions/runs/49406658732):
+  on PostgreSQL and MySQL, a mutation holds the ownership guard through
+  commit. Concurrent release and claim fail while it is held. A stale epoch
+  cannot admit work or scan pending work; killing the owner does not
+  authorize takeover. These are adapter tests, not daemon support or
+  fencing of external effects.
+- [#21, `fa7cede`](https://github.com/JeanVydes/North/actions/runs/49410060975):
+  the daemon subscribes to shutdown signals before reporting readiness.
+  `python3 tests/first_inference.py --seaorm-sqlite --ready-shutdown`
+  exercises immediate shutdown, not recovery after a crash.
+
+Still required: verify migration by reopening legacy data as typed domain
+values before retiring the default adapter. A byte copy or a comparison of synthetic fixtures is not a migration.
+Remote daemon use requires secure provisioning, credential and TLS
+validation, and an explicit recovery policy for stranded ownership.
+Independently witness durable admission at SDK entry. Domain restart and
+live replay do not prove safe recovery of a prepared RAEP submission before
+North admission. Durable RAEP recovery remains disabled.
+
+## Historical baseline
 
 At North `040cf8e`, `north-runtime/src/store.rs` owns the synchronous semantic
 port; `supervisor.rs` calls it through `spawn_blocking`. SQLite, its schema and
@@ -16,14 +52,6 @@ and a rollback witness; #6 shares
 inference and cancellation scenarios across Memory and SQLite. Preserve that
 evidence on the corrected architecture; do not expand the old concrete path
 or depend on a draft PR without checking integration and the exact head.
-PR #7 remains a documentation checkpoint; Plugin API design waits for this
-correction, not the other way around.
-
-The independent `north-store-memory` crate now implements the public Store
-port and passes the common semantic oracle, with a separate native supervisor
-run. It is volatile and does not change daemon composition. Native async
-storage, independent durable effect-boundary evidence, and the three
-relational conformance gates remain open.
 
 ## Reference audit and first decisions
 
@@ -50,7 +78,7 @@ Independent audits of North found three issues that influence the design:
   consume that slot. Shutdown closes registration and waits for accepted
   cancellation work, which does not imply all requests succeeded or that
   an adapter stalled in I/O can be forced to stop.
-- The current revision check and session admission versus close rely on
+- The baseline revision check and session admission versus close rely on
   the SQLite immediate transaction plus exclusive writer lease. The
   relational cut needs an update guarded by scope, expected revision,
   and valid ownership, with the observation committed atomically. Both
@@ -63,30 +91,24 @@ Independent audits of North found three issues that influence the design:
   races. An unchanged store after a rejected write is a separate test
   from a committed transaction whose response is lost.
 
-Candidate Rust direction: borrowed `impl Future<Output = …> + Send`
-methods and associated typed errors, with static dispatch and no
-Tokio/driver types in the port. Confirm borrowing and cancellation with
-an external consumer before settling the API. Attribute progress
-permits explicitly instead of adding another executor or supervisor.
+Confirm borrowing and cancellation with an external consumer before
+stabilizing the API. Attribute progress permits explicitly instead of
+adding another executor or supervisor.
 
 Historical dependency probe: [SeaORM 1.1.20](https://docs.rs/crate/sea-orm/1.1.20/source/Cargo.toml)
 with defaults off, Tokio plus macros and only intended SQLx drivers.
 Released SeaORM 2.0.0–2.0.4 declare Rust 1.94. North formerly required
-Rust 1.89; the current floor is Rust 1.94. The compiler change does not
-pin SeaORM or authorize dependency exceptions. A standalone Linux probe
-compiled the three SQLx drivers with Rust 1.89 and SeaORM 1.1.20. Check
-North's integrated feature graph at the current floor before pinning.
-Under North's advisory policy the probe passed with PostgreSQL alone,
-but failed with bundled SQLite (RUSTSEC-2026-0459) and MySQL
-(RUSTSEC-2023-0071). These dependency blockers must be resolved before
-enabling the affected drivers; compilation is not engine support.
-SQLx SQLite 0.8.6 and the current rusqlite 0.43 resolve incompatible
-`libsqlite3-sys` lines with the same Cargo native link. Do not add both
-to the workspace lock: replace the driver in the relational cut.
-No local PostgreSQL or MySQL server was verified; real-engine CI is
-required rather than assuming conformance. Review MySQL binary sizes and
-collations, TLS for remote connections, and dependency advisories with
-each driver enabled. [SeaORM's 1.1 migration documentation](https://www.sea-ql.org/SeaORM/docs/1.1.x/migration/writing-migration/)
+Rust 1.89; the current floor is Rust 1.94. The standalone Linux probe
+compiled three SQLx drivers on Rust 1.89 but passed advisory checks only
+with PostgreSQL alone. Bundled SQLite (RUSTSEC-2026-0459) and MySQL
+(RUSTSEC-2023-0071) failed. SQLx SQLite 0.8.6 also conflicted with
+rusqlite 0.43 over the native SQLite link. That probe is not the merged
+graph: SeaORM 2.0.4 and SQLx 0.9.1 coexist with rusqlite 0.43.0 using one
+`libsqlite3-sys` 0.40.0 in [Cargo.lock](../Cargo.lock). The Rust 1.94
+floor does not authorize advisory exceptions.
+
+Review MySQL binary sizes and collations, TLS for remote connections,
+and dependency advisories with each driver enabled. [SeaORM's 1.1 migration documentation](https://www.sea-ql.org/SeaORM/docs/1.1.x/migration/writing-migration/)
 limits automatic migration atomicity to PostgreSQL. SQLite and MySQL
 therefore require explicit interrupted-migration validation and
 fail-closed startup, not the assumption that a migration rolls back.
@@ -94,7 +116,7 @@ fail-closed startup, not the assumption that a migration rolls back.
 ## Required boundary
 
 The target is one runtime, an independent Memory adapter, an independent
-SeaORM relational adapter, the daemon, and the CLI. The proposed package
+SeaORM relational adapter, the daemon, and the CLI. The adapter package
 names are `north-store-memory` and `north-store-sql`; do not add another
 contracts or composition crate by symmetry. Adapters implement public
 runtime contracts without private access. An external host that supplies its
@@ -108,14 +130,12 @@ dispatcher. Each adapter owns concrete typed configuration and explicit
 credential resolution with redacted diagnostics; no generic dynamic
 configuration or simultaneous plugin configuration redesign.
 
-The daemon runner and RAEP operational adapters accept a public Store. The
-binary entry point still opens the default SQLite adapter; no other backend
-is selectable by this cut. Validated runtime settings carry the listener,
-owner, authorization credential and budgets, not database configuration.
+The daemon runner and RAEP operational adapters accept a public `Store`.
+Validated runtime settings carry the listener, owner, authorization
+credential and budgets, not database configuration.
 Observation receives only a scoped reader, and carrier authentication
 receives only identity and admission-gate state; neither obtains the full
-supervisor. This preserves one startup, execution and drain path for a
-future relational adapter without implying that it is implemented.
+supervisor.
 
 Memory is a real volatile adapter, not a SQL emulator. It preserves
 applicable isolation, consistency, and atomicity within the process and
@@ -139,7 +159,7 @@ lifecycle; the cancellation tracker retains accepted work after caller drop.
 A dropped session mutation or incomplete startup is not evidence of
 non-commit. Reconcile before assuming absence, and keep recovery exclusive.
 
-The existing SQLite adapter remains a **temporary** blocking implementation.
+The legacy rusqlite adapter remains a **temporary** blocking implementation.
 Only that adapter offloads work, with separate fixed one-slot read and mutation
 lanes and a single existing lock for the connection. A dispatched blocking
 call retains its slot and database lease even if the waiter drops. Async
@@ -150,7 +170,7 @@ bounded filesystem wait, SeaORM support, or the final storage architecture.
 SQLite read-versus-write locking and asynchronous pool fairness must be
 proved by the relational migration, not inferred from this checkpoint.
 
-Evaluate borrowed, statically dispatched futures, and add erasure only
+Keep borrowed, statically dispatched futures and add erasure only
 at a boundary that demonstrably needs it. Resolve Send, Sync, lifetimes,
 pool exhaustion, deadlines, resource limits, quiescent shutdown, and
 continuing settlement under contention. Do not hide asynchronous database
