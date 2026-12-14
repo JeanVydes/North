@@ -9,6 +9,7 @@ use super::*;
 #[cfg(all(target_os = "linux", feature = "seaorm-sqlite"))]
 mod compatibility;
 mod native;
+mod receipts;
 
 type Check<T = ()> = Result<T, Box<dyn StdError>>;
 
@@ -52,20 +53,25 @@ async fn process_lease_and_crash_recovery() -> Check {
         db.pending(&user, NonZeroUsize::MIN).await,
         Err(StoreError::Limit)
     ));
-    recover(&db, &user, NonZeroUsize::new(2).ok_or("invalid limit")?).await?;
+    receipts::check(&db, &user).await?;
+    recover(&db, &user, NonZeroUsize::new(4).ok_or("invalid limit")?).await?;
     for (key, expected) in [
         ("started", Outcome::Indeterminate),
         ("reserved", Outcome::Cancelled),
     ] {
-        let job = request(key)?;
-        assert_eq!(
-            db.snapshot(&user, job.execution()).await?.state(),
-            State::Terminal(expected)
-        );
-        assert_eq!(
-            db.admit(&user, &job).await?,
-            Admission::Replay(job.execution().clone())
-        );
+        for job in [
+            request(key)?,
+            receipts::proposal(key, "fp", &format!("execution-{key}"))?,
+        ] {
+            assert_eq!(
+                db.snapshot(&user, job.execution()).await?.state(),
+                State::Terminal(expected)
+            );
+            assert_eq!(
+                db.admit(&user, &job).await?,
+                Admission::Replay(job.execution().clone())
+            );
+        }
     }
     Ok(())
 }
@@ -86,17 +92,38 @@ async fn north_storage_process_witness() -> Check {
         "crash" => {
             let db = SqliteStore::open(&path)?;
             let user = owner()?;
-            let job = request("started")?;
-            let _receipt = db.admit(&user, &job).await?;
-            let _receipt = db.admit(&user, &request("reserved")?).await?;
-            let _committed = db
-                .change(
+            let job = receipts::proposal("started", "fp", "execution-started")?;
+            let session = job.session().ok_or("missing session")?;
+            let _session = db
+                .create(
                     &user,
-                    job.execution(),
-                    Snapshot::admitted().revision(),
-                    Change::Start,
+                    &RequestKey::new("create")?,
+                    &Fingerprint::new("init")?,
+                    session,
                 )
                 .await?;
+            for (active, reserved) in [
+                (request("started")?, request("reserved")?),
+                (
+                    job,
+                    receipts::proposal("reserved", "fp", "execution-reserved")?,
+                ),
+            ] {
+                for proposal in [&active, &reserved] {
+                    assert_eq!(
+                        db.admit(&user, proposal).await?,
+                        Admission::Fresh(proposal.execution().clone())
+                    );
+                }
+                let _committed = db
+                    .change(
+                        &user,
+                        active.execution(),
+                        Snapshot::admitted().revision(),
+                        Change::Start,
+                    )
+                    .await?;
+            }
             std::fs::File::create_new(directory.join("crash"))?;
             // Deliberately bypass Drop on both connection and process lease.
             std::process::exit(0);
