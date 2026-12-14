@@ -21,7 +21,7 @@ use wire::{Host, Observations, OperationGate};
 
 #[derive(Debug, Error)]
 enum DaemonError<E: std::error::Error + 'static> {
-    #[error("usage: northd --config <path>")]
+    #[error("usage: northd --config <path> | northd --provision-sqlite <absolute-path>")]
     Arguments,
     #[error("invalid or unavailable configuration")]
     Configuration(#[from] config::ConfigError),
@@ -47,7 +47,7 @@ fn main() -> ExitCode {
         .build()
         .map_err(Box::<dyn std::error::Error>::from)
         .and_then(|runtime| {
-            let result = runtime.block_on(serve());
+            let result = runtime.block_on(entry());
             // The async drain owns the total deadline. Runtime destruction must
             // not add an indefinite wait for an outstanding blocking store call.
             runtime.shutdown_timeout(Duration::ZERO);
@@ -62,15 +62,37 @@ fn main() -> ExitCode {
     }
 }
 
-fn config_path<E: std::error::Error + 'static>() -> Result<PathBuf, DaemonError<E>> {
+async fn entry() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let (Some(flag), Some(path), None) = (args.next(), args.next(), args.next()) else {
-        return Err(DaemonError::Arguments);
+        return Err(DaemonError::<store::Error>::Arguments.into());
     };
-    if flag != "--config" {
-        return Err(DaemonError::Arguments);
+    if flag == "--config" {
+        return serve(path.into()).await;
     }
-    Ok(PathBuf::from(path))
+    if flag != "--provision-sqlite" {
+        return Err(DaemonError::<store::Error>::Arguments.into());
+    }
+    #[cfg(all(target_os = "linux", feature = "seaorm-sqlite"))]
+    {
+        // A local, create-only action. Never read service configuration or
+        // credentials, construct a provider, bind a socket, or start recovery.
+        let path = PathBuf::from(path);
+        if !path.is_absolute()
+            || path.to_str().is_none_or(|name| {
+                // Never claim an adjacent database's SQLite sidecar name.
+                ["/", "/.", "-journal", "-wal", "-shm"]
+                    .iter()
+                    .any(|suffix| name.ends_with(suffix))
+            })
+        {
+            return Err(DaemonError::<store::Error>::Arguments.into());
+        }
+        north_store_sql::sqlite_open::provision(path).await?;
+        Ok(())
+    }
+    #[cfg(not(all(target_os = "linux", feature = "seaorm-sqlite")))]
+    Err("SQLite provisioning requires Linux and the seaorm-sqlite feature".into())
 }
 
 enum End<E> {
@@ -78,8 +100,7 @@ enum End<E> {
     Carrier(Result<Result<(), wire::WireError>, task::JoinError>),
     Worker(Result<Result<(), SupervisionError<E>>, task::JoinError>),
 }
-async fn serve() -> Result<(), Box<dyn std::error::Error>> {
-    let path = config_path::<store::Error>()?;
+async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = shutdown_signal()?;
     let Instance {
         runtime,

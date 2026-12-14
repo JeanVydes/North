@@ -236,6 +236,59 @@ def verify_fault_then_ok(args, root, env, model, db):
     assert usage_row(db)[3] == "indeterminate"
 
 
+def provision(target, root, path, *, success=False):
+    # No config, credentials, Cargo invocation or fixture-only provisioning API.
+    result = subprocess.run(
+        [target / "northd", "--provision-sqlite", path], cwd=root, env={},
+        capture_output=True, timeout=15,
+    )
+    assert result.returncode == (0 if success else 1), result.stderr
+    assert not result.stdout and b"northd: ready" not in result.stderr
+    if not success:
+        assert b"SQLite path or provenance rejected" in result.stderr
+        assert os.fsencode(path) not in result.stderr
+
+
+def reject_existing(target, root, path):
+    before = path.lstat()
+    data = path.read_bytes()
+    provision(target, root, path)
+    assert path.lstat().st_ino == before.st_ino and path.read_bytes() == data
+
+
+def provision_fresh(target, root, db):
+    provision(target, root, db, success=True)
+    assert db.is_file() and db.stat().st_mode & 0o077 == 0
+    reject_existing(target, root, db)
+    before = db.read_bytes()
+    for name, extra in [
+        ("relative.sqlite", []), ("extra.sqlite", ["--config", "unused"]),
+        *((str(db) + suffix, []) for suffix in ("-journal", "-wal", "-shm")),
+    ]:
+        path = root / name
+        argument = name if name == "relative.sqlite" else path
+        result = subprocess.run(
+            [target / "northd", "--provision-sqlite", argument, *extra],
+            cwd=root, env={}, capture_output=True, timeout=15,
+        )
+        assert result.returncode == 1 and b"usage: northd" in result.stderr
+        assert b"northd: ready" not in result.stderr and not path.exists()
+        assert db.read_bytes() == before
+    foreign = root / "foreign.sqlite"
+    foreign.write_bytes(b"not a North database")
+    foreign.chmod(0o600)
+    reject_existing(target, root, foreign)
+    link = root / "link.sqlite"
+    link.symlink_to(foreign)
+    reject_existing(target, root, link)
+    assert link.is_symlink() and link.readlink() == foreign
+    blocked = root / "blocked.sqlite"
+    sidecar = root / "blocked.sqlite-wal"
+    sidecar.write_bytes(b"preserve")
+    provision(target, root, blocked)
+    assert not blocked.exists() and sidecar.read_bytes() == b"preserve"
+
+
 def reject_unsealed_secure_database(target, root, config, env):
     settings = root / "unsealed.json"
     missing = root / "missing.sqlite"
@@ -261,6 +314,7 @@ def reject_unsealed_secure_database(target, root, config, env):
     with daemon(target, root, settings, env, "legacy-stderr") as (process, _):
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=10) == 0
+    reject_existing(target, root, legacy)
     before = legacy.read_bytes()
     refused(legacy)
     assert legacy.read_bytes() == before, "secure selection changed legacy state"
@@ -359,14 +413,7 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False,
             if secure:
                 assert not fault_then_ok
                 config["storage_backend"] = "seaorm-sqlite"
-                subprocess.run(
-                    ["cargo", "test", "--locked", "-p", "north-daemon", "--features",
-                     "seaorm-sqlite", "--test", "provision_secure_sqlite", "--",
-                     "--exact", "provision_fixture"],
-                    cwd=ROOT, check=True, timeout=90,
-                    env=os.environ | {"NORTH_SECURE_SQLITE_TEST_PATH": str(db)},
-                )
-                assert db.is_file(), "fixture did not provision a secure database"
+                provision_fresh(target, root, db)
             settings.write_text(json.dumps(config))
             env = os.environ | {"NORTH_DAEMON_TOKEN": TOKEN, "NORTH_PROVIDER_KEY": KEY}
             if secure:
