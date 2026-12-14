@@ -94,6 +94,21 @@ class CargoGraphTest(unittest.TestCase):
                                "dep_kinds": [{"kind": "build", "target": "cfg(unix)"}]})
         self.assertTrue(any("closure reached north-runtime" in item for item in check(invalid)))
 
+    def test_storage_implementations_cannot_reach_runtime_or_cli_indirectly(self):
+        for name in ("north-store-memory", "sea-orm", "sqlx-postgres", "libsqlite3-sys"):
+            with self.subTest(package=name):
+                altered = graph()
+                altered["packages"].append({"id": name, "source": REGISTRY,
+                                            "name": name, "version": "0.1.0"})
+                altered["resolve"]["nodes"].append({"id": name, "deps": []})
+                edge = {"pkg": name, "name": "db_alias",
+                        "dep_kinds": [{"kind": "build", "target": "cfg(unix)"}]}
+                for root in ("norte-core", "codec-check"):
+                    next(n for n in altered["resolve"]["nodes"] if n["id"] == root)["deps"].append(edge)
+                errors = check(altered)
+                self.assertIn(f"Concrete dependency reached runtime: {name}", errors)
+                self.assertIn(f"Concrete storage reached CLI: {name}", errors)
+
 
 if __name__ == "__main__":
     unittest.main()
