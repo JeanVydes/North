@@ -108,6 +108,24 @@ reinicio. Son dos bases desechables y sólo el caso de ejecución terminada.
 No acreditan admisión atómica entre journal y host ni recuperación durante
 inferencia. La composición de producción no anuncia DurableRecovery.
 
+## Caída entre reserva y admisión (W13 parcial)
+
+En Linux, `cargo test --locked -p north-daemon --bin northd pre_admit::`
+ejecuta dos procesos contra el formato desechable NRBF/1. El primer
+proceso sale con el Submit reservado por RAEP y con su marca durable,
+pero antes de llamar al host y sin fila de ejecución. Después del
+vencimiento controlado del lease, un observador nuevo provoca la
+reconciliación por el dispatcher oficial: el host prueba que ese Submit
+no se inició y lo rechaza. Reenviar su clave no crea trabajo; una
+invocación distinta con idéntico mensaje termina con una única llamada al
+proveedor SSE de prueba y la única fila de ejecución. El oráculo del
+proceso padre no observa ninguna solicitud antes de la invocación nueva.
+
+Esta prueba usa una conexión SQLite compartida entre el journal y el
+host privado de prueba. No verifica un reinicio durante inferencia,
+reconexión WebSocket tras la caída, cierre durable, reloj real, migración
+ni activación de DurableRecovery en producción.
+
 ## Comprobación local de W15
 
 En Linux, la CLI real comprueba el arranque esperado por RAEP con una

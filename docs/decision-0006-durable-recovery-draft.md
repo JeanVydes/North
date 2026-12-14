@@ -328,3 +328,36 @@ This test uses a private dispatcher composition with separate host and
 journal SQLite files. Those files cannot establish the one-shot atomic
 bridge. Do not infer in-flight admission or re-execution safety from this
 completed-terminal witness, and do not advertise it in production.
+
+## Same-file pre-admission crash rehearsal
+
+The disposable NRBF/1 format has an exact combined DDL and one cooperative
+writer/file lease, one connection and one immediate write transaction. It
+does not open or migrate the host-only or journal-only formats. Host Create
+registers stable stream eligibility with the session; first lease claim
+records that this stream must not be silently re-created if lost.
+Close and resource retirement are withheld in this composition.
+
+Only the first valid protocol reservation installs a fresh, bounded
+one-use marker. The guarded host requires the live lease, exact original
+in-flight Submit and binding, and matching host identity. It commits the
+marker consumption and original admission together before dispatch. A
+validated recovery seals unused markers and advances the recovery
+generation even on the same fence. Renewal alone does not seal. A
+definitive Conflict requires a sealed marker and verified absence of the
+exact host row under exclusion; ambiguity stays OutcomeUnknown. A
+consumed marker cannot create a new reservation or acquire a new cursor
+from an absent protocol receipt. Accepted receipts stay pinned in the
+bounded combined fixture. An expired negative receipt cannot remint a
+fresh marker.
+
+`cargo test --locked -p north-daemon --bin northd pre_admit::` drives the
+official dispatcher in two Linux processes on this same file. The first
+exits after reservation and before host admission. In the second, a fresh
+Observer after exact fixture-clock expiry forces the real guarded callback.
+The original invocation reconciles as no start, whereas an independently
+authorized fresh invocation with the same message creates one real host
+execution and one local SSE POST. The original never adopts that execution.
+This does not establish transport restart, provider in-flight replay,
+real-time ownership, durable shutdown, authoritative revocation or file
+rollback protection. The production server still does not use this mode.

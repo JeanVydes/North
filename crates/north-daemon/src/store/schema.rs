@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags, TransactionBehavior, limits::Limit};
 
 use super::{Error, SqliteStore};
 
-const SCHEMA: &str = include_str!("schema.sql");
+pub(super) const SCHEMA: &str = include_str!("schema.sql");
 const APPLICATION: i64 = 0x4e52_5448; // NRTH
 const VERSION: i64 = 1;
 // The main file alone, excluding SQLite's transient rollback journal.
@@ -29,6 +29,15 @@ impl SqliteStore {
     /// The composition root supplies a path under a private, trusted directory.
     /// Open once before serving. The file lease spans recovery and all work.
     pub(crate) fn open(path: &Path) -> Result<Self, Error> {
+        Self::open_with(path, initialize)
+    }
+
+    /// Only the isolated combined fixture substitutes a different initializer.
+    /// Its database still has exactly one leased connection and the same limits.
+    pub(super) fn open_with(
+        path: &Path,
+        initialize_schema: impl FnOnce(&Connection) -> Result<(), Error>,
+    ) -> Result<Self, Error> {
         let lease = lock(path)?;
         if lease.0.metadata()?.len() > MAX_FILE_BYTES {
             return Err(Error::Incompatible);
@@ -39,7 +48,7 @@ impl SqliteStore {
         db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 131_072)?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        initialize(&tx)?;
+        initialize_schema(&tx)?;
         tx.commit()?;
         // One synchronous worker per file. No need for concurrent WAL writers.
         let mode: String = db.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get(0))?;
@@ -59,6 +68,8 @@ impl SqliteStore {
         Ok(Self {
             connection: db.into(),
             _lease: lease,
+            #[cfg(test)]
+            fixture_mode: super::bridge_schema::Mode::Standalone,
         })
     }
 }

@@ -4,6 +4,7 @@ pub(super) mod kind;
 mod tests;
 
 use super::super::{
+    Backing, bridge,
     events::{self, Retention, pending},
     interactions,
 };
@@ -15,7 +16,7 @@ use raep_types::{InvocationOutcome, SessionId};
 use rusqlite::{Connection, params, types::ValueRef};
 
 impl Journal {
-    pub(in super::super) fn settle_operation(
+    pub(in crate::store) fn settle_operation(
         &self,
         session: &SessionId,
         key: &OperationKey,
@@ -25,7 +26,8 @@ impl Journal {
         token: u64,
     ) -> ResultOf<()> {
         self.fenced(session, token, |tx| {
-            Reservation::load(tx, self, session, key, fingerprint)?.commit(tx, outcome, at, None)
+            Reservation::load_and_seal(tx, self, session, key, fingerprint, Some(outcome))?
+                .commit(tx, outcome, at, None)
         })
     }
 
@@ -40,12 +42,8 @@ impl Journal {
     ) -> ResultOf<()> {
         self.fenced(entry.session(), token, |tx| {
             entry.validate_operation(key)?;
-            Reservation::load(tx, self, entry.session(), key, fingerprint)?.commit(
-                tx,
-                outcome,
-                at,
-                Some(entry),
-            )
+            Reservation::load_and_seal(tx, self, entry.session(), key, fingerprint, Some(outcome))?
+                .commit(tx, outcome, at, Some(entry))
         })
     }
 
@@ -57,7 +55,7 @@ impl Journal {
         token: u64,
     ) -> ResultOf<()> {
         self.fenced(session, token, |tx| {
-            let record = Reservation::load(tx, self, session, key, fingerprint)?;
+            let record = Reservation::load_and_seal(tx, self, session, key, fingerprint, None)?;
             let [p, s, r] = record.owner;
             let changed = tx
                 .execute(
@@ -86,12 +84,16 @@ struct Reservation<'a> {
 }
 
 impl<'a> Reservation<'a> {
-    fn load(
+    /// Both definitive and uncertain transitions retire unused authority.
+    /// A rejected submission cannot become fresh again after receipt expiry.
+    /// Any later validation failure rolls this back with the entire mutation.
+    fn load_and_seal(
         tx: &Connection,
         db: &'a Journal,
         session: &'a SessionId,
         key: &'a OperationKey,
         fingerprint: &'a Fingerprint,
+        outcome: Option<&Response>,
     ) -> ResultOf<Self> {
         let owner @ [p, s, r] = db.key(session);
         let bytes = codec::encode_record(key)?;
@@ -114,6 +116,19 @@ impl<'a> Reservation<'a> {
         let kind = Kind::read(field(0)?, field(1)?)?;
         if matches!(kind, Kind::Submission) {
             inputs::checked(field(2)?, session, key, fingerprint)?;
+            if matches!(db.backing, Backing::Shared { .. }) {
+                if let Some(response) = outcome {
+                    bridge::check_settlement(
+                        tx,
+                        &db.namespace,
+                        session,
+                        key,
+                        fingerprint,
+                        response,
+                    )?;
+                }
+                bridge::seal_one(tx, &db.namespace, session, key)?;
+            }
         } else if field(2)? != ValueRef::Null {
             return Err(invalid("unexpected prepared input"));
         }

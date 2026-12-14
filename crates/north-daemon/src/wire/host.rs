@@ -1,8 +1,11 @@
 //! Adapt validated protocol requests to the one authenticated runtime owner.
 
+mod keys;
+
 use super::WireError;
 use crate::supervisor::{SupervisionError, Supervisor};
-use north_runtime::{self as domain, Fingerprint, Owner, Prompt, RequestKey, Submission};
+pub(crate) use keys::identity;
+use north_runtime::{self as domain, Owner, Prompt, Submission};
 use raep_ports::{
     ExecutionControl, InteractionAccess, InvocationContext, ResourceAccess, RuntimeError,
     RuntimeFuture, SessionAccess,
@@ -11,11 +14,7 @@ use raep_types::{
     AgentId, ContentPart, ExecutionId, InteractionAnswer, InteractionId, Message, Principal,
     ResourceRef, ResourceResult, SessionId, SubjectId,
 };
-use sha2::{Digest, Sha256};
-use std::{
-    fmt::Write,
-    sync::atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// One execution owner and configured scope. Discovery is separate from ownership.
 pub(crate) struct Host {
@@ -47,6 +46,30 @@ impl Host {
         })
     }
 
+    fn prepare_text(
+        &self,
+        ctx: &InvocationContext,
+        session: &SessionId,
+        message: &Message,
+    ) -> Result<(Submission, Prompt), RuntimeError> {
+        self.check(ctx.principal())?;
+        if ctx.key().resource() != &ResourceRef::Session(session.clone()) {
+            return Err(RuntimeError::NotFound);
+        }
+        let [ContentPart::Text(text)] = message.content.as_slice() else {
+            return Err(RuntimeError::Unsupported);
+        };
+        let prompt = Prompt::new(text.as_str()).map_err(|_| RuntimeError::Unsupported)?;
+        let (key, fingerprint) = identity(ctx, &self.binding_fingerprint)?;
+        let proposal = Submission::new(
+            Some(session_id(session)?),
+            key,
+            fingerprint,
+            execution_id(&ExecutionId::generate())?,
+        );
+        Ok((proposal, prompt))
+    }
+
     pub(super) fn stop_admission(&self) {
         self.stopping.store(true, Ordering::Release);
     }
@@ -68,6 +91,10 @@ pub(super) fn failure(error: &SupervisionError) -> RuntimeError {
     use SupervisionError as E;
     match error {
         E::Missing => RuntimeError::NotFound,
+        #[cfg(test)]
+        E::SealedNoStart => RuntimeError::Conflict {
+            reason: "submission excluded before start".into(),
+        },
         E::Conflict => RuntimeError::Conflict {
             reason: "request conflicts with current state".into(),
         },
@@ -87,48 +114,6 @@ fn session_id(id: &SessionId) -> Result<domain::SessionId, RuntimeError> {
 
 pub(super) fn execution_id(id: &ExecutionId) -> Result<domain::ExecutionId, RuntimeError> {
     domain::ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
-}
-
-// Host scopes keys by owner. Frame IDs, connection IDs and rotating credentials
-// are not semantic identity. Lengths avoid ambiguity even for opaque Unicode IDs.
-fn identity(
-    ctx: &InvocationContext,
-    binding: &[u8; 32],
-) -> Result<(RequestKey, Fingerprint), RuntimeError> {
-    let (kind, resource) = match ctx.key().resource() {
-        ResourceRef::Agent(id) => ("request.attach:create:agent", id.as_str()),
-        ResourceRef::Session(id) => ("request.submit:session", id.as_str()),
-        _ => return Err(RuntimeError::InvalidIdentifier),
-    };
-    let mut digest = Sha256::new();
-    for s in ["north:raep:2", kind, resource, ctx.invocation().as_str()] {
-        let len = u64::try_from(s.len()).map_err(|_| RuntimeError::InvalidIdentifier)?;
-        digest.update(len.to_be_bytes());
-        digest.update(s.as_bytes());
-    }
-    let request = RequestKey::new(format!("{:x}", digest.finalize()))
-        .map_err(|_| RuntimeError::InvalidIdentifier)?;
-    // A binding change must conflict on the *same* Submit key, not create
-    // another intent. An Attach/Create is independent of provider selection.
-    if matches!(ctx.key().resource(), ResourceRef::Session(_)) {
-        let digest = Sha256::new()
-            .chain_update(b"north:submit:v1")
-            .chain_update(binding)
-            .chain_update(ctx.fingerprint().as_bytes())
-            .finalize();
-        return Ok((
-            request,
-            Fingerprint::new(format!("{digest:x}")).map_err(|_| RuntimeError::InvalidIdentifier)?,
-        ));
-    }
-    let mut fingerprint = String::with_capacity(64);
-    for byte in ctx.fingerprint().as_bytes() {
-        write!(fingerprint, "{byte:02x}").map_err(|_| RuntimeError::InvalidIdentifier)?;
-    }
-    Ok((
-        request,
-        Fingerprint::new(fingerprint).map_err(|_| RuntimeError::InvalidIdentifier)?,
-    ))
 }
 
 impl SessionAccess for Host {
@@ -173,6 +158,10 @@ impl SessionAccess for Host {
         session: &'a SessionId,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async move {
+            #[cfg(test)]
+            if self.supervisor.is_guarded() {
+                return Err(RuntimeError::Unsupported);
+            }
             self.check(ctx.principal())?;
             if ctx.key().resource() != &ResourceRef::Session(session.clone()) {
                 return Err(RuntimeError::NotFound);
@@ -223,21 +212,23 @@ impl ExecutionControl for Host {
         message: Message,
     ) -> RuntimeFuture<'a, ExecutionId> {
         Box::pin(async move {
-            self.check(ctx.principal())?;
-            if ctx.key().resource() != &ResourceRef::Session(session.clone()) {
-                return Err(RuntimeError::NotFound);
+            let prepared = self.prepare_text(ctx, session, &message);
+            #[cfg(test)]
+            if self.supervisor.is_guarded() {
+                // Only committed proof of exclusion may settle a rejection.
+                let unknown = || failure(&SupervisionError::Unknown);
+                let (proposal, prompt) = prepared.map_err(|_| unknown())?;
+                let id = self
+                    .supervisor
+                    .submit_guarded(&self.owner, proposal, prompt, ctx, self.binding_fingerprint)
+                    .await
+                    .map_err(|e| match e {
+                        SupervisionError::SealedNoStart => failure(&e),
+                        _ => unknown(),
+                    })?;
+                return ExecutionId::new(id.as_str()).map_err(|_| unknown());
             }
-            let [ContentPart::Text(text)] = message.content.as_slice() else {
-                return Err(RuntimeError::Unsupported);
-            };
-            let prompt = Prompt::new(text.as_str()).map_err(|_| RuntimeError::Unsupported)?;
-            let (key, fingerprint) = identity(ctx, &self.binding_fingerprint)?;
-            let proposal = Submission::new(
-                Some(session_id(session)?),
-                key,
-                fingerprint,
-                execution_id(&ExecutionId::generate())?,
-            );
+            let (proposal, prompt) = prepared?;
             let id = self
                 .supervisor
                 .submit(&self.owner, proposal, prompt)

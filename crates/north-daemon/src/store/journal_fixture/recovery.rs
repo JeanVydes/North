@@ -1,14 +1,16 @@
 //! Read one typed recovery snapshot and reclassify unfinished operations
 //! atomically. No host execution or durable capability is activated here.
 
-use super::{Journal, ResultOf, events, interactions, invalid, receipts, session, sql};
+use super::{
+    Backing, Journal, ResultOf, bridge, events, interactions, invalid, receipts, session, sql,
+};
 use raep_ports::{DurableStorageError, JournalEntry, JournalRecovery, PendingExecution};
 use std::collections::{BTreeMap, BTreeSet};
 
 impl Journal {
     /// This disposable composition holds no domain authority. Recovery
     /// never grants permission to execute a prepared submission.
-    pub(super) fn recover_fixture(
+    pub(in crate::store) fn recover_fixture(
         &self,
         resource: &str,
         max_entries: usize,
@@ -33,6 +35,9 @@ impl Journal {
             };
             let tail = events::tail(tx, key, limits)?;
             check_visible_checkpoints(&tail.entries, &pending_executions)?;
+            if matches!(self.backing, Backing::Shared { .. }) {
+                bridge::seal(tx, &self.namespace, &id)?;
+            }
             // No state transition may survive a malformed or oversized snapshot.
             tx.execute(
                 "UPDATE operations SET state='indeterminate'

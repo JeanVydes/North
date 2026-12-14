@@ -83,7 +83,7 @@ pub(super) fn check_directory(root: &Path, boot: &Boot) -> Check {
     Ok(())
 }
 
-fn wait(child: &mut Child) -> Check {
+pub(in crate::store::journal_fixture::port) fn wait(child: &mut Child) -> Check {
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
@@ -100,7 +100,7 @@ fn wait(child: &mut Child) -> Check {
     }
 }
 
-fn no_retry(listener: &TcpListener) {
+pub(in crate::store::journal_fixture::port) fn no_retry(listener: &TcpListener) {
     assert!(
         listener
             .accept()
@@ -108,7 +108,7 @@ fn no_retry(listener: &TcpListener) {
     );
 }
 
-async fn answer(listener: &TcpListener) -> Check {
+pub(in crate::store::journal_fixture::port) async fn answer(listener: &TcpListener) -> Check {
     let (mut stream, _) = tokio::net::TcpListener::from_std(listener.try_clone()?)?
         .accept()
         .await?;

@@ -8,6 +8,13 @@ use north_runtime::{
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
+mod admission;
+use admission::{insert_admitted, lookup};
+
+#[cfg(test)]
+pub(crate) mod bridge;
+#[cfg(test)]
+mod bridge_schema;
 #[cfg(test)]
 mod journal_fixture;
 mod records;
@@ -18,6 +25,8 @@ mod tests;
 /// Exclusive cooperative lease lives at least as long as the connection.
 pub(crate) struct SqliteStore {
     connection: Mutex<Connection>,
+    #[cfg(test)]
+    fixture_mode: bridge_schema::Mode,
     // Declaration order keeps the lease alive through connection destruction.
     _lease: schema::DatabaseLease,
 }
@@ -111,43 +120,6 @@ fn exists(db: &Connection, owner: &Owner, session: &SessionId) -> ResultOf<bool>
     ).map_err(sql)
 }
 
-/// Resolve a receipt in the caller's transaction. Only admission holds a
-/// write reservation and may act on absence; a read never grants dispatch.
-fn lookup(
-    db: &Connection,
-    owner: &Owner,
-    submission: &Submission,
-) -> ResultOf<Option<ExecutionId>> {
-    if let Some(session) = submission.session()
-        && !exists(db, owner, session)?
-    {
-        return Err(StoreError::Missing);
-    }
-    let row = db
-        .query_row(
-            "SELECT execution,fingerprint FROM executions WHERE principal=? AND scope=?
-         AND ifnull(session,'')=ifnull(?,'') AND request=?",
-            params![
-                owner.principal().as_str(),
-                owner.scope().as_str(),
-                submission.session().map(SessionId::as_str),
-                submission.key().as_str()
-            ],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
-        )
-        .optional()
-        .map_err(sql)?;
-    let Some((id, fingerprint)) = row else {
-        return Ok(None);
-    };
-    if fingerprint != submission.fingerprint().as_str() {
-        return Err(StoreError::Conflict);
-    }
-    let execution = ExecutionId::new(id).map_err(|_| StoreError::Corrupt)?;
-    records::load(db, owner, &execution)?;
-    Ok(Some(execution))
-}
-
 impl Store for SqliteStore {
     type Error = Error;
 
@@ -170,13 +142,22 @@ impl Store for SqliteStore {
                 if closed || fp != fingerprint.as_str() {
                     return Err(StoreError::Conflict);
                 }
-                return SessionId::new(id).map_err(|_| StoreError::Corrupt);
+                let previous = SessionId::new(id).map_err(|_| StoreError::Corrupt)?;
+                #[cfg(test)]
+                if self.fixture_mode == bridge_schema::Mode::Guarded {
+                    bridge::check_created(db, owner, &previous)?;
+                }
+                return Ok(previous);
             }
             let inserted = db.execute(
                 "INSERT INTO sessions VALUES (?,?,?,?,?,0) ON CONFLICT DO NOTHING",
                 params![p,s,session.as_str(),key.as_str(),fingerprint.as_str()],
             ).map_err(sql)?;
             if inserted != 1 { return Err(StoreError::Conflict); }
+            #[cfg(test)]
+            if self.fixture_mode == bridge_schema::Mode::Guarded {
+                bridge::register(db, owner, session)?;
+            }
             Ok(session.clone())
         })
     }
@@ -188,6 +169,10 @@ impl Store for SqliteStore {
     }
 
     fn close(&self, owner: &Owner, session: &SessionId) -> ResultOf<()> {
+        #[cfg(test)]
+        if self.fixture_mode == bridge_schema::Mode::Guarded {
+            return Err(StoreError::Conflict);
+        }
         self.transaction(TransactionBehavior::Immediate, |db| {
             let identity = params![
                 owner.principal().as_str(),
@@ -233,22 +218,15 @@ impl Store for SqliteStore {
     }
 
     fn admit(&self, owner: &Owner, submission: &Submission) -> ResultOf<Admission> {
+        #[cfg(test)]
+        if self.fixture_mode == bridge_schema::Mode::Guarded {
+            return Err(StoreError::Conflict);
+        }
         self.transaction(TransactionBehavior::Immediate, |db| {
             if let Some(execution) = lookup(db, owner, submission)? {
                 return Ok(Admission::Replay(execution));
             }
-            let p = owner.principal().as_str();
-            let s = owner.scope().as_str();
-            let session = submission.session().map(SessionId::as_str);
-            let key = submission.key().as_str();
-            let fp = submission.fingerprint().as_str();
-            let first = Snapshot::admitted();
-            let inserted = db.execute(
-                "INSERT INTO executions VALUES (?,?,?,?,?,?,?,?,'admitted',NULL,NULL) ON CONFLICT DO NOTHING",
-                params![p,s,submission.execution().as_str(),session,key,fp,records::counter(first.revision().get())?,records::counter(first.cursor().get())?],
-            ).map_err(sql)?;
-            if inserted != 1 { return Err(StoreError::Conflict); }
-            Ok(Admission::Fresh(submission.execution().clone()))
+            insert_admitted(db, owner, submission)
         })
     }
 

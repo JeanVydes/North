@@ -1,5 +1,5 @@
 //! Fenced admission, classification and settlement. Reserved is never a host dispatch grant.
-use super::{Journal, ResultOf, codec, invalid, sql};
+use super::{Backing, Journal, ResultOf, bridge, codec, invalid, sql};
 use raep_ports::{
     DurableAdmission, DurableStorageError, OperationIntent, OperationReservation, PendingSubmission,
 };
@@ -56,7 +56,7 @@ use settlement::kind::Kind;
 impl Journal {
     /// The namespace encloses the structural operation identity. The session
     /// is checked, not part of the lookup key: reassignment must conflict.
-    pub(super) fn reserve_operation(
+    pub(in crate::store) fn reserve_operation(
         &self,
         reservation: &OperationReservation,
         token: u64,
@@ -67,17 +67,26 @@ impl Journal {
                 return Err(invalid("invalid receipt time"));
             }
             let key = codec::encode_record(&reservation.key)?;
-            expiry::expire(tx, self.key(&reservation.session), reservation)?;
+            expiry::expire(tx, self, reservation)?;
             if let Some(found) = self.lookup_operation(tx, reservation, &kind, &key)? {
                 return Ok(found);
             }
-            if matches!(reservation.key.resource(), ResourceRef::Session(id) if id != &reservation.session) {
+            if matches!(reservation.key.resource(),
+                ResourceRef::Session(id) if id != &reservation.session)
+            {
                 return Ok(DurableAdmission::Conflict);
             }
             if !reservation.allow_effect {
                 return Ok(DurableAdmission::EffectLimit);
             }
-            self.insert_operation(tx, reservation, &kind, &key)
+            let admission = self.insert_operation(tx, reservation, &kind, &key)?;
+            if let Backing::Shared { binding, .. } = &self.backing
+                && matches!(kind, Kind::Submission)
+                && admission == DurableAdmission::Reserved
+            {
+                bridge::reserve(tx, &self.namespace, reservation, binding, token)?;
+            }
+            Ok(admission)
         })
     }
 
@@ -101,6 +110,19 @@ impl Journal {
             return Ok(None);
         };
         let found = classify(row, request, kind)?;
+        if let DurableAdmission::Replayed { outcome } = &found
+            && matches!(self.backing, Backing::Shared { .. })
+            && matches!(kind, Kind::Submission)
+        {
+            bridge::check_settlement(
+                tx,
+                &self.namespace,
+                &request.session,
+                &request.key,
+                &request.fingerprint,
+                outcome,
+            )?;
+        }
         if found != DurableAdmission::Indeterminate
             || !request.retry_with_stable_key
             || matches!(kind, Kind::Interaction(_))
@@ -113,6 +135,9 @@ impl Journal {
         // Reclaim protocol reconciliation only; keep the original input and
         // negotiation even when the caller has a different capability offer.
         drop(rows);
+        if matches!(self.backing, Backing::Shared { .. }) && matches!(kind, Kind::Submission) {
+            bridge::seal_one(tx, &self.namespace, &request.session, &request.key)?;
+        }
         let changed = tx
             .execute(
                 "UPDATE operations SET state='in_flight'
@@ -213,4 +238,45 @@ fn classify(
         }
         _ => Err(invalid("inconsistent operation state")),
     }
+}
+
+/// Called inside the host's guarded admission transaction, not as a
+/// preflight. A stale context cannot confer authority to start or replay.
+pub(in super::super) fn check_active_submission(
+    db: &Connection,
+    owner: &north_runtime::Owner,
+    id: &raep_types::SessionId,
+    ctx: &raep_ports::InvocationContext,
+) -> ResultOf<()> {
+    let mut query = db
+        .prepare(
+            "SELECT i.input FROM operations o
+         JOIN prepared_submissions i USING(principal,scope,op_key)
+         WHERE o.principal=? AND o.scope=? AND o.session=? AND o.op_key=?
+           AND o.fingerprint=? AND o.kind='submission' AND o.state='in_flight'",
+        )
+        .map_err(|e| sql(&e))?;
+    let mut rows = query
+        .query(params![
+            owner.principal().as_str(),
+            owner.scope().as_str(),
+            id.as_str(),
+            codec::encode_record(ctx.key())?,
+            ctx.fingerprint().as_bytes().as_slice()
+        ])
+        .map_err(|e| sql(&e))?;
+    let row = rows
+        .next()
+        .map_err(|e| sql(&e))?
+        .ok_or_else(|| invalid("missing active submission"))?;
+    let pending = inputs::checked(
+        row.get_ref(0).map_err(|e| sql(&e))?,
+        id,
+        ctx.key(),
+        ctx.fingerprint(),
+    )?;
+    if &pending.negotiated != ctx.negotiated() {
+        return Err(invalid("changed negotiated capabilities"));
+    }
+    Ok(())
 }

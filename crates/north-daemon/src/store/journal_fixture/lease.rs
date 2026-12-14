@@ -1,7 +1,7 @@
 //! Fences are database-wide, not per namespace: the pinned journal port
 //! presents just (session, token) on writes, without a separate holder ID.
 
-use super::{Journal, ResultOf, WallMillis, invalid, session, sql};
+use super::{Backing, Journal, ResultOf, WallMillis, bridge, invalid, session, sql};
 use raep_ports::{DurableStorageError, OwnershipLease};
 use raep_types::SessionId;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -109,7 +109,7 @@ impl Journal {
         allocate(tx)
     }
 
-    pub(super) fn acquire(
+    pub(in crate::store) fn acquire(
         &self,
         resource: &str,
         owner: &str,
@@ -120,6 +120,10 @@ impl Journal {
             return Err(invalid("invalid lease parameters"));
         }
         self.write(|tx, now| {
+            let stream = match &self.backing {
+                Backing::Standalone(_) => None,
+                Backing::Shared { .. } => Some(bridge::claim(tx, &self.namespace, &id)?),
+            };
             let expires_at_millis = now
                 .0
                 .checked_add(ttl_millis)
@@ -128,13 +132,26 @@ impl Journal {
             let [p, s, r] = self.key(&id);
             let stored =
                 i64::try_from(fencing_token).map_err(|_| invalid("invalid journal fence"))?;
-            tx.execute(
-                "INSERT INTO resources(principal,scope,session,holder,token,deadline)
-                 VALUES(?,?,?,?,?,?) ON CONFLICT(principal,scope,session) DO UPDATE SET
-                 holder=excluded.holder,token=excluded.token,deadline=excluded.deadline",
-                params![p, s, r, owner, stored, expires_at_millis],
-            )
-            .map_err(|error| sql(&error))?;
+            let changed = tx
+                .execute(
+                    "INSERT INTO resources(principal,scope,session,holder,token,deadline,stream)
+                 VALUES(?,?,?,?,?,?,?) ON CONFLICT(principal,scope,session) DO UPDATE SET
+                 holder=excluded.holder,token=excluded.token,deadline=excluded.deadline
+                 WHERE excluded.stream IS NULL OR resources.stream=excluded.stream",
+                    params![
+                        p,
+                        s,
+                        r,
+                        owner,
+                        stored,
+                        expires_at_millis,
+                        stream.as_ref().map(raep_types::StreamId::as_str)
+                    ],
+                )
+                .map_err(|error| sql(&error))?;
+            if changed != 1 {
+                return Err(invalid("registered stream differs from journal"));
+            }
             Ok(OwnershipLease {
                 resource: id.as_str().to_owned(),
                 owner: owner.to_owned(),
@@ -177,6 +194,11 @@ impl Journal {
             let current = self.current(tx, id, now)?.ok_or_else(|| stale(token))?;
             if current.fencing_token != token {
                 return Err(stale(token));
+            }
+            if matches!(self.backing, Backing::Shared { .. })
+                && self.stream_in(tx, id)? != bridge::stream(tx, &self.namespace, id)?
+            {
+                return Err(invalid("registered stream differs from journal"));
             }
             action(tx)
         })

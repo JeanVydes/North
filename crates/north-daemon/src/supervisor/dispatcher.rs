@@ -1,12 +1,75 @@
 //! Drives bounded ingress and drains each owned execution at shutdown.
 
-use north_runtime::{Admission, ExecutionId, Store};
+use north_runtime::{Admission, ExecutionId, Owner, Prompt, Store, Submission};
 use std::sync::Arc;
 use tokio::{sync::mpsc, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use super::{Shared, Submit, Supervised, SupervisionError, execution};
+use super::{Shared, Submit, Supervised, SupervisionError, Supervisor, execution, oneshot};
 use crate::provider::Provider;
+
+impl Supervisor {
+    pub(crate) async fn submit(
+        &self,
+        owner: &Owner,
+        request: Submission,
+        prompt: Prompt,
+    ) -> Supervised<ExecutionId> {
+        self.enqueue(
+            owner,
+            request,
+            prompt,
+            #[cfg(test)]
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn enqueue(
+        &self,
+        owner: &Owner,
+        request: Submission,
+        prompt: Prompt,
+        #[cfg(test)] ticket: Option<super::guarded::Ticket>,
+    ) -> Supervised<ExecutionId> {
+        self.shared.authorize(owner)?;
+        #[cfg(test)]
+        if self.is_guarded() != ticket.is_some() {
+            return Err(SupervisionError::Unknown);
+        }
+        let lease = match Arc::clone(&self.shared.capacity).try_acquire_owned() {
+            Ok(lease) => lease,
+            Err(_) if self.inbox.is_closed() => return Err(SupervisionError::Closed),
+            Err(_) => {
+                #[cfg(test)]
+                if let Some(ticket) = ticket {
+                    return ticket.reconcile(&self.shared, owner.clone(), request).await;
+                }
+                let owner = owner.clone();
+                return self
+                    .shared
+                    .access(move |store| store.receipt(&owner, &request))
+                    .await?
+                    .ok_or(SupervisionError::Limit);
+            }
+        };
+        let (reply, receipt) = oneshot::channel();
+        let submit = Submit {
+            #[cfg(test)]
+            ticket,
+            owner: owner.clone(),
+            request,
+            prompt,
+            lease,
+            reply,
+        };
+        self.inbox.try_send(submit).map_err(|error| match error {
+            mpsc::error::TrySendError::Closed(_) => SupervisionError::Closed,
+            mpsc::error::TrySendError::Full(_) => SupervisionError::Limit,
+        })?;
+        receipt.await.map_err(|_| SupervisionError::Unknown)?
+    }
+}
 
 struct ActiveRun {
     owner: Arc<Shared>,
@@ -70,14 +133,23 @@ async fn dispatch(
     let Submit {
         owner,
         request,
+        #[cfg(test)]
+        ticket,
         prompt,
         lease,
         reply,
     } = submit;
     let caller = owner.clone();
-    let admission = shared
-        .access(move |store| store.admit(&caller, &request))
-        .await;
+    let admission = async {
+        #[cfg(test)]
+        if let Some(ticket) = ticket {
+            return ticket.admit(shared, caller, request).await;
+        }
+        shared
+            .access(move |store| store.admit(&caller, &request))
+            .await
+    }
+    .await;
     match admission {
         Ok(Admission::Fresh(id)) => {
             let token = stop.child_token();

@@ -1,22 +1,28 @@
 //! Disposable SQLite backing for the pinned RAEP storage conformance suite.
-//! Only disposable test databases accept synthetic session IDs without host
+//! Only standalone conformance accepts synthetic session IDs without host
 //! rows. No production migration, ownership grant or recovery capability.
 //! Callers never receive a live transaction or hold one across a future.
 
+use super::{SqliteStore, bridge};
 use north_runtime::Owner;
 use raep_ports::DurableStorageError;
 use raep_types::{SessionId, StreamId};
 use rusqlite::{Connection, TransactionBehavior, params};
-use std::{path::Path, sync::Mutex};
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
+mod bound;
 mod codec;
 mod events;
 mod interactions;
 mod lease;
 mod port;
 mod receipts;
+pub(super) use receipts::check_active_submission;
 mod recovery;
-mod schema;
+pub(super) mod schema;
 mod tests;
 
 type ResultOf<T> = Result<T, DurableStorageError>;
@@ -25,11 +31,22 @@ type ResultOf<T> = Result<T, DurableStorageError>;
 /// Advancing it is a separate test action, not inferred from a caller's
 /// timestamp or rolled back on a rejected operation. Not a wall-clock source.
 #[derive(Clone, Copy)]
-struct WallMillis(i64);
+pub(super) struct WallMillis(i64);
 
-struct Journal {
+pub(super) struct Journal {
     namespace: Owner,
-    connection: Mutex<Connection>,
+    backing: Backing,
+}
+
+/// Standalone conformance accepts synthetic resources. Only the explicitly
+/// combined fixture shares a connection, transaction and lifetime lease
+/// with the host; it never opens the database a second time.
+enum Backing {
+    Standalone(Box<Mutex<Connection>>),
+    Shared {
+        store: Arc<SqliteStore>,
+        binding: [u8; 32],
+    },
 }
 
 fn sql(error: &rusqlite::Error) -> DurableStorageError {
@@ -53,8 +70,15 @@ impl Journal {
     fn open(path: &Path, namespace: Owner) -> ResultOf<Self> {
         Ok(Self {
             namespace,
-            connection: Mutex::new(schema::open(path)?),
+            backing: Backing::Standalone(Box::new(Mutex::new(schema::open(path)?))),
         })
+    }
+
+    pub(super) fn shared(store: Arc<SqliteStore>, namespace: Owner, binding: [u8; 32]) -> Self {
+        Self {
+            namespace,
+            backing: Backing::Shared { store, binding },
+        }
     }
 
     fn key<'a>(&'a self, id: &'a SessionId) -> [&'a str; 3] {
@@ -66,8 +90,11 @@ impl Journal {
     }
 
     fn write<T>(&self, action: impl FnOnce(&Connection, WallMillis) -> ResultOf<T>) -> ResultOf<T> {
-        let mut db = self
-            .connection
+        let connection = match &self.backing {
+            Backing::Standalone(db) => db.as_ref(),
+            Backing::Shared { store, .. } => &store.connection,
+        };
+        let mut db = connection
             .lock()
             .map_err(|_| DurableStorageError::Backend("journal lock poisoned".into()))?;
         let tx = db
@@ -107,6 +134,9 @@ impl Journal {
         if let Some(stored) = existing {
             return StreamId::new(stored).map_err(|_| invalid("invalid stored stream"));
         }
+        if matches!(self.backing, Backing::Shared { .. }) {
+            return Err(invalid("missing registered stream"));
+        }
         let stream = StreamId::generate();
         let [principal, scope, session] = key;
         tx.execute(
@@ -123,6 +153,9 @@ impl Journal {
         let id = session(resource)?;
         self.fenced(&id, token, |tx| {
             let key = self.key(&id);
+            if matches!(self.backing, Backing::Shared { .. }) {
+                return Err(invalid("host-bound retirement is not supported"));
+            }
             for statement in [
                 "DELETE FROM journal_events WHERE principal=? AND scope=? AND session=?",
                 "DELETE FROM pending_executions WHERE principal=? AND scope=? AND session=?",

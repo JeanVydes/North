@@ -2,6 +2,8 @@
 
 mod dispatcher;
 mod execution;
+#[cfg(test)]
+mod guarded;
 mod observe;
 #[cfg(test)]
 mod tests;
@@ -30,6 +32,9 @@ pub(crate) enum SupervisionError {
     Missing,
     #[error("conflicting precondition")]
     Conflict,
+    #[cfg(test)]
+    #[error("journal committed no-start exclusion")]
+    SealedNoStart,
     #[error("admission capacity exhausted")]
     Limit,
     #[error("state failed integrity checks")]
@@ -60,7 +65,12 @@ type Supervised<T> = Result<T, SupervisionError>;
 
 struct Shared {
     owner: Owner,
+    #[cfg(not(test))]
     store: SqliteStore,
+    #[cfg(test)]
+    store: Arc<SqliteStore>,
+    #[cfg(test)]
+    mode: guarded::Mode,
     changed: Notify,
     active: Mutex<HashMap<ExecutionId, CancellationToken>>,
     capacity: Arc<Semaphore>,
@@ -97,6 +107,8 @@ impl Shared {
 struct Submit {
     owner: Owner,
     request: Submission,
+    #[cfg(test)]
+    ticket: Option<guarded::Ticket>,
     prompt: Prompt,
     lease: OwnedSemaphorePermit,
     reply: oneshot::Sender<Supervised<ExecutionId>>,
@@ -117,7 +129,34 @@ impl Supervisor {
         recovery_bound: NonZeroUsize,
         stop: CancellationToken,
     ) -> Supervised<(Self, JoinHandle<Supervised<()>>)> {
+        Self::launch(
+            #[cfg(not(test))]
+            store,
+            #[cfg(test)]
+            (Arc::new(store), guarded::Mode::Volatile),
+            provider,
+            owner,
+            capacity,
+            recovery_bound,
+            stop,
+        )
+        .await
+    }
+
+    async fn launch(
+        #[cfg(not(test))] store: SqliteStore,
+        #[cfg(test)] source: (Arc<SqliteStore>, guarded::Mode),
+        provider: Provider,
+        owner: &Owner,
+        capacity: NonZeroUsize,
+        recovery_bound: NonZeroUsize,
+        stop: CancellationToken,
+    ) -> Supervised<(Self, JoinHandle<Supervised<()>>)> {
+        #[cfg(test)]
+        let (store, mode) = source;
         let shared = Arc::new(Shared {
+            #[cfg(test)]
+            mode,
             owner: owner.clone(),
             store,
             changed: Notify::new(),
@@ -184,40 +223,6 @@ impl Supervisor {
         self.shared
             .access(move |store| store.belongs_to_session(&owner, &id, &session))
             .await
-    }
-
-    pub(crate) async fn submit(
-        &self,
-        owner: &Owner,
-        request: Submission,
-        prompt: Prompt,
-    ) -> Supervised<ExecutionId> {
-        self.shared.authorize(owner)?;
-        let lease = match Arc::clone(&self.shared.capacity).try_acquire_owned() {
-            Ok(lease) => lease,
-            Err(_) if self.inbox.is_closed() => return Err(SupervisionError::Closed),
-            Err(_) => {
-                let owner = owner.clone();
-                return self
-                    .shared
-                    .access(move |store| store.receipt(&owner, &request))
-                    .await?
-                    .ok_or(SupervisionError::Limit);
-            }
-        };
-        let (reply, receipt) = oneshot::channel();
-        let submit = Submit {
-            owner: owner.clone(),
-            request,
-            prompt,
-            lease,
-            reply,
-        };
-        self.inbox.try_send(submit).map_err(|error| match error {
-            mpsc::error::TrySendError::Closed(_) => SupervisionError::Closed,
-            mpsc::error::TrySendError::Full(_) => SupervisionError::Limit,
-        })?;
-        receipt.await.map_err(|_| SupervisionError::Unknown)?
     }
 
     pub(crate) async fn cancel(&self, owner: &Owner, id: &ExecutionId) -> Supervised<()> {

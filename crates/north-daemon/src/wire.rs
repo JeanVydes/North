@@ -4,6 +4,8 @@ mod access;
 #[cfg(test)]
 mod authority;
 mod host;
+#[cfg(test)]
+pub(crate) use host::identity;
 mod observe;
 mod operations;
 

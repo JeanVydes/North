@@ -2,7 +2,7 @@
 //! permit. Two disposable databases cannot establish atomic fresh admission.
 //! Never bind this composition outside the process witness.
 mod peer;
-mod process;
+pub(super) mod process;
 
 use super::{
     super::{WallMillis, events::Retention, sql},
@@ -30,7 +30,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
-const BEARER: &str = "restart-only-north-fixture-credential";
+pub(super) const BEARER: &str = "restart-only-north-fixture-credential";
 
 enum Boot {
     Original,
@@ -73,7 +73,7 @@ fn completed_stream_after_process_exit() -> Check {
         })
 }
 
-fn now() -> Check<i64> {
+pub(super) fn now() -> Check<i64> {
     Ok(i64::try_from(
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
     )?)
@@ -131,7 +131,7 @@ async fn serve(
     Ok(())
 }
 
-async fn negotiate(
+pub(super) async fn negotiate(
     server: &raep_server::ProtocolServer,
     access: &impl Authenticator<Error = raep_http::auth::AuthError>,
 ) -> Check<raep_server::ConnectionContext> {
@@ -179,7 +179,7 @@ async fn persist(root: &Path, boot: &Boot, trace: Vec<Envelope<Event>>) -> Check
     Ok(())
 }
 
-async fn lease(port: &FixturePort, session: &SessionId) -> Check<(u64, WallMillis)> {
+pub(super) async fn lease(port: &FixturePort, session: &SessionId) -> Check<(u64, WallMillis)> {
     let id = session.clone();
     let (token, expiry) = port
         .work(move |journal| {

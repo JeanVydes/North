@@ -6,7 +6,7 @@ use std::path::Path;
 
 const APPLICATION: i64 = 0x4e52_4a46; // NRJF
 const VERSION: i64 = 3;
-const DDL: &str = "
+pub(in super::super) const DDL: &str = "
 CREATE TABLE clock (
     slot INTEGER PRIMARY KEY CHECK(slot=1),
     millis INTEGER NOT NULL CHECK(millis>=0),
@@ -67,7 +67,7 @@ CREATE TABLE prepared_submissions (
     FOREIGN KEY(principal,scope,op_key) REFERENCES operations ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;";
 
-pub(super) fn open(path: &Path) -> ResultOf<Connection> {
+pub(in super::super) fn open(path: &Path) -> ResultOf<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_CREATE
         | OpenFlags::SQLITE_OPEN_READ_WRITE
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -133,7 +133,7 @@ fn validate(db: &Connection) -> ResultOf<()> {
 /// Called inside the same IMMEDIATE transaction as each mutation, before
 /// pruning any rows. Detects a counter below surviving tokens, not rollback
 /// of the entire database or deletion of all evidence for an old generation.
-pub(super) fn checked_clock(db: &Connection) -> ResultOf<WallMillis> {
+pub(in super::super) fn checked_clock(db: &Connection) -> ResultOf<WallMillis> {
     db.query_row(
         "SELECT millis FROM clock WHERE slot=1
          AND last_token>=coalesce((SELECT max(token) FROM resources),0)",
