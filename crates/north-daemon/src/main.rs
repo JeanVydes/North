@@ -5,7 +5,7 @@ mod provider;
 mod store;
 mod wire;
 
-use std::{io, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+use std::{future::Future, io, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
 use thiserror::Error;
 use tokio::{net::TcpListener, task, time};
 use tokio_util::sync::CancellationToken;
@@ -74,12 +74,13 @@ fn config_path<E: std::error::Error + 'static>() -> Result<PathBuf, DaemonError<
 }
 
 enum End<E> {
-    Signal(io::Result<()>),
+    Signal,
     Carrier(Result<Result<(), wire::WireError>, task::JoinError>),
     Worker(Result<Result<(), SupervisionError<E>>, task::JoinError>),
 }
 async fn serve() -> Result<(), Box<dyn std::error::Error>> {
     let path = config_path::<store::Error>()?;
+    let shutdown = shutdown_signal()?;
     let Instance {
         runtime,
         database,
@@ -99,6 +100,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
                 provider,
                 binding_fingerprint,
                 DrainPolicy::LegacyDeadline,
+                shutdown,
             )
             .await?;
         }
@@ -112,6 +114,7 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
                         provider,
                         binding_fingerprint,
                         DrainPolicy::HoldLease,
+                        shutdown,
                     )
                 })
                 .await??;
@@ -138,6 +141,7 @@ async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
     provider: M,
     binding_fingerprint: [u8; 32],
     drain_policy: DrainPolicy,
+    shutdown: impl Future<Output = ()>,
 ) -> Result<(), DaemonError<S::Error>> {
     let RuntimeSettings {
         listen,
@@ -179,7 +183,7 @@ async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
     ));
     eprintln!("northd: ready http://{address}");
     let end = tokio::select! {
-        signal = shutdown_signal() => End::Signal(signal),
+        () = shutdown => End::Signal,
         result = &mut carrier => End::Carrier(result),
         result = &mut worker => End::Worker(result),
     };
@@ -188,9 +192,8 @@ async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
     let drained = async move {
         let service = async {
             match end {
-                End::Signal(signal) => {
+                End::Signal => {
                     let (transport, execution) = tokio::join!(carrier, worker);
-                    signal?;
                     transport??;
                     drained_worker(execution)?;
                 }
@@ -241,17 +244,25 @@ fn drained_worker<E: std::error::Error + 'static>(
     }
 }
 
+// Register synchronously before starting any owned daemon work. The
+// returned future waits on receivers that are already subscribed.
 #[cfg(unix)]
-async fn shutdown_signal() -> io::Result<()> {
+fn shutdown_signal() -> io::Result<impl Future<Output = ()> + Send> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut terminate = signal(SignalKind::terminate())?;
-    tokio::select! {
-        result = tokio::signal::ctrl_c() => result,
-        _ = terminate.recv() => Ok(()),
-    }
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => (),
+            _ = interrupt.recv() => (),
+        }
+    })
 }
 
-#[cfg(not(unix))]
-async fn shutdown_signal() -> io::Result<()> {
-    tokio::signal::ctrl_c().await
+#[cfg(windows)]
+fn shutdown_signal() -> io::Result<impl Future<Output = ()> + Send> {
+    let mut interrupt = tokio::signal::windows::ctrl_c()?;
+    Ok(async move {
+        let _signal = interrupt.recv().await;
+    })
 }
