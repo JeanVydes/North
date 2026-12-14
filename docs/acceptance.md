@@ -61,4 +61,17 @@ build. Véanse alcance y límites en la
 [Decisión 0004](decision-0004-local-service.md). No acredita distribución
 ni sustitución del localizador durante un descubrimiento exitoso.
 
+## Verificación de instalación y medición (parciales)
+
+- W20: instalación temporal de ambos binarios desde un árbol Git, con
+  build Linux de prueba y dependencias bloqueadas en caché. Ejercitados
+  selección explícita/ICR y estado local. No prueba una caché vacía,
+  distribución ni licencias para publicar.
+- W17: 100/100 muestras calientes para cada espera simulada de 0 y 50 ms
+  (5 muestras frías y 5 de calentamiento adicionales por serie). Esto
+  verifica el procedimiento en Debug, no fija un criterio de rendimiento
+  Release ni acredita saturación, concurrencia o costes del proveedor.
+
+Comandos, condiciones y límites en [Verificación](verification.md).
+
 No acreditado: I/O de proveedor live, distribución para otras plataformas, operaciones heterogéneas públicas completas, revocación en vivo, fencing de interacciones protegidas, recovery RAEP durable, bootstrap después de retención y administración del ciclo de servicio más allá de la CLI foreground en Linux. W10, W12, W13, W16 y los gates de candidato correspondientes siguen abiertos.

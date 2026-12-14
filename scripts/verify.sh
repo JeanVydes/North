@@ -12,6 +12,7 @@ case "${1:-all}" in
 esac
 test -f Cargo.toml || { echo "Architecture only: Rust verification not yet available" >&2; exit 2; }
 python3 scripts/test_check_cargo_graph.py
+python3 scripts/check_cargo_graph.py
 python3 scripts/check_cargo_graph.py --all-features
 python3 - <<'CHECK_SOURCE'
 from pathlib import Path

@@ -32,6 +32,21 @@ def check(graph):
         errors.append("Workspace must contain exactly runtime, CLI and daemon")
     nodes = {node["id"]: node for node in graph["resolve"]["nodes"]}
 
+    # The source checks below must not pass vacuously when a dependency is
+    # removed, moved to tests or builds, or hidden behind a target selector.
+    for member, required in {
+        "north-cli": {"raep-client", "raep-net"},
+        "north-daemon": {"icr", "norte", "raep-http", "raep-server"},
+    }.items():
+        node = nodes.get(members.get(member), {})
+        linked = {
+            packages[edge["pkg"]]["name"]
+            for edge in node.get("deps", [])
+            if any(kind["kind"] is None and kind["target"] is None for kind in edge["dep_kinds"])
+        }
+        if missing := sorted(required - linked):
+            errors.append(f"{member}: missing normal production dependencies: {', '.join(missing)}")
+
     def closure(start):
         visited = set()
         todo = [start] if start else []

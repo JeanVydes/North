@@ -9,6 +9,8 @@ El runtime se puede embeber. Su daemon expone RAEP 2 y la única aplicación cli
 
 ## Verificar desde el repositorio
 
+Los procedimientos de [instalación limpia y medición](docs/verification.md) complementan el verificador.
+
 En Linux, con Rust estable, 1.89.0, Python 3, cargo-deny y cargo-machete, ejecuta `sh scripts/verify.sh`. El test usa los binarios reales y un proveedor SSE local determinista: no necesita credenciales de un servicio ni ejecuta solicitudes live. La prueba ICR usa la revisión bloqueada de su registro, no un checkout hermano. Para iniciar y comprobar una instancia local en Linux, usa una ruta explícita en un directorio privado:
 
 ```sh

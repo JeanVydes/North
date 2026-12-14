@@ -12,12 +12,13 @@ def graph():
     references = {
         "north-cli": None, "north-runtime": None, "north-daemon": None,
         "norte": REGISTRY, "norte-types": REGISTRY,
-        "raep-client": RAEP_SOURCE,
+        "raep-client": RAEP_SOURCE, "raep-net": RAEP_SOURCE,
+        "raep-http": RAEP_SOURCE, "raep-server": RAEP_SOURCE,
         "icr": ICR_SOURCE,
         "codec-check": REGISTRY,
     }
-    edges = {"north-cli": ["raep-client", "codec-check"],
-             "north-daemon": ["north-runtime", "norte", "icr"],
+    edges = {"north-cli": ["raep-client", "raep-net", "codec-check"],
+             "north-daemon": ["north-runtime", "norte", "icr", "raep-http", "raep-server"],
              "icr": ["norte-types"]}
     nodes = [{"id": key, "deps": [
         {"pkg": dep, "name": f"alias-{dep}", "dep_kinds": [{"kind": None, "target": None}]}
@@ -46,6 +47,17 @@ class CargoGraphTest(unittest.TestCase):
                 package = next(p for p in altered["packages"] if p["id"] == name)
                 package["source"] = package["source"].replace("JeanVydes", "unreviewed-owner")
                 self.assertEqual(1, len(check(altered)))
+
+    def test_dependency_present_in_lock_but_not_used_in_production(self):
+        for kinds in ([], [{"kind": "dev", "target": None}], [{"kind": "build", "target": None}],
+                      [{"kind": None, "target": "cfg(unix)"}]):
+            with self.subTest(kinds=kinds):
+                altered = graph()
+                daemon = next(n for n in altered["resolve"]["nodes"] if n["id"] == "north-daemon")
+                edge = next(d for d in daemon["deps"] if d["pkg"] == "icr")
+                edge["dep_kinds"] = kinds
+                self.assertTrue(any("missing normal production dependencies: icr" in problem
+                                    for problem in check(altered)))
 
     def test_workspace_lint_inheritance_cannot_be_omitted_or_switched_off(self):
         with tempfile.TemporaryDirectory() as temporary:
