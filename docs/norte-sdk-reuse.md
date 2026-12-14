@@ -24,6 +24,38 @@ governs where the integration belongs.
 | [Blob storage](https://github.com/JeanVydes/Norte/blob/5303862/norte-core/src/blob.rs), [media and preprocessing](https://github.com/JeanVydes/Norte/blob/5303862/norte-core/src/preprocess.rs), [provider files](https://github.com/JeanVydes/Norte/blob/5303862/norte-core/src/files/port.rs) | Outside this slice; reuse on need | Content-addressed bytes, media adapters, and provider file handles are distinct. Reuse existing ports; North supplies scoped access, budgets, retention, and durable ownership. A blob ID is not authority. |
 | [Other neutral inference contracts](https://github.com/JeanVydes/Norte/tree/5303862/norte-core/src) | Not applicable to this increment | Embeddings, rerank, decision, batch, realtime, moderation, and token counting do not require speculative North adapters. Adopt the appropriate SDK contract only at its first real use. |
 
+## Independent provider-observation checkpoint
+
+North `c648b7b` still builds an uninstrumented Norte HTTP transport at
+the composition boundary. The installed `norte-otel 0.1.0` package
+identifies SDK revision `5303862`; its
+[`OtelTransport`](https://github.com/JeanVydes/Norte/blob/5303862/norte-otel/src/transport/mod.rs)
+decorates that existing port without requiring a session, a layer, a
+collector, or a change to the supervisor. Test that candidate first
+with an in-process recorder and propagation disabled. Do not install
+a global provider or export telemetry by default. The successful single-send
+fixture should record one HTTP attempt with retries disabled and no extra send
+on rejection or replay. HTTP attempts are not model invocations, and admission
+need not send at all. Use synthetic sentinel credentials, content, continuity
+and provider request IDs to verify redaction. Transport spans include request
+IDs independently of propagation; filter spans before export or use metrics only.
+
+Keep the layers milestone separate: the published `LayerContext` requires
+a session and turn, and the continuation is callable more than once.
+Neither a synthetic session nor an SDK layer grants another provider
+call. Likewise, replaying native events into the SDK accumulator is a
+read-only operation; do not infer durable continuity compatibility or
+dispatch authority from an assembled snapshot.
+
+Use the existing deterministic SSE provider for paired baseline and
+instrumented runs on the same build, recording compiler, platform,
+sample count and admission-to-first-provider-poll separately from
+provider delay, North store/settlement and RAEP delivery. HTTP first-body
+time is not first-token time, and HTTP success does not establish settlement. In-process or provider-free microbenchmarks cannot certify live-provider latency.
+Record durable usage from committed native events, never from an
+exporter or timing metric. No performance or instrumentation result is
+claimed here.
+
 ## Supervisor corrections, in scoped increments
 
 - **Request identity:** bind invocation, scope, exact trusted service binding,
