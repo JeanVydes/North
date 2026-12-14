@@ -2,6 +2,8 @@
 #[path = "../../../tests/storage_contract/mod.rs"]
 mod contract;
 mod races;
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+mod remote_owner;
 
 use crate::RelationalStore;
 use norte_core as scenario_sdk;
@@ -12,7 +14,10 @@ type Test = Result<(), Box<dyn std::error::Error>>;
 #[tokio::test]
 async fn sqlite_shared_public_store_contract() -> Test {
     let (_directory, db) = crate::tests::database(false).await?;
-    let store = RelationalStore { db: db.clone() };
+    let store = RelationalStore {
+        db: db.clone(),
+        epoch: None,
+    };
     contract::assert_store_contract(&store).await?;
     races::verify(&store).await?;
     db.close().await?;
@@ -63,9 +68,12 @@ async fn remote_contract(
         .try_get("", "version")
         .map_err(|error| fixture_error("version decode", None, &error))?;
     eprintln!("{label} engine {version}");
-    let store = RelationalStore { db: db.clone() };
+    let store = remote_owner::verify(&db).await?;
     contract::assert_store_contract(&store).await?;
     races::verify(&store).await?;
+    let epoch = store.epoch.as_ref().ok_or("missing remote owner")?;
+    crate::owner::release(&db, epoch).await?;
+    remote_owner::verify_crash(&db).await?;
     db.close()
         .await
         .map_err(|error| fixture_error("close", None, &error))?;
@@ -117,11 +125,15 @@ fn fixture_error(
 }
 
 #[cfg(feature = "postgres")]
+const POSTGRES_FIXTURE: &str =
+    "postgres://north_test:north_fixture_only@127.0.0.1:35432/north_conformance";
+
+#[cfg(feature = "postgres")]
 #[tokio::test]
 async fn postgres_shared_public_store_contract() -> Test {
     remote_contract(
         "PostgreSQL",
-        "postgres://north_test:north_fixture_only@127.0.0.1:35432/north_conformance",
+        POSTGRES_FIXTURE,
         include_str!("schema/postgres.sql"),
         |options| {
             options.map_sqlx_postgres_opts(sqlx::ConnectOptions::disable_statement_logging);
@@ -131,11 +143,15 @@ async fn postgres_shared_public_store_contract() -> Test {
 }
 
 #[cfg(feature = "mysql")]
+const MYSQL_FIXTURE: &str =
+    "mysql://north_test:north_fixture_only@127.0.0.1:33306/north_conformance";
+
+#[cfg(feature = "mysql")]
 #[tokio::test]
 async fn mysql_shared_public_store_contract() -> Test {
     remote_contract(
         "MySQL",
-        "mysql://north_test:north_fixture_only@127.0.0.1:33306/north_conformance",
+        MYSQL_FIXTURE,
         include_str!("schema/mysql.sql"),
         |options| {
             options.map_sqlx_mysql_opts(sqlx::ConnectOptions::disable_statement_logging);

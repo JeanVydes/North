@@ -17,6 +17,7 @@ use crate::{
 /// This type intentionally exposes no public constructor yet.
 pub struct RelationalStore {
     pub(super) db: DatabaseConnection,
+    pub(super) epoch: Option<crate::owner::WriteEpoch>,
 }
 
 impl Store for RelationalStore {
@@ -29,7 +30,7 @@ impl Store for RelationalStore {
         fingerprint: &Fingerprint,
         id: &SessionId,
     ) -> ResultOf<SessionId> {
-        session::create(&self.db, owner, key, fingerprint, id).await
+        session::create(&self.db, self.epoch.as_ref(), owner, key, fingerprint, id).await
     }
 
     async fn exists(&self, owner: &Owner, id: &SessionId) -> ResultOf<bool> {
@@ -40,7 +41,7 @@ impl Store for RelationalStore {
     }
 
     async fn close(&self, owner: &Owner, id: &SessionId) -> ResultOf<()> {
-        session::close(&self.db, owner, id).await
+        session::close(&self.db, self.epoch.as_ref(), owner, id).await
     }
 
     async fn belongs_to_session(
@@ -70,7 +71,7 @@ impl Store for RelationalStore {
     }
 
     async fn admit(&self, owner: &Owner, submission: &Submission) -> ResultOf<Admission> {
-        admission::admit(&self.db, owner, submission).await
+        admission::admit(&self.db, self.epoch.as_ref(), owner, submission).await
     }
 
     async fn snapshot(&self, owner: &Owner, id: &ExecutionId) -> ResultOf<Snapshot> {
@@ -84,7 +85,7 @@ impl Store for RelationalStore {
         expected: Revision,
         change: Change,
     ) -> ResultOf<Snapshot> {
-        records::change(&self.db, owner, id, expected, change).await
+        records::change(&self.db, self.epoch.as_ref(), owner, id, expected, change).await
     }
 
     async fn next(
@@ -101,6 +102,6 @@ impl Store for RelationalStore {
         owner: &Owner,
         bound: NonZeroUsize,
     ) -> ResultOf<Vec<(ExecutionId, Snapshot)>> {
-        records::pending(&self.db, owner, bound).await
+        records::pending(&self.db, self.epoch.as_ref(), owner, bound).await
     }
 }

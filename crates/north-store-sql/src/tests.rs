@@ -1,12 +1,11 @@
-//! Exercise the private transactions on a real temporary SQLite file.
-//! Not a production database bootstrap or a complete store witness.
+//! Test native transactions against a disposable SQLite file.
 
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, PrincipalId,
     RequestKey, Revision, ScopeId, SessionId, Snapshot, State, StoreError, Submission,
 };
 use sea_orm::{ConnectOptions, ConnectionTrait, Database, DatabaseConnection};
-use std::time::Duration;
+use std::{num::NonZeroUsize, time::Duration};
 
 use crate::{admission, observe, records, session};
 
@@ -59,15 +58,15 @@ async fn actual_file_replays_exactly_and_preserves_close_exclusion() -> Test {
     let exact = Fingerprint::new("exact-commitment")?;
     let different = Fingerprint::new("other-commitment")?;
     assert_eq!(
-        session::create(&db, &alice, &create, &exact, &id).await?,
+        session::create(&db, None, &alice, &create, &exact, &id).await?,
         id
     );
     assert_eq!(
-        session::create(&db, &alice, &create, &exact, &next).await?,
+        session::create(&db, None, &alice, &create, &exact, &next).await?,
         id
     );
     assert!(matches!(
-        session::create(&db, &alice, &create, &different, &next).await,
+        session::create(&db, None, &alice, &create, &different, &next).await,
         Err(StoreError::Conflict)
     ));
     let call = RequestKey::new("run")?;
@@ -85,8 +84,8 @@ async fn actual_file_replays_exactly_and_preserves_close_exclusion() -> Test {
     ));
     assert_eq!(admission::receipt(&db, &alice, &one).await?, None);
     let (left, right) = tokio::join!(
-        admission::admit(&db, &alice, &one),
-        admission::admit(&db, &alice, &two)
+        admission::admit(&db, None, &alice, &one),
+        admission::admit(&db, None, &alice, &two)
     );
     match (left?, right?) {
         (Admission::Fresh(fresh), Admission::Replay(replay))
@@ -94,22 +93,23 @@ async fn actual_file_replays_exactly_and_preserves_close_exclusion() -> Test {
         actual => return Err(format!("expected one fresh and one replay, got {actual:?}").into()),
     }
     assert!(matches!(
-        session::close(&db, &alice, &id).await,
+        session::close(&db, None, &alice, &id).await,
         Err(StoreError::Conflict)
     ));
     session::create(
         &db,
+        None,
         &alice,
         &RequestKey::new("create-b")?,
         &different,
         &next,
     )
     .await?;
-    session::close(&db, &alice, &next).await?;
-    session::close(&db, &alice, &next).await?;
+    session::close(&db, None, &alice, &next).await?;
+    session::close(&db, None, &alice, &next).await?;
     let closed = Submission::new(Some(next), RequestKey::new("closed")?, different, first);
     assert!(matches!(
-        admission::admit(&db, &alice, &closed).await,
+        admission::admit(&db, None, &alice, &closed).await,
         Err(StoreError::Missing)
     ));
     db.close().await?;
@@ -118,8 +118,6 @@ async fn actual_file_replays_exactly_and_preserves_close_exclusion() -> Test {
 
 #[tokio::test]
 async fn stale_or_failed_cas_cannot_change_snapshot_or_append() -> Test {
-    use std::num::NonZeroUsize;
-
     let (_directory, db) = database(true).await?;
     let owner = Owner::new(PrincipalId::new("alice")?, ScopeId::new("test")?);
     let first = Submission::new(
@@ -129,11 +127,11 @@ async fn stale_or_failed_cas_cannot_change_snapshot_or_append() -> Test {
         ExecutionId::new("execution-a")?,
     );
     let id = first.execution();
-    let _ = admission::admit(&db, &owner, &first).await?;
+    let _ = admission::admit(&db, None, &owner, &first).await?;
     let initial = Revision::new(0);
     let (left, right) = tokio::join!(
-        records::change(&db, &owner, id, initial, Change::Start),
-        records::change(&db, &owner, id, initial, Change::Start),
+        records::change(&db, None, &owner, id, initial, Change::Start),
+        records::change(&db, None, &owner, id, initial, Change::Start),
     );
     let winner = match (left, right) {
         (Ok(snapshot), Err(StoreError::Conflict)) | (Err(StoreError::Conflict), Ok(snapshot)) => {
@@ -150,24 +148,25 @@ async fn stale_or_failed_cas_cannot_change_snapshot_or_append() -> Test {
     );
     assert_eq!(observe::next(&db, &owner, id, position).await?, None);
     assert_eq!(
-        records::pending(&db, &owner, NonZeroUsize::MIN).await?,
+        records::pending(&db, None, &owner, NonZeroUsize::MIN).await?,
         [(id.clone(), winner.clone())]
     );
-
     let second = Submission::new(
         None,
         RequestKey::new("other-run")?,
         Fingerprint::new("other")?,
         ExecutionId::new("execution-b")?,
     );
-    let _ = admission::admit(&db, &owner, &second).await?;
+    let _ = admission::admit(&db, None, &owner, &second).await?;
     assert!(matches!(
-        records::pending(&db, &owner, NonZeroUsize::MIN).await,
+        records::pending(&db, None, &owner, NonZeroUsize::MIN).await,
         Err(StoreError::Limit)
     ));
     let capacity = NonZeroUsize::new(2).ok_or("invalid capacity")?;
-    assert_eq!(records::pending(&db, &owner, capacity).await?.len(), 2);
-
+    assert_eq!(
+        records::pending(&db, None, &owner, capacity).await?.len(),
+        2
+    );
     let (observed, finished) = append_native_events(&db, &owner, id, &winner).await?;
     reject_corrupt_rows(&db, &owner, &first, observed, &finished).await?;
     db.close().await?;
@@ -189,6 +188,7 @@ async fn append_native_events(
     assert!(matches!(
         records::change(
             db,
+            None,
             owner,
             id,
             winner.revision(),
@@ -202,6 +202,7 @@ async fn append_native_events(
     db.execute_unprepared("DROP TRIGGER deny_append").await?;
     let observed = records::change(
         db,
+        None,
         owner,
         id,
         winner.revision(),
@@ -216,6 +217,7 @@ async fn append_native_events(
         norte_core::StreamEvent::Finish(norte_core::FinishReason::Other("vendor-specific".into()));
     let finished = records::change(
         db,
+        None,
         owner,
         id,
         observed.revision(),
@@ -263,7 +265,7 @@ async fn reject_corrupt_rows(
         Err(StoreError::Corrupt)
     ));
     assert!(matches!(
-        admission::admit(db, owner, first).await,
+        admission::admit(db, None, owner, first).await,
         Err(StoreError::Corrupt)
     ));
     db.execute_unprepared(
@@ -283,7 +285,7 @@ async fn reject_corrupt_rows(
         Err(StoreError::Corrupt)
     ));
     assert!(matches!(
-        admission::admit(db, owner, first).await,
+        admission::admit(db, None, owner, first).await,
         Err(StoreError::Corrupt)
     ));
     let count = db

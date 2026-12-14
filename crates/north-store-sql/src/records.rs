@@ -123,12 +123,13 @@ pub(super) async fn snapshot(
 
 pub(super) async fn change(
     db: &DatabaseConnection,
+    epoch: Option<&crate::owner::WriteEpoch>,
     owner: &Owner,
     id: &ExecutionId,
     expected: Revision,
     operation: Change,
 ) -> ResultOf<Snapshot> {
-    let tx = mutation(db).await?;
+    let tx = mutation(db, epoch).await?;
     let prior = load(&tx, owner, id).await?;
     if prior.revision() != expected {
         return Err(StoreError::Conflict);
@@ -189,10 +190,11 @@ async fn compare_and_swap(
 
 pub(super) async fn pending(
     db: &DatabaseConnection,
+    epoch: Option<&crate::owner::WriteEpoch>,
     owner: &Owner,
     bound_count: NonZeroUsize,
 ) -> ResultOf<Vec<(ExecutionId, Snapshot)>> {
-    let tx = consistent_read(db).await?;
+    let tx = crate::recovery_read(db, epoch).await?;
     let row_limit = bound_count
         .get()
         .checked_add(1)
