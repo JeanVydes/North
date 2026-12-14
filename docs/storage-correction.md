@@ -11,7 +11,8 @@ At North `040cf8e`, `north-runtime/src/store.rs` owns the synchronous semantic
 port; `supervisor.rs` calls it through `spawn_blocking`. SQLite, its schema and
 lease live under `north-daemon/src/store`; `wire/host.rs` names the concrete
 store in operational code. Memory lives in runtime integration tests. PR #4
-narrows observation, #5 adds a bounded SQLite busy wait and a rollback witness, and #6 shares
+narrows observation; #5, now integrated, adds a bounded SQLite busy wait
+and a rollback witness; #6 shares
 inference and cancellation scenarios across Memory and SQLite. Preserve that
 evidence on the corrected architecture; do not expand the old concrete path
 or depend on a draft PR without checking integration and the exact head.
@@ -60,7 +61,12 @@ permits explicitly instead of adding another executor or supervisor.
 Candidate dependency: [SeaORM 1.1.20](https://docs.rs/crate/sea-orm/1.1.20/source/Cargo.toml)
 with defaults off, Tokio plus macros and only intended SQLx drivers.
 Released SeaORM 2.0.0–2.0.4 declare Rust 1.94, above North's 1.89
-floor. Confirm the resolved 1.1 feature matrix on 1.89 before pinning.
+floor. A standalone Linux probe compiled the three SQLx drivers with Rust
+1.89 and SeaORM 1.1.20; check North's integrated feature graph before pinning.
+Under North's advisory policy the probe passed with PostgreSQL alone,
+but failed with bundled SQLite (RUSTSEC-2026-0459) and MySQL
+(RUSTSEC-2023-0071). These dependency blockers must be resolved before
+enabling the affected drivers; compilation is not engine support.
 SQLx SQLite 0.8.6 and the current rusqlite 0.43 resolve incompatible
 `libsqlite3-sys` lines with the same Cargo native link. Do not add both
 to the workspace lock: replace the driver in the relational cut.
