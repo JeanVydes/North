@@ -1,6 +1,7 @@
 //! Mount the same public behavioral oracle in each real relational engine.
 #[path = "../../../tests/storage_contract/mod.rs"]
 mod contract;
+mod races;
 
 use crate::RelationalStore;
 use norte_core as scenario_sdk;
@@ -11,7 +12,9 @@ type Test = Result<(), Box<dyn std::error::Error>>;
 #[tokio::test]
 async fn sqlite_shared_public_store_contract() -> Test {
     let (_directory, db) = crate::tests::database(false).await?;
-    contract::assert_store_contract(&RelationalStore { db: db.clone() }).await?;
+    let store = RelationalStore { db: db.clone() };
+    contract::assert_store_contract(&store).await?;
+    races::verify(&store).await?;
     db.close().await?;
     Ok(())
 }
@@ -56,7 +59,9 @@ async fn remote_contract(
         .ok_or("fixture returned no engine version")?;
     let version: String = version.try_get("", "version").map_err(diagnostic)?;
     eprintln!("{label} engine {version}");
-    contract::assert_store_contract(&RelationalStore { db: db.clone() }).await?;
+    let store = RelationalStore { db: db.clone() };
+    contract::assert_store_contract(&store).await?;
+    races::verify(&store).await?;
     db.close().await.map_err(diagnostic)?;
     Ok(())
 }
