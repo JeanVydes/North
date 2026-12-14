@@ -2,9 +2,38 @@
 
 use crate::{Cursor, ExecutionId, Observation, Owner, State, Store};
 
-use super::{Supervised, SupervisionError, Supervisor};
+use std::sync::Arc;
 
-impl<S: Store + Send + Sync + 'static> Supervisor<S> {
+use super::{Shared, Supervised, SupervisionError, Supervisor};
+
+/// Read committed observations without submission, cancellation, or session authority.
+///
+/// The host still authorizes disclosure. This handle checks the owner as the
+/// supervisor did, and never reserves execution capacity or acknowledges events.
+///
+/// ```compile_fail
+/// use north_runtime::{ExecutionId, Owner, Store, supervisor::ObservationReader};
+/// async fn cancel<S: Store + Send + Sync + 'static>(
+///     reader: &ObservationReader<S>, owner: &Owner, id: &ExecutionId
+/// ) {
+///     reader.cancel(owner, id).await;
+/// }
+/// ```
+pub struct ObservationReader<S: Store> {
+    shared: Arc<Shared<S>>,
+}
+
+impl<S: Store> Supervisor<S> {
+    /// Issue a capability limited to reading committed execution observations.
+    #[must_use]
+    pub fn observations(&self) -> ObservationReader<S> {
+        ObservationReader {
+            shared: Arc::clone(&self.shared),
+        }
+    }
+}
+
+impl<S: Store + Send + Sync + 'static> ObservationReader<S> {
     /// Fetch the next committed observation, waiting for progress when owned.
     /// Each observer maintains its own cursor; reads do not acknowledge events.
     /// Returns `None` only after the terminal state has no event after the cursor.

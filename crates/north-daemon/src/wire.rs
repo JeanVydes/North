@@ -4,6 +4,7 @@ mod access;
 mod host;
 mod observe;
 
+use crate::store::SqliteStore;
 use access::Access;
 use axum::{
     extract::Request,
@@ -12,6 +13,7 @@ use axum::{
     response::Response,
 };
 pub(crate) use host::Host;
+use north_runtime::{Owner, supervisor::ObservationReader};
 use raep_server::{OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig};
 use std::{future::Future, num::NonZeroUsize, sync::Arc};
 use tokio::net::TcpListener;
@@ -58,6 +60,8 @@ pub(crate) async fn serve(
     listener: TcpListener,
     bearer: String,
     host: Arc<Host>,
+    owner: Owner,
+    reader: ObservationReader<SqliteStore>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), WireError> {
     if !listener.local_addr()?.ip().is_loopback() {
@@ -68,7 +72,7 @@ pub(crate) async fn serve(
         host.clone(),
         host.clone(),
         host.clone(),
-        host.clone(),
+        Arc::new(observe::Observations::new(owner, reader)),
         host.clone(),
         host.clone(),
         OperationRegistry::new(0, 16_384, 16_384),

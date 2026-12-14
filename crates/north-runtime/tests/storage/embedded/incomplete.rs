@@ -71,6 +71,7 @@ async fn exercise(suffix: Vec<StreamEvent>, rejected: Vec<StreamEvent>, outcome:
             .chain([Observation::Terminal(outcome)])
         {
             let (next, actual) = runtime
+                .observations()
                 .next(&user, &id, cursor)
                 .await?
                 .ok_or("missing observation")?;
@@ -82,7 +83,7 @@ async fn exercise(suffix: Vec<StreamEvent>, rejected: Vec<StreamEvent>, outcome:
         if outcome == Outcome::Cancelled {
             assert_eq!(state.usage(), &final_usage());
         }
-        assert_eq!(runtime.next(&user, &id, cursor).await?, None);
+        assert_eq!(runtime.observations().next(&user, &id, cursor).await?, None);
         assert_eq!(
             runtime
                 .submit(&user, request("key", "exact", "retry")?, generation()?)
@@ -124,11 +125,13 @@ async fn cancellation_after_model_open_is_polled_is_indeterminate() -> Check {
         control.entered.notified().await;
         runtime.cancel(&user, &id).await?;
         let (started, first) = runtime
+            .observations()
             .next(&user, &id, Cursor::new(0))
             .await?
             .ok_or("missing start")?;
         assert_eq!(first, Observation::Started);
         let (settled, last) = runtime
+            .observations()
             .next(&user, &id, started)
             .await?
             .ok_or("missing settlement")?;
@@ -137,7 +140,10 @@ async fn cancellation_after_model_open_is_polled_is_indeterminate() -> Check {
             db.snapshot(&user, &id)?.state(),
             State::Terminal(Outcome::Indeterminate)
         );
-        assert_eq!(runtime.next(&user, &id, settled).await?, None);
+        assert_eq!(
+            runtime.observations().next(&user, &id, settled).await?,
+            None
+        );
         assert_eq!(
             runtime
                 .submit(&user, request("key", "exact", "retry")?, generation()?)

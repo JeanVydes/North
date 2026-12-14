@@ -3,6 +3,7 @@
 mod dispatcher;
 mod execution;
 mod observe;
+pub use observe::ObservationReader;
 
 use crate::{
     Change, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, State, Store, StoreError,
@@ -142,9 +143,8 @@ struct Submit<E> {
 /// Shared handle to one generation supervisor for a scoped store and SDK model.
 ///
 /// The embedding host authenticates and authorizes requests before use.
-/// Equality with the configured owner is an additional scope check, not a
-/// grant. Clones share ingress, work, and capacity. Dropping one handle does
-/// not cancel work. The host owns shutdown and joins the worker from [`Self::start`].
+/// Owner equality is a scope check, not a grant. Clones share ingress and
+/// capacity; dropping a handle does not cancel work. The host owns shutdown and joins the worker from [`Self::start`].
 pub struct Supervisor<S: Store> {
     shared: Arc<Shared<S>>,
     inbox: mpsc::Sender<Submit<S::Error>>,

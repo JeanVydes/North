@@ -104,12 +104,20 @@ async fn serve() -> Result<(), DaemonError> {
         stop.clone(),
     )
     .await?;
-    let host = Arc::new(Host::new(owner, supervisor, model, binding_fingerprint)?);
+    let reader = supervisor.observations();
+    let host = Arc::new(Host::new(
+        owner.clone(),
+        supervisor,
+        model,
+        binding_fingerprint,
+    )?);
     let carrier_stop = stop.clone();
     let mut carrier = task::spawn(wire::serve(
         listener,
         bearer,
         host,
+        owner,
+        reader,
         carrier_stop.cancelled_owned(),
     ));
     eprintln!("northd: ready http://{address}");

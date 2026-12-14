@@ -1,12 +1,10 @@
 //! Deterministic projection. A cursor can stop between two wire observations
 //! derived from one immutable host record, without consuming the record twice.
 
-use super::{
-    Host,
-    host::{execution_id, failure},
-};
+use super::host::{execution_id, failure};
+use crate::store::SqliteStore;
 use norte::StreamEvent;
-use north_runtime::{Cursor, Observation, Outcome};
+use north_runtime::{Cursor, Observation, Outcome, Owner, supervisor::ObservationReader};
 use raep_ports::{ExecutionObservationPort, ObservationCursor, RuntimeError, RuntimeFuture};
 use raep_types::{
     ContentPart, ErrorCode, Event, ExecutionId, ExecutionLifecycle, ExecutionObservation,
@@ -197,7 +195,18 @@ fn settlement(outcome: Outcome) -> ExecutionOutcome {
     }
 }
 
-impl ExecutionObservationPort for Host {
+pub(super) struct Observations {
+    owner: Owner,
+    reader: ObservationReader<SqliteStore>,
+}
+
+impl Observations {
+    pub(super) fn new(owner: Owner, reader: ObservationReader<SqliteStore>) -> Self {
+        Self { owner, reader }
+    }
+}
+
+impl ExecutionObservationPort for Observations {
     fn next<'a>(
         &'a self,
         id: &'a ExecutionId,
@@ -222,7 +231,7 @@ impl ExecutionObservationPort for Host {
             // It does not create a RAEP frame, delivery position or ACK.
             for _ in 0..=16_384 {
                 let Some((next, item)) = self
-                    .supervisor
+                    .reader
                     .next(&self.owner, &execution, position.cursor)
                     .await
                     .map_err(|error| failure(&error))?

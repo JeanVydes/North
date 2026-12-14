@@ -76,3 +76,12 @@ and method growth, not reproduce it under a different name.
 4. Require independent architecture review of every material expansion
    of the supervisor or its private shared dependencies. Reject changes
    that require unrelated consumers to obtain the whole handle.
+
+## First executable cut: observation
+
+Composition supplies RAEP with a concrete observation adapter holding only
+an `ObservationReader` and the disclosure owner. The adapter no longer
+holds the host or the submission and cancellation handle. The reader uses
+the existing observation loop and owner check; delivery positions, admission,
+worker ownership, and session transactions are unchanged. A compile-fail
+example exercises the absence of cancellation authority on the reader.

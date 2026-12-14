@@ -3,7 +3,7 @@ use super::{Memory, ReceiptBarrier};
 use north_runtime::{
     Admission, Cursor, ExecutionId, Fingerprint, Observation, Outcome, Owner, PrincipalId,
     RequestKey, ScopeId, State, Store, Submission,
-    supervisor::{SupervisionError, Supervisor},
+    supervisor::{ObservationReader, SupervisionError, Supervisor},
 };
 use std::{
     error::Error,
@@ -56,7 +56,7 @@ async fn embedded_memory_inference_orders_effects_and_replays_under_saturation()
         control.entered.notified().await;
         saturated(&runtime, &user, &id).await?;
         control.release.notify_one();
-        trace(&runtime, &user, &id).await?;
+        trace(&runtime.observations(), &user, &id).await?;
         assert_eq!(db.snapshot(&user, &id)?.usage(), &final_usage());
         assert_eq!(control.calls.load(Ordering::SeqCst), 1);
         stop.cancel();
@@ -110,13 +110,16 @@ async fn saturated(runtime: &Supervisor<Memory>, user: &Owner, id: &ExecutionId)
         Err(SupervisionError::Missing)
     ));
     assert!(matches!(
-        runtime.next(&outside, id, Cursor::new(0)).await,
+        runtime
+            .observations()
+            .next(&outside, id, Cursor::new(0))
+            .await,
         Err(SupervisionError::Missing)
     ));
     Ok(())
 }
 
-async fn trace(runtime: &Supervisor<Memory>, user: &Owner, id: &ExecutionId) -> Check {
+async fn trace(reader: &ObservationReader<Memory>, user: &Owner, id: &ExecutionId) -> Check {
     let mut cursor = Cursor::new(0);
     let native = events().map(|event| Observation::Inference(Box::new(event)));
     for event in [Observation::Started]
@@ -124,7 +127,7 @@ async fn trace(runtime: &Supervisor<Memory>, user: &Owner, id: &ExecutionId) -> 
         .chain(native)
         .chain([Observation::Terminal(Outcome::Completed)])
     {
-        let (next, actual) = runtime
+        let (next, actual) = reader
             .next(user, id, cursor)
             .await?
             .ok_or("missing lifecycle event")?;
@@ -132,7 +135,7 @@ async fn trace(runtime: &Supervisor<Memory>, user: &Owner, id: &ExecutionId) -> 
         assert_eq!(actual, event);
         cursor = next;
     }
-    assert_eq!(runtime.next(user, id, cursor).await?, None);
+    assert_eq!(reader.next(user, id, cursor).await?, None);
     Ok(())
 }
 
@@ -157,13 +160,17 @@ async fn rejected_start_and_orphan_do_not_issue_or_wait_for_inference() -> Check
         );
         assert!(matches!(
             runtime
+                .observations()
                 .next(&user, orphan.execution(), Cursor::new(0))
                 .await,
             Err(SupervisionError::Unknown)
         ));
         assert_eq!(runtime.submit(&user, initial, generation()?).await?, id);
         assert!(matches!(
-            runtime.next(&user, &id, Cursor::new(0)).await,
+            runtime
+                .observations()
+                .next(&user, &id, Cursor::new(0))
+                .await,
             Err(SupervisionError::Unknown)
         ));
         assert_eq!(db.snapshot(&user, &id)?.state(), State::Admitted);

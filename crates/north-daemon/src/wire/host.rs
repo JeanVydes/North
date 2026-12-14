@@ -22,8 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(crate) struct Host {
     pub(super) principal: Principal,
     pub(super) agent: AgentId,
-    pub(super) owner: Owner,
-    pub(super) supervisor: Supervisor<SqliteStore>,
+    owner: Owner,
+    supervisor: Supervisor<SqliteStore>,
     model: ModelRef,
     stopping: AtomicBool,
     binding_fingerprint: [u8; 32],
