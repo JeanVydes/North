@@ -2,7 +2,7 @@
 use std::error::Error as StdError;
 use std::process::Command;
 
-use norte::{self as scenario_sdk, StreamEvent, Usage};
+use norte as scenario_sdk;
 use north_runtime::{Change, Outcome, PrincipalId, ScopeId, State, recover};
 
 use super::*;

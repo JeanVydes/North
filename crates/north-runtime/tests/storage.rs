@@ -11,7 +11,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, mpsc},
 };
 
-use norte_core::{self as scenario_sdk, StreamEvent, Usage};
+use norte_core as scenario_sdk;
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
     SessionId, Snapshot, State, Store, StoreError, Stored, Submission,
