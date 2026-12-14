@@ -121,6 +121,7 @@ async fn assert_trace(runtime: &Supervisor<Memory>, who: &Owner, id: &ExecutionI
         .chain([Observation::Terminal(Outcome::Completed)])
     {
         let (next, actual) = runtime
+            .observations()
             .next(who, id, cursor)
             .await?
             .ok_or("missing observation")?;
@@ -128,6 +129,6 @@ async fn assert_trace(runtime: &Supervisor<Memory>, who: &Owner, id: &ExecutionI
         assert_eq!(actual, expected);
         cursor = next;
     }
-    assert_eq!(runtime.next(who, id, cursor).await?, None);
+    assert_eq!(runtime.observations().next(who, id, cursor).await?, None);
     Ok(())
 }

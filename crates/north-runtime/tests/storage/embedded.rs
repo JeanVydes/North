@@ -110,7 +110,10 @@ async fn saturated(runtime: &Supervisor<Memory>, user: &Owner, id: &ExecutionId)
         Err(SupervisionError::Missing)
     ));
     assert!(matches!(
-        runtime.next(&outside, id, Cursor::new(0)).await,
+        runtime
+            .observations()
+            .next(&outside, id, Cursor::new(0))
+            .await,
         Err(SupervisionError::Missing)
     ));
     Ok(())
@@ -125,6 +128,7 @@ async fn trace(runtime: &Supervisor<Memory>, user: &Owner, id: &ExecutionId) -> 
         .chain([Observation::Terminal(Outcome::Completed)])
     {
         let (next, actual) = runtime
+            .observations()
             .next(user, id, cursor)
             .await?
             .ok_or("missing lifecycle event")?;
@@ -132,7 +136,7 @@ async fn trace(runtime: &Supervisor<Memory>, user: &Owner, id: &ExecutionId) -> 
         assert_eq!(actual, event);
         cursor = next;
     }
-    assert_eq!(runtime.next(user, id, cursor).await?, None);
+    assert_eq!(runtime.observations().next(user, id, cursor).await?, None);
     Ok(())
 }
 
@@ -157,13 +161,17 @@ async fn rejected_start_and_orphan_do_not_issue_or_wait_for_inference() -> Check
         );
         assert!(matches!(
             runtime
+                .observations()
                 .next(&user, orphan.execution(), Cursor::new(0))
                 .await,
             Err(SupervisionError::Unknown)
         ));
         assert_eq!(runtime.submit(&user, initial, generation()?).await?, id);
         assert!(matches!(
-            runtime.next(&user, &id, Cursor::new(0)).await,
+            runtime
+                .observations()
+                .next(&user, &id, Cursor::new(0))
+                .await,
             Err(SupervisionError::Unknown)
         ));
         assert_eq!(db.snapshot(&user, &id).await?.state(), State::Admitted);
