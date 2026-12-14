@@ -1,0 +1,72 @@
+//! Admission-time configuration failures must not open a connection.
+
+use super::{CredentialVariable, ProviderConfig, check_endpoint};
+use std::error::Error;
+use url::Url;
+
+#[test]
+fn credential_references_are_not_arbitrary_environment_access() {
+    for name in [
+        "PATH",
+        "NORTH_PROVIDER_",
+        "NORTH_PROVIDER_KEY\n",
+        "NORTH_PROVIDER_é",
+    ] {
+        assert!(CredentialVariable::try_from(name.to_owned()).is_err());
+    }
+    assert!(CredentialVariable::try_from("NORTH_PROVIDER_KEY".to_owned()).is_ok());
+}
+
+#[test]
+fn cleartext_is_confined_to_literal_loopback() -> Result<(), url::ParseError> {
+    for remote in [
+        "http://example.org",
+        "http://localhost",
+        "https://user@example.org",
+        "https://example.org/?token=x",
+    ] {
+        assert!(check_endpoint(&Url::parse(remote)?).is_err());
+    }
+    for local in [
+        "http://127.0.0.1:5100",
+        "http://[::1]:5100",
+        "https://example.org",
+    ] {
+        assert!(check_endpoint(&Url::parse(local)?).is_ok());
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_icr_material_is_not_explicit() {
+    let incomplete = r#"{"provider":"fixture","model":"demo","route":"chat/completions",
+        "base_url":"http://127.0.0.1","credential_env":"NORTH_PROVIDER_KEY",
+        "selection":{"mode":"icr"}}"#;
+    assert!(serde_json::from_str::<ProviderConfig>(incomplete).is_err());
+}
+
+#[test]
+fn explicit_mode_does_not_ignore_unrecognized_registry_fields() {
+    let config = r#"{"provider":"fixture","model":"demo","route":"chat/completions",
+        "base_url":"http://127.0.0.1","credential_env":"NORTH_PROVIDER_KEY",
+        "selection":{"mode":"explicit"}}"#;
+    assert!(serde_json::from_str::<ProviderConfig>(config).is_ok());
+    let extra = config.replace(r#""explicit""#, r#""explicit","registry":"unused""#);
+    assert!(serde_json::from_str::<ProviderConfig>(&extra).is_err());
+}
+
+#[test]
+fn binding_hash_normalizes_origin_and_excludes_credential_rotation() -> Result<(), Box<dyn Error>> {
+    let data = r#"{"provider":"fixture","model":"demo","route":"chat/completions",
+        "base_url":"https://EXAMPLE.org:443/v1/","credential_env":"NORTH_PROVIDER_KEY",
+        "selection":{"mode":"explicit"}}"#;
+    let mut config: ProviderConfig = serde_json::from_str(data)?;
+    config.selection.verify(&config.provider, &config.model)?;
+    let original = config.binding_fingerprint();
+    config.credential_env = CredentialVariable::try_from("NORTH_PROVIDER_ROTATED".to_owned())?;
+    config.base_url = Url::parse("https://example.org/v1")?;
+    assert_eq!(original, config.binding_fingerprint());
+    config.route = "other/route".to_owned();
+    assert_ne!(original, config.binding_fingerprint());
+    Ok(())
+}

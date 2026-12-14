@@ -1,0 +1,232 @@
+//! Shared behavioral oracle; also compiled by the durable adapter tests.
+use std::num::NonZeroUsize;
+
+type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+use north_runtime::{
+    Admission, Change, Cursor, Delta, ExecutionId, Fingerprint, Observation, Outcome, Owner,
+    PrincipalId, RequestKey, ScopeId, SessionId, Snapshot, State, Store, StoreError, Submission,
+    Usage, recover,
+};
+
+fn owner(scope: &str) -> Check<Owner> {
+    Ok(Owner::new(
+        PrincipalId::new("reader")?,
+        ScopeId::new(scope)?,
+    ))
+}
+
+fn request(
+    session: Option<SessionId>,
+    key: &str,
+    digest: &str,
+    candidate: &str,
+) -> Check<Submission> {
+    Ok(Submission::new(
+        session,
+        RequestKey::new(key)?,
+        Fingerprint::new(digest)?,
+        ExecutionId::new(candidate)?,
+    ))
+}
+
+/// Runs against an empty store. No backend-specific inspection.
+pub fn assert_store_contract<S: Store>(store: &S) -> Check {
+    let alice = owner("alice")?;
+    let bob = owner("bob")?;
+    let session = SessionId::new("session")?;
+    let key = RequestKey::new("create")?;
+    let fp = Fingerprint::new("session-identity")?;
+    assert_eq!(store.create(&alice, &key, &fp, &session)?, session);
+    let req = request(Some(session.clone()), "ask", "exact", "work")?;
+    let id = req.execution();
+    assert_eq!(store.receipt(&alice, &req)?, None);
+    assert_eq!(store.admit(&alice, &req)?, Admission::Fresh(id.clone()));
+    assert!(store.belongs_to_session(&alice, id, &session)?);
+    assert_hidden(store, &bob, &session, &req)?;
+    assert_replay(store, &alice, &session, id)?;
+    assert!(matches!(
+        store.close(&alice, &session),
+        Err(StoreError::Conflict)
+    ));
+    assert_eq!(store.snapshot(&alice, id)?, Snapshot::admitted());
+    race_and_settle(store, &alice, id)?;
+    assert_eq!(store.receipt(&alice, &req)?, Some(id.clone()));
+    store.close(&alice, &session)?;
+    store.close(&alice, &session)?;
+    assert!(!store.belongs_to_session(&alice, id, &session)?);
+    assert!(matches!(
+        store.receipt(&alice, &req),
+        Err(StoreError::Missing)
+    ));
+    assert!(matches!(
+        store.admit(&alice, &req),
+        Err(StoreError::Missing)
+    ));
+    assert!(matches!(
+        store.create(&alice, &key, &fp, &session),
+        Err(StoreError::Conflict)
+    ));
+    reconcile(store, &alice, &bob)
+}
+
+fn assert_hidden<S: Store>(
+    store: &S,
+    outsider: &Owner,
+    session: &SessionId,
+    req: &Submission,
+) -> Check {
+    let id = req.execution();
+    assert!(!store.exists(outsider, session)?);
+    assert!(!store.belongs_to_session(outsider, id, session)?);
+    assert!(matches!(
+        store.close(outsider, session),
+        Err(StoreError::Missing)
+    ));
+    assert!(matches!(
+        store.receipt(outsider, req),
+        Err(StoreError::Missing)
+    ));
+    assert!(matches!(
+        store.admit(outsider, req),
+        Err(StoreError::Missing)
+    ));
+    assert!(matches!(
+        store.snapshot(outsider, id),
+        Err(StoreError::Missing)
+    ));
+    Ok(())
+}
+
+fn assert_replay<S: Store>(
+    store: &S,
+    owner: &Owner,
+    session: &SessionId,
+    id: &ExecutionId,
+) -> Check {
+    let same = request(Some(session.clone()), "ask", "exact", "other")?;
+    let altered = request(Some(session.clone()), "ask", "altered", "other")?;
+    let ungrouped = request(None, "ask", "exact", "other")?;
+    let stranger = Owner::new(PrincipalId::new("stranger")?, owner.scope().clone());
+    assert_hidden(store, &stranger, session, &same)?;
+    assert_eq!(store.receipt(owner, &ungrouped)?, None);
+    assert_eq!(store.receipt(owner, &same)?, Some(id.clone()));
+    assert!(matches!(
+        store.receipt(owner, &altered),
+        Err(StoreError::Conflict)
+    ));
+    assert!(matches!(
+        store.admit(owner, &altered),
+        Err(StoreError::Conflict)
+    ));
+    assert_eq!(store.admit(owner, &same)?, Admission::Replay(id.clone()));
+    assert!(matches!(
+        store.snapshot(owner, same.execution()),
+        Err(StoreError::Missing)
+    ));
+    Ok(())
+}
+
+fn race_and_settle<S: Store>(store: &S, owner: &Owner, id: &ExecutionId) -> Check {
+    let first = Snapshot::admitted();
+    let started = store.change(owner, id, first.revision(), Change::Start)?;
+    assert!(matches!(
+        store.change(owner, id, first.revision(), Change::Start),
+        Err(StoreError::Conflict)
+    ));
+    assert_eq!(store.snapshot(owner, id)?, started);
+    let delta = Delta::new("partial")?;
+    let progress = store.change(owner, id, started.revision(), Change::Append(delta.clone()))?;
+    let cancelling = store.change(owner, id, progress.revision(), Change::Cancel)?;
+    assert_eq!(cancelling.state(), State::Cancelling);
+    assert_eq!(cancelling.cursor(), progress.cursor());
+    let usage = Usage::new(Some(0), None);
+    let settle = || Change::Settle(Outcome::Completed, usage);
+    assert!(matches!(
+        store.change(owner, id, progress.revision(), settle()),
+        Err(StoreError::Conflict)
+    ));
+    let done = store.change(owner, id, cancelling.revision(), settle())?;
+    assert_eq!(done.state(), State::Terminal(Outcome::Completed));
+    assert_eq!(done.usage().input(), Some(0));
+    assert_eq!(done.usage().output(), None);
+    assert!(matches!(
+        store.change(owner, id, done.revision(), settle()),
+        Err(StoreError::Conflict)
+    ));
+    assert_eq!(store.snapshot(owner, id)?, done);
+    assert_observations(store, owner, id, delta, done.cursor())
+}
+
+fn assert_observations<S: Store>(
+    store: &S,
+    owner: &Owner,
+    id: &ExecutionId,
+    delta: Delta,
+    final_cursor: Cursor,
+) -> Check {
+    let mut after = Cursor::new(0);
+    for event in [
+        Observation::Started,
+        Observation::Text(delta),
+        Observation::Terminal(Outcome::Completed),
+    ] {
+        let observed = store
+            .next(owner, id, after)?
+            .ok_or("expected observation")?;
+        assert_eq!(
+            store
+                .next(owner, id, after)?
+                .ok_or("expected observation")?,
+            observed
+        );
+        assert_eq!(observed.1, event);
+        after = observed.0;
+    }
+    assert_eq!(after, final_cursor);
+    assert!(store.next(owner, id, after)?.is_none());
+    assert!(matches!(
+        store.next(owner, id, Cursor::new(4)),
+        Err(StoreError::Conflict)
+    ));
+    Ok(())
+}
+
+fn reconcile<S: Store>(store: &S, alice: &Owner, bob: &Owner) -> Check {
+    let sent = request(None, "one", "exact", "sent")?;
+    let waiting = request(None, "two", "different", "waiting")?;
+    for (owner, req) in [(alice, &sent), (alice, &waiting), (bob, &sent)] {
+        assert_eq!(store.receipt(owner, req)?, None);
+        assert_eq!(
+            store.admit(owner, req)?,
+            Admission::Fresh(req.execution().clone())
+        );
+    }
+    let initial = Snapshot::admitted();
+    let active = store.change(alice, sent.execution(), initial.revision(), Change::Start)?;
+    assert!(matches!(
+        recover(store, alice, NonZeroUsize::MIN),
+        Err(StoreError::Limit)
+    ));
+    assert_eq!(store.snapshot(alice, sent.execution())?, active);
+    assert_eq!(store.snapshot(alice, waiting.execution())?, initial);
+    let bound = NonZeroUsize::new(2).ok_or("invalid bound")?;
+    recover(store, alice, bound)?;
+    recover(store, alice, bound)?;
+    for (req, outcome) in [
+        (&sent, Outcome::Indeterminate),
+        (&waiting, Outcome::Cancelled),
+    ] {
+        assert_eq!(
+            store.snapshot(alice, req.execution())?.state(),
+            State::Terminal(outcome)
+        );
+        assert_eq!(store.receipt(alice, req)?, Some(req.execution().clone()));
+        assert_eq!(
+            store.admit(alice, req)?,
+            Admission::Replay(req.execution().clone())
+        );
+    }
+    assert_eq!(store.snapshot(bob, sent.execution())?, initial);
+    Ok(())
+}

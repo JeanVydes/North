@@ -27,3 +27,17 @@ Cada resultado se vincula a commit exacto, comando reproducible, plataforma, ver
 | W21 | Generic-first sin JSON dinámico propio, sin roundtrip para tipos conocidos. | Positivo: consumer sin Serde y tercera operación sin cambiar core/CLI. Compile-fail: IDs/input de tipo incompatible; lints fallan con macros, aliases o inferencia de JSON. Errores en ejecución: DTO inválido o payload fuera de límites antes de efectos. Rustdoc y revisión de listas exactas de adapter. |
 | W22 | Asincronía, ownership y límites efectivos. | Tests de bytes/item/traversal/tiempo/concurrencia/backpressure y ámbito independiente; task join y deadline monotónico. |
 | W23 | Rust/source quality; sin silenciamiento, abandono, API más amplia para tests, ni archivos fuera de control. | lints heredados; pruebas negativas de checker para omitir herencia/renombrar/exención vencida; pedantic, auditoría y métricas revisadas. |
+
+## Evidencia del primer corte, no aceptación final
+
+La revisión para fase 1 tiene un alcance deliberadamente menor que el candidato.
+Identidad exacta y CI constan en el PR que integra este corte.
+
+| Gates parciales | Escenario observado | Reproducción |
+|---|---|---|
+| W04, W05, W20 | Rust 1.89.0 y estable en Linux; límites de dependencias sobre metadata resuelta, un Norte en crates.io, Rustdoc y Clippy estricto. | `sh scripts/verify.sh` en un checkout limpio. |
+| W06, W07, W08, W15 | Procesos reales: en modo explícito y modo ICR conocido, un prompt cruza RAEP WS y el SDK, emite UTF-8 antes del terminal, y no se vuelve a enviar. Bearer inválido y binding ICR diferente se rechazan. | `python3 tests/first_inference.py` y `python3 tests/first_inference.py --icr`; proveedor SSE local determinista, no live. |
+| W09, W11, W14 | Mismo contrato ejercitado con fixture y SQLite, CAS, fallo antes del efecto, recibo bajo saturación, huérfano sin espera infinita, observaciones acotadas, ciclos de inicio y cierre y usage tardío/parcial. | `cargo test --workspace --locked`. Store reabre filas reales, no acredita que el journal de RAEP sobreviva al proceso. |
+| W13 parcial | Cliente oficial recibe 8, confirma 6 y envía ACK 6; el hueco deja explícita la pérdida y la reconexión solicita 6 sin resubmit. | `cargo test --locked -p north-cli --test ack_boundary`; carrier tipado de prueba, no bootstrap tras reinicio. |
+
+No acreditado: I/O de proveedor live, distribución para otras plataformas, operaciones heterogéneas públicas completas, revocación en vivo, fencing de interacciones protegidas, recovery RAEP durable, bootstrap después de retención y CLI de administración/localización más allá del foreground con origen explícito. W10, W12, W13, W16 y los gates de candidato correspondientes siguen abiertos.
