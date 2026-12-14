@@ -1465,16 +1465,22 @@ dependencies = [
 name = "north-daemon"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum",
+ "futures-util",
  "icr",
  "norte",
+ "norte-core",
  "north-runtime",
  "north-store-sql",
+ "raep-client",
  "raep-http",
+ "raep-net",
  "raep-ports",
  "raep-server",
  "raep-types",
  "rusqlite",
+ "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
