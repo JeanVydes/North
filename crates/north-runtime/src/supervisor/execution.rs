@@ -50,9 +50,11 @@ async fn generation<S: Store + Send + Sync + 'static, M: Model>(
         .checked_add(MAX_GENERATION_TIME)
         .ok_or(SupervisionError::IncompleteInference)?;
     let mut fold = StreamAccumulator::new(request.limits);
+    // Opening a stream can send a request before the future resolves.
+    // Cancellation after entering this race cannot prove no dispatch.
     let mut stream = tokio::select! {
         biased;
-        () = stop.cancelled() => return Ok(Outcome::Cancelled),
+        () = stop.cancelled() => return Ok(Outcome::Indeterminate),
         result = timeout_at(deadline, model.stream(request)) => translate(result)?,
     };
     let mut finished = false;

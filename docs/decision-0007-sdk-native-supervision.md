@@ -29,9 +29,9 @@ stream must produce exactly one SDK `Finish` event and drain successfully
 before the generation is considered complete. Native usage is a snapshot,
 not a delta; the most recent committed full snapshot, including known
 cache and reasoning counters, survives interruption. An EOF without Finish,
-invalid event order, timeout, or interrupted stream after Start cannot
-prove success; keep the typed cause available to the worker owner and
-do not resend. The finish reason remains native observation data: tool
+invalid event order, timeout, or interruption while the SDK opens or drains
+the stream cannot prove success or that no request was sent. Keep the typed
+cause available to the worker owner and do not resend. The finish reason remains native observation data: tool
 calls, refusal, truncation, and content filtering are not automatically
 host failures and do not trigger additional work.
 
