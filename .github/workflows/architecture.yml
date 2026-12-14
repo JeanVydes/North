@@ -1,0 +1,20 @@
+name: Architecture
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify mandate and attribution
+        env:
+          NORTH_CHECK_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          NORTH_CHECK_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: sh scripts/verify.sh architecture

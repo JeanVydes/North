@@ -1,0 +1,7 @@
+/target/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+.env
+__pycache__/
