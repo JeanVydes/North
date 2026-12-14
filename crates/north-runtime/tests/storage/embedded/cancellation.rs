@@ -36,11 +36,13 @@ async fn dropped_cancellation_caller_does_not_strand_committed_request() -> Chec
         assert_eq!(db.snapshot(&user, &id).await?.state(), State::Cancelling);
         release.send(())?;
         let (cursor, first) = runtime
+            .observations()
             .next(&user, &id, Cursor::new(0))
             .await?
             .ok_or("missing start")?;
         assert_eq!(first, Observation::Started);
         let (_, terminal) = runtime
+            .observations()
             .next(&user, &id, cursor)
             .await?
             .ok_or("missing terminal")?;
@@ -88,11 +90,13 @@ async fn cancellation_progresses_during_an_unrelated_admission() -> Check {
         let evidence = tokio::time::timeout(Duration::from_secs(2), async {
             runtime.cancel(&user, &id).await?;
             let (cursor, first) = runtime
+                .observations()
                 .next(&user, &id, Cursor::new(0))
                 .await?
                 .ok_or("missing start")?;
             assert_eq!(first, Observation::Started);
             let (_, terminal) = runtime
+                .observations()
                 .next(&user, &id, cursor)
                 .await?
                 .ok_or("missing terminal")?;

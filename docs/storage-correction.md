@@ -108,6 +108,15 @@ dispatcher. Each adapter owns concrete typed configuration and explicit
 credential resolution with redacted diagnostics; no generic dynamic
 configuration or simultaneous plugin configuration redesign.
 
+The daemon runner and RAEP operational adapters accept a public Store. The
+binary entry point still opens the default SQLite adapter; no other backend
+is selectable by this cut. Validated runtime settings carry the listener,
+owner, authorization credential and budgets, not database configuration.
+Observation receives only a scoped reader, and carrier authentication
+receives only identity and admission-gate state; neither obtains the full
+supervisor. This preserves one startup, execution and drain path for a
+future relational adapter without implying that it is implemented.
+
 Memory is a real volatile adapter, not a SQL emulator. It preserves
 applicable isolation, consistency, and atomicity within the process and
 cannot advertise durability across restart. SQL entities, queries, indexes,

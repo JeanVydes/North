@@ -3,11 +3,10 @@
 mod keys;
 
 use super::WireError;
-use crate::store::{self, SqliteStore};
 use keys::identity;
 use norte::{ModelRef, ModelRequest, StreamLimits};
 use north_runtime::supervisor::{SupervisionError, Supervisor};
-use north_runtime::{self as domain, Owner, Submission};
+use north_runtime::{self as domain, Owner, Store, Submission};
 use raep_ports::{
     AgentDiscovery, ExecutionControl, InteractionAccess, InvocationContext, ResourceAccess,
     RuntimeError, RuntimeFuture, SessionAccess,
@@ -16,23 +15,26 @@ use raep_types::{
     AgentDescriptor, AgentId, ContentPart, ExecutionId, InteractionAnswer, InteractionId, Message,
     Principal, ResourceRef, ResourceResult, SessionId, SubjectId,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// One bearer, one configured scope, one authenticated principal; no tenant aliases.
-pub(crate) struct Host {
+pub(crate) struct Host<S: Store> {
     pub(super) principal: Principal,
     pub(super) agent: AgentId,
-    pub(super) owner: Owner,
-    pub(super) supervisor: Supervisor<SqliteStore>,
+    owner: Owner,
+    supervisor: Supervisor<S>,
     model: ModelRef,
-    stopping: AtomicBool,
+    pub(super) stopping: Arc<AtomicBool>,
     binding_fingerprint: [u8; 32],
 }
 
-impl Host {
+impl<S: Store> Host<S> {
     pub(crate) fn new(
         owner: Owner,
-        supervisor: Supervisor<SqliteStore>,
+        supervisor: Supervisor<S>,
         model: ModelRef,
         binding_fingerprint: [u8; 32],
     ) -> Result<Self, WireError> {
@@ -46,7 +48,7 @@ impl Host {
             owner,
             supervisor,
             model,
-            stopping: AtomicBool::new(false),
+            stopping: Arc::new(AtomicBool::new(false)),
             binding_fingerprint,
         })
     }
@@ -68,7 +70,7 @@ impl Host {
     }
 }
 
-pub(super) fn failure(error: &SupervisionError<store::Error>) -> RuntimeError {
+pub(super) fn failure<E>(error: &SupervisionError<E>) -> RuntimeError {
     use SupervisionError as E;
     match error {
         E::Missing => RuntimeError::NotFound,
@@ -107,7 +109,7 @@ pub(super) fn execution_id(id: &ExecutionId) -> Result<domain::ExecutionId, Runt
     domain::ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
 }
 
-impl AgentDiscovery for Host {
+impl<S: Store + Send + Sync + 'static> AgentDiscovery for Host<S> {
     fn discover<'a>(&'a self, principal: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
         Box::pin(async move {
             self.check(principal)?;
@@ -121,7 +123,7 @@ impl AgentDiscovery for Host {
     }
 }
 
-impl SessionAccess for Host {
+impl<S: Store + Send + Sync + 'static> SessionAccess for Host<S> {
     fn create<'a>(
         &'a self,
         ctx: &'a InvocationContext,
@@ -175,7 +177,7 @@ impl SessionAccess for Host {
     }
 }
 
-impl ResourceAccess for Host {
+impl<S: Store + Send + Sync + 'static> ResourceAccess for Host<S> {
     fn belongs_to<'a>(
         &'a self,
         principal: &'a Principal,
@@ -205,7 +207,7 @@ impl ResourceAccess for Host {
     }
 }
 
-impl ExecutionControl for Host {
+impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
     fn submit<'a>(
         &'a self,
         ctx: &'a InvocationContext,
@@ -267,7 +269,7 @@ impl ExecutionControl for Host {
     }
 }
 
-impl InteractionAccess for Host {
+impl<S: Store + Send + Sync + 'static> InteractionAccess for Host<S> {
     fn respond<'a>(
         &'a self,
         _: &'a InvocationContext,
