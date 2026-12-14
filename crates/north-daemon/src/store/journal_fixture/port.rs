@@ -13,6 +13,8 @@ use tokio::sync::Semaphore;
 
 mod challenge;
 #[cfg(target_os = "linux")]
+mod in_flight;
+#[cfg(target_os = "linux")]
 mod pre_admit;
 mod restart;
 

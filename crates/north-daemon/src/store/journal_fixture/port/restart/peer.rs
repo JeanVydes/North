@@ -42,14 +42,17 @@ impl ExecutionControl for NoDispatch {
     }
 }
 
-pub(super) struct Peer<'a, A> {
-    pub(super) server: &'a ProtocolServer,
-    pub(super) connection: &'a ConnectionContext,
-    pub(super) access: &'a A,
+pub(in crate::store::journal_fixture::port) struct Peer<'a, A> {
+    pub(in crate::store::journal_fixture::port) server: &'a ProtocolServer,
+    pub(in crate::store::journal_fixture::port) connection: &'a ConnectionContext,
+    pub(in crate::store::journal_fixture::port) access: &'a A,
 }
 
 impl<A: Authorizer + Sync> Peer<'_, A> {
-    async fn send(&self, request: Request) -> Check<Response> {
+    pub(in crate::store::journal_fixture::port) async fn send(
+        &self,
+        request: Request,
+    ) -> Check<Response> {
         let id = FrameId::generate();
         let frame = Envelope::new(id.clone(), now()?, (), request);
         let result = self
@@ -60,7 +63,11 @@ impl<A: Authorizer + Sync> Peer<'_, A> {
         Ok(result.message)
     }
 
-    async fn attach(&self, target: SessionTarget, access: AttachAccess) -> Check<Response> {
+    pub(in crate::store::journal_fixture::port) async fn attach(
+        &self,
+        target: SessionTarget,
+        access: AttachAccess,
+    ) -> Check<Response> {
         self.send(Request::Attach(AttachRequest {
             target,
             access,

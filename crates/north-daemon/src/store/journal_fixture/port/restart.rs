@@ -1,7 +1,7 @@
 //! Reopen the exact completed stream, not a replay engine or a dispatch
 //! permit. Two disposable databases cannot establish atomic fresh admission.
 //! Never bind this composition outside the process witness.
-mod peer;
+pub(super) mod peer;
 pub(super) mod process;
 
 use super::{

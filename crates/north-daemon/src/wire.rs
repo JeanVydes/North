@@ -109,7 +109,7 @@ pub(crate) fn prepare(
     })
 }
 
-/// Isolated terminal-only restart witness. Production remains volatile.
+/// Isolated pinned dispatcher used by restart witnesses. Production remains volatile.
 #[cfg(test)]
 pub(crate) fn restart_server(
     host: Arc<Host>,

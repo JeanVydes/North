@@ -361,3 +361,27 @@ execution and one local SSE POST. The original never adopts that execution.
 This does not establish transport restart, provider in-flight replay,
 real-time ownership, durable shutdown, authoritative revocation or file
 rollback protection. The production server still does not use this mode.
+
+The window after the host has committed but before RAEP Accepted has a
+separate transaction-level witness,
+`store::bridge::tests::recovery::new_fence_recovers_committed_identity_before_raep_acceptance`.
+A new fence can reconcile the original consumed marker to the original
+host execution, then settle the corresponding RAEP acceptance once.
+An old fence, changed request fingerprint and wrong execution ID cannot
+settle it. There is exactly one host receipt and one consumed marker.
+This witness does not run an inference or kill a process in that window.
+
+The separate Linux witness `in_flight::accepted_partial_after_exit` starts
+a real SDK request and holds the peer TCP connection open after one
+UTF-8 SSE fragment, with no final chunk, provider terminator or EOF.
+Before process exit it proves the exact four retained frames, host Active,
+one matching consumed/accepted identity, and pending cursor `2:6`.
+The fresh observer triggers the pinned watch of existing pending work,
+not another Submit callback. The original four typed envelopes are
+unchanged; the same message is closed and the same execution becomes
+indeterminate, with cursor `3:done`, unknown usage and no pending work.
+An exact Submit retry returns the original ID without creating another
+event or provider request. The parent observes one provider socket total.
+This is the post-RAEP-Accepted window only; the pre-Accepted witness above
+uses store/journal calls. Neither uses a restarted WebSocket carrier,
+production lease timing or an external live provider.

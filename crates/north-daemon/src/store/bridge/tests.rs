@@ -1,5 +1,6 @@
 //! Guard oracles at the shared SQLite boundary. No provider or wall-clock timing.
 use super::*;
+mod recovery;
 use crate::store::{bridge_schema, journal_fixture::Journal};
 use GuardedAdmission::{Continue, SealedNoStart};
 use north_runtime::{ExecutionId, Fingerprint, PrincipalId, RequestKey, ScopeId, Store};
@@ -10,7 +11,6 @@ use raep_types::{
     SubjectId,
 };
 use std::sync::Arc;
-
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const BINDING: [u8; 32] = [9; 32];
 

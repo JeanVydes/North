@@ -109,6 +109,20 @@ pub(in crate::store::journal_fixture::port) fn no_retry(listener: &TcpListener) 
 }
 
 pub(in crate::store::journal_fixture::port) async fn answer(listener: &TcpListener) -> Check {
+    let mut stream = request(listener).await?;
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        BODY.len()
+    );
+    stream.write_all(header.as_bytes()).await?;
+    stream.write_all(BODY.as_bytes()).await?;
+    stream.shutdown().await?;
+    Ok(())
+}
+
+pub(in crate::store::journal_fixture::port) async fn request(
+    listener: &TcpListener,
+) -> Check<tokio::net::TcpStream> {
     let (mut stream, _) = tokio::net::TcpListener::from_std(listener.try_clone()?)?
         .accept()
         .await?;
@@ -138,14 +152,7 @@ pub(in crate::store::journal_fixture::port) async fn answer(listener: &TcpListen
         return Err("empty provider request".into());
     }
     reader.read_exact(&mut vec![0; usize::from(len)]).await?;
-    let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        BODY.len()
-    );
-    stream.write_all(header.as_bytes()).await?;
-    stream.write_all(BODY.as_bytes()).await?;
-    stream.shutdown().await?;
-    Ok(())
+    Ok(stream)
 }
 
 const BODY: &str = r#"data: {"id":"fixture","object":"chat.completion.chunk","created":1,"model":"demo","choices":[{"index":0,"delta":{"role":"assistant","content":"café "},"finish_reason":null}]}

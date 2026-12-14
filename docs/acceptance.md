@@ -126,6 +126,23 @@ host privado de prueba. No verifica un reinicio durante inferencia,
 reconexión WebSocket tras la caída, cierre durable, reloj real, migración
 ni activación de DurableRecovery en producción.
 
+## Caída con inferencia en curso (W13 parcial)
+
+`cargo test --locked -p north-daemon --bin northd in_flight::` usa el
+mismo formato de prueba y dos procesos Linux. El proveedor SSE de prueba
+entrega sólo `café ` y deja el socket abierto. El primer proceso confirma
+que la aceptación, el prefijo de cuatro eventos y su cursor ya están
+guardados, y sale sin cierre ordenado. Un observador nuevo recupera
+exactamente los cuatro eventos y recibe el cierre del mensaje y un
+resultado indeterminado, con la misma ejecución y sin duplicar el texto.
+La reapertura no vuelve a llamar al puerto Submit, la misma solicitud
+conserva su ID de ejecución y el proveedor recibe una sola solicitud.
+
+La recuperación del corte anterior, entre el commit del host y
+`Accepted` de RAEP, tiene una prueba transaccional aparte. No es otro
+reinicio de proceso. Ninguno verifica la reconexión por el transporte
+real ni habilita la recuperación en producción.
+
 ## Comprobación local de W15
 
 En Linux, la CLI real comprueba el arranque esperado por RAEP con una
