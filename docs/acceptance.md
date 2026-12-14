@@ -28,6 +28,13 @@ Tie each result to an exact commit, a reproducible command, the platform, versio
 | W22 | Async ownership and effective limits. | Tests for bytes, items, traversal, time, concurrency, backpressure, and scope isolation; task joins and monotonic deadlines. |
 | W23 | Rust source quality: no silencing, abandonment, test-driven API widening, or unchecked files. | Inherited lints; checker negatives for missing inheritance, renames, and expired exemptions; pedantic Clippy, audit, and reviewed metrics. |
 
+## Storage correction acceptance
+
+[Storage boundaries and migration gates](storage-correction.md) extend W05,
+W09, W10, W11, W13, W20, and W22. They remain open. Current equivalence
+witnesses are regression evidence, not proof of an asynchronous contract or
+of SeaORM conformance on any engine.
+
 ## First-slice evidence, not final acceptance
 
 The phase 1 review covers less than the candidate. The integration PR records the exact revision and CI.

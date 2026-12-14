@@ -15,6 +15,14 @@ ICR_SOURCE = f"git+https://github.com/JeanVydes/ICR?rev={ICR_REV}#{ICR_REV}"
 REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon"}
 
 
+def storage_implementation(name):
+    """Match resolved implementation packages, regardless of dependency aliases."""
+    return (
+        name in {"rusqlite", "libsqlite3-sys"}
+        or name.startswith(("north-store-", "sea-orm", "sqlx"))
+    )
+
+
 def lint_inheritance(manifest):
     """Cargo doesn't include the lint inheritance flag in its resolved graph."""
     with Path(manifest).open("rb") as stream:
@@ -93,7 +101,7 @@ def check(graph):
         "reqwest", "hyper", "tokio-tungstenite",
     }
     for name in runtime:
-        if (name in concrete or name.startswith("raep-") or name == "norte"
+        if (name in concrete or storage_implementation(name) or name.startswith("raep-") or name == "norte"
                 or (name.startswith("norte-") and name not in contracts)):
             errors.append(f"Concrete dependency reached runtime: {name}")
     runtime_pkg = packages.get(runtime_id, {})
@@ -105,6 +113,9 @@ def check(graph):
     for forbidden in {"north-runtime", "north-daemon", "raep-server", "raep-http", "icr", "rusqlite"}:
         if forbidden in cli:
             errors.append(f"Communication closure reached {forbidden}")
+    for name in sorted(set(cli)):
+        if storage_implementation(name):
+            errors.append(f"Concrete storage reached CLI: {name}")
     if any(name == "norte" or name.startswith("norte-") for name in cli):
         errors.append("CLI directly or transitively links SDK")
     return errors
