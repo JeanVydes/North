@@ -10,6 +10,9 @@ use super::{Error, SqliteStore};
 const SCHEMA: &str = include_str!("schema.sql");
 const APPLICATION: i64 = 0x4e52_5448; // NRTH
 const VERSION: i64 = 2;
+// A rollback-journal commit needs an exclusive SQLite lock. A short read-only
+// inspection must not turn a committed provider response into unknown work.
+const BUSY_TIMEOUT: Duration = Duration::from_millis(250);
 // The main file alone, excluding SQLite's transient rollback journal.
 const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -35,7 +38,7 @@ impl SqliteStore {
         }
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let mut db = Connection::open_with_flags(path, flags)?;
-        db.busy_timeout(Duration::ZERO)?;
+        db.busy_timeout(BUSY_TIMEOUT)?;
         db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 131_072)?;
         db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;")?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

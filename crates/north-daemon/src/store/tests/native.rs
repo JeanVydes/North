@@ -125,3 +125,41 @@ fn oversized_native_event_leaves_the_prior_revision_intact() -> Check {
     assert_eq!(db.next(&user, id, active.cursor())?, None);
     Ok(())
 }
+
+#[test]
+fn reader_contention_does_not_publish_an_uncommitted_observation() -> Check {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("state");
+    let db = SqliteStore::open(&path)?;
+    let user = owner()?;
+    let job = request("contended")?;
+    let id = job.execution();
+    assert_eq!(db.admit(&user, &job)?, Admission::Fresh(id.clone()));
+    let active = db.change(&user, id, Revision::new(0), Change::Start)?;
+
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+    let mut auditor = Connection::open_with_flags(&path, flags)?;
+    let reader = auditor.transaction()?;
+    let records: u32 = reader.query_row("SELECT count(*) FROM executions", [], |row| row.get(0))?;
+    assert_eq!(records, 1);
+    // Hold a read lock through the entire attempted write, including commit.
+    let event = StreamEvent::Usage(initial_usage()?);
+    let failed = observe(&db, &user, id, &active, &event);
+    assert!(matches!(failed, Err(StoreError::Backend(Error::Sql(error)))
+        if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)));
+    let milliseconds: i64 = db
+        .connection
+        .lock()
+        .map_err(|_| Error::Poisoned)?
+        .pragma_query_value(None, "busy_timeout", |row| row.get(0))?;
+    assert_eq!(milliseconds, 250);
+    drop(reader);
+    assert_eq!(db.snapshot(&user, id)?, active);
+    assert_eq!(db.next(&user, id, active.cursor())?, None);
+    let committed = observe(&db, &user, id, &active, &event)?;
+    assert_eq!(
+        db.next(&user, id, active.cursor())?,
+        Some((committed.cursor(), Observation::Inference(Box::new(event))))
+    );
+    Ok(())
+}
