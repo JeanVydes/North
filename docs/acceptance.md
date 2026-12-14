@@ -51,6 +51,25 @@ solicitud original. Reproducir con
 build en Linux; comandos, alcance y límites en
 [Decisión 0003](decision-0003-live-retention.md). No cierra W13.
 
+## Reinicio del host y exclusión modelada (W13 parcial)
+
+En Linux, dos salidas de proceso omiten el cierre ordenado. El supervisor
+real reabre SQLite: un trabajo admitido sin Start queda Cancelled; los
+que ya hicieron Start, cancelaban o enviaron un fragmento de texto quedan
+Indeterminate. Se conservan recibos, IDs, texto UTF-8 y observaciones
+canónicas. Sólo el trabajo nuevo origina una solicitud SSE local y
+ninguno de los reintentos abre otra conexión al proveedor. Reproducir con
+`cargo test --locked -p north-daemon --bin northd process_lease_and_crash_recovery`.
+
+`cargo test --locked -p north-daemon --test recovery_bridge` prueba en SQLite
+desechable exclusión atómica entre sellado y admisión, avance de fence,
+rechazo de tickets de otro propietario, ámbito o sesión incluso con
+identidades colisionantes, y rollback del marcador si falla la escritura
+del recibo. Son transacciones del **fixture**, no un journal RAEP ni una
+migración de producción. Véase el [diseño propuesto](decision-0006-durable-recovery-draft.md).
+La prueba del supervisor usa claves de dominio, no un cliente RAEP que
+recupere después del reinicio; esa parte de W13 sigue abierta.
+
 ## Comprobación local de W15
 
 En Linux, la CLI real comprueba el arranque esperado por RAEP con una

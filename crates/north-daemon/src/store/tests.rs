@@ -1,11 +1,11 @@
 //! Storage witnesses: the runtime's domain rules are the only transition rules.
 use std::error::Error as StdError;
-use std::process::Command;
 
 use north_runtime::{Change, Delta, Outcome, PrincipalId, ScopeId, State, Usage, recover};
 
 use super::*;
 
+mod restart;
 mod scope;
 
 type Check<T = ()> = Result<T, Box<dyn StdError>>;
@@ -65,82 +65,6 @@ fn settlement_and_counters_survive_reopen() -> Check {
         Some((terminal.cursor(), Observation::Terminal(Outcome::Completed)))
     );
     assert_eq!(db.next(&user, id, terminal.cursor())?, None);
-    Ok(())
-}
-
-#[test]
-fn process_lease_and_crash_recovery() -> Check {
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("state");
-    let run = |stage: &str| -> Check {
-        let status = Command::new(std::env::current_exe()?)
-            .arg("north_storage_process_witness")
-            .env("NORTH_STORE_TEST_DIR", temp.path())
-            .env("NORTH_STORE_TEST_STAGE", stage)
-            .status()?;
-        assert!(status.success());
-        assert!(temp.path().join(stage).exists());
-        Ok(())
-    };
-    let db = SqliteStore::open(&path)?;
-    run("contend")?;
-    drop(db);
-    run("crash")?;
-    let db = SqliteStore::open(&path)?;
-    let user = owner()?;
-    assert!(matches!(
-        db.pending(&user, NonZeroUsize::MIN),
-        Err(StoreError::Limit)
-    ));
-    recover(&db, &user, NonZeroUsize::new(2).ok_or("invalid limit")?)?;
-    for (key, expected) in [
-        ("started", Outcome::Indeterminate),
-        ("reserved", Outcome::Cancelled),
-    ] {
-        let job = request(key)?;
-        assert_eq!(
-            db.snapshot(&user, job.execution())?.state(),
-            State::Terminal(expected)
-        );
-        assert_eq!(
-            db.admit(&user, &job)?,
-            Admission::Replay(job.execution().clone())
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn north_storage_process_witness() -> Check {
-    let Some(directory) = std::env::var_os("NORTH_STORE_TEST_DIR") else {
-        return Ok(());
-    };
-    let directory = std::path::PathBuf::from(directory);
-    let path = directory.join("state");
-    let stage = std::env::var("NORTH_STORE_TEST_STAGE")?;
-    match stage.as_str() {
-        "contend" => {
-            assert!(matches!(SqliteStore::open(&path), Err(Error::Lease(_))));
-            std::fs::File::create_new(directory.join("contend"))?;
-        }
-        "crash" => {
-            let db = SqliteStore::open(&path)?;
-            let user = owner()?;
-            let job = request("started")?;
-            let _receipt = db.admit(&user, &job)?;
-            let _receipt = db.admit(&user, &request("reserved")?)?;
-            let _committed = db.change(
-                &user,
-                job.execution(),
-                Snapshot::admitted().revision(),
-                Change::Start,
-            )?;
-            std::fs::File::create_new(directory.join("crash"))?;
-            // Deliberately bypass Drop on both connection and process lease.
-            std::process::exit(0);
-        }
-        _ => return Err("unknown test stage".into()),
-    }
     Ok(())
 }
 

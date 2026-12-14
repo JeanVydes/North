@@ -1,0 +1,263 @@
+# Decision 0006 (draft): durable reopen without new effect authority
+
+**Proposed W13 contract, not implemented.** North `f3a0ff5`,
+[RAEP b086a9bd4074fc854b6373781d1b818ea224f4bb](https://github.com/JeanVydes/RAEP/tree/b086a9bd4074fc854b6373781d1b818ea224f4bb),
+wire 2.0. MUST constrains this proposal only. Not approval, a capability
+change, a release or closure of [W13](acceptance.md).
+[Decision 0003](decision-0003-live-retention.md) covers live retention only.
+See [§§24–27, 52](mandate/00-fundacion.md), [§§104–106](mandate/01-rust-y-storage.md),
+[typed boundaries](mandate/02-generics.md) and [A3–A7](../ARCHITECTURE.md).
+
+## Decision and scope
+
+Implement the existing `raep_ports::DurableSessionJournal` in the daemon
+adapter, **not** a second replay engine or a journal in north-runtime. One
+physical private database for atomic exclusion, separate typed records and
+owners. RAEP owns stream positions, protocol receipts, interaction claims
+and replay. North owns execution, effect admission, lifecycle, usage and
+observations. One cooperating local daemon, one owner and scope, current
+text Submit; no distributed failover, automatic continuation or new client.
+
+North `wire.rs::prepare` currently installs a volatile server. RAEP
+`raep-server/src/server.rs::with_durable_journal` adds DurableRecovery to
+installed capabilities. Filtering Hello alone does **not** disable recovery
+behavior. Never install a partial journal on the production path. Test a
+private composition first. No upstream change is necessary for this scope.
+
+## Why a stable key alone is insufficient
+
+- In RAEP `raep-server/src/attach.rs:29–62`, Existing checks session access,
+  then prepares and resumes **before** retention and binding. Even Observe,
+  including one rejected for a gap, can reach `recovery.rs::resume_session`.
+  This watches accepted work and re-reserves prepared submissions, calling
+  ordinary `ExecutionControl::submit`.
+- `bound.rs::dispatch_bound` sets stable-key retry for initial Submit too.
+  `reservation.rs::reserve_effect` returns Reserved for new or reclaimed
+  work. `reservation/submission.rs::bind` retains unsettled submissions in
+  memory during **this** process too. Its `context` and
+  `raep-ports/src/runtime.rs::InvocationContext` carry key, fingerprint
+  and original negotiation, not recovery origin, fence or grant. Neither
+  Reserved, retry flag, Attach mode nor peer identity proves freshness.
+- North `crates/north-daemon/src/wire/host.rs::submit` calls
+  `Supervisor::submit`. At capacity it uses `Store::receipt`; with room
+  `supervisor/dispatcher.rs::dispatch` calls `Store::admit` and spawns
+  only on Fresh. Missing host rows could cause a provider call on reopen.
+
+## One-shot bridge, private to this composition
+
+1. **Reserve.** In the journal transaction retain the typed `OperationKey`
+   (structural principal including tenant, resource, invocation), owning
+   session, RAEP fingerprint, original bounded input and negotiation.
+   Namespace by owner and scope. Bind Submit to the original authorized
+   route fingerprint and the exact North request key and fingerprint using
+   the same `wire/host.rs::identity` derivation. Never recalculate old
+   intent against a replacement route. A genuinely new authorized reservation
+   alone inserts a one-shot fresh marker bound to its original fence and
+   local recovery generation. Missing proof never means fresh.
+2. **Seal.** In the same transaction as journal `recover`, validate bounded
+   work first, advance the session recovery generation even on the same
+   fence, mark unfinished operations indeterminate and irreversibly seal
+   prepared Submit markers against fresh admission. Renewal alone is not
+   recovery. Also seal on `mark_operation_indeterminate`, including live
+   settlement failures, and before reclaim of uncertain work. No transition
+   back to in-flight, including direct retry, may mint a second fresh marker.
+3. **Reconcile before dispatch.** Route durable Submit through a private
+   daemon gate, not the unrestricted queue. Recheck host access, open
+   session, exact operation, original binding and applicable fence. A
+   sealed or consumed marker takes the lookup-only path regardless of
+   capacity. A fresh candidate may enqueue a typed admission ticket, not
+   permission to start. Never read a marker then independently admit.
+4. **Single writer decision.** In one immediate transaction recheck ticket,
+   exact identities, grant, lease, generation, pending reservation and
+   marker. Reuse `store.rs::lookup` (including `records::load`) and the
+   existing open-session and uniqueness constraints. Exact receipt returns
+   the original execution, never Fresh, including when saturated. If no
+   receipt and still fresh, atomically consume the marker, insert the
+   domain receipt and Admitted row and bind the execution to the marker.
+   Only this committed Fresh result may enter the existing worker.
+   `supervisor/execution.rs::begin` still requires revision CAS to Start
+   before provider I/O. No transaction spans a future or external I/O.
+5. **Exclusion.** If sealing wins against a queued candidate it cannot
+   insert. With a sealed unused marker, verified original namespace,
+   permanent admission rows, no bypass or prior consumption and an exact
+   negative lookup under that same exclusion, retain a no-start tombstone
+   and return definitive `RuntimeError::Conflict`. No invented execution
+   or observation. If admission won first, sealing sees the exact receipt.
+   A consumed marker missing that receipt, inconsistent proof, corrupt
+   state or uncertain commit is **not** proof of absence: return
+   `OutcomeUnknown` or fail recovery closed, quarantine affected work and
+   never send. Unauthorized peers get no disclosure. In RAEP `effects.rs`
+   and `reservation/settlement.rs::settle` Conflict settles Rejected;
+   OutcomeUnknown retains indeterminate work. Never turn uncertainty into
+   conclusive rejection.
+
+Retain bounded identity tombstones for the open session even after receipt
+expiry; fail new admission on capacity rather than lose exclusion. Release
+only on fenced quiescent retirement; never reuse session identities.
+Same key with changed semantics conflicts. A **different** authorized
+invocation with identical text has a different marker and may run once.
+Reconciliation of the old key cannot take its receipt or suppress it.
+
+No public `Store` change: factor transaction-local lookup and insertion
+from `SqliteStore::admit`. The private adapter can call these inside a
+guarded `SqliteStore::transaction`. Keep `Store::receipt` read-only. Use
+the existing blocking access boundary, file lease and bounded supervisor.
+No alternative path may write this daemon's scoped admissions. Independent
+databases lacking equivalent atomic exclusion are **not** eligible.
+An upstream reconciliation-only callback could simplify that case but
+would not create cross-store atomicity.
+
+## Creation and quiescent close
+
+The pinned `attach.rs::create_session` reserves a directory slot, asks the
+host to commit Create, materializes the ID and records the bootstrap
+receipt **before** prepare, resume and bind. A cached Create receipt
+bypasses both host calls. `Existing` can also race Close after its existence
+check. Require eligibility and a known original stream at both the atomic
+host Create path and the journal recovery/rebind path. The startup and
+same-fence reload paths must never rebind a closed session or recreate an
+empty stream from a host ID alone. Preserve old volatile sessions unchanged.
+
+The pinned `bound.rs` reserves Close as `OperationIntent::Command`, not a
+distinct receipt type. Its runtime callback runs after releasing RAEP's
+admission permit. After the callback, `reservation/settlement.rs::settle`
+settles the journal before closing the live attachments. `JournalRecovery`
+has no closed flag; a reload reconstructs the attachments. Neither a
+generic command row nor an absent session proves that Close ran.
+
+For an initially quiescent-only policy, reject a busy Close without
+discarding work. In the same writer transaction, match the exact callback
+key, fingerprint, live lease and recovery generation; exclude other
+unfinished operations, prepared Submit, pending observations/interactions
+and nonterminal host work. Commit the existing host closed state and retain
+the exact close proof together, without prematurely recording a RAEP
+response. Normal settlement must verify that proof. If the process dies
+between those commits, startup must regain the fence, validate the proof
+and reconcile only that exact close receipt before serving. Preserve
+uncertainty on mismatched or missing proof. This is not another session
+lifecycle: the stored proof is tied to one mutation, not a new public
+status. Already attached authorized readers can drain; closure neither
+cancels executions nor deletes retained data. Exact response replay here
+means a still-bound authorized peer; restart reconciliation does not make
+the closed session attachable. Test a delayed callback crossing a
+same-fence reload: the original reservation generation must match, never
+a value sampled from the renewed lease. The Owned fast path does not call
+the journal on each Attach; establish the no-rebind guarantee there too
+without an extra unguarded check. A route that cannot prove this remains
+disabled.
+
+Require a test for Close blocked before host admission and after host
+terminal but before its last journal append; then allow a new Close key
+after drain and replay that outcome for an exact retransmission. Kill
+after the close mutation and before settlement. Require preserved receipt,
+no duplicated effect and no phantom binding through cached or cold Create
+retry or an Existing request. This policy is proposed, not implemented.
+
+## Protocol transactions and restart
+
+- Implement all of `raep-ports/src/journal.rs`. Acquire/renew per resource
+  and owner; unexpired same owner keeps its token. After release or expiry
+  a strictly higher durable token fences stale writers. Check token and
+  expiry atomically on every mutation. Preserve generation floor across
+  remove. A file lock is not that fence. Never bypass a live foreign lease.
+- `reserve_operation` classifies existing receipts before capacity; retain
+  pending and indeterminate identities and respect terminal retention.
+  `settle_operation` commits immutable outcome and prepared-to-pending
+  conversion for Accepted/Started, with no synthetic event. Validate
+  `JournalEntry`, stream, operation linkage and next contiguous sequence.
+  `append` commits envelope, high-water, bounded suffix, opaque observation
+  cursor, lifecycle/output and pending index together. Reuse
+  `PendingExecution::advance` and independent `InteractionLedger` claims
+  and settlement. Never persist Withheld. Where correlated,
+  `append_and_settle_operation` combines both in **one** transaction.
+- `pending_work` and `recover` require consistent bounded pending sets,
+  never truncation. Restore same stream and contiguous retained tail
+  through durable high-water. RAEP `storage.rs::prepare_session` and
+  `restore_session` own reloading; `observations.rs::publish` appends
+  before live publication. Preserve North `wire/observe.rs::Position`
+  exactly: multiple wire events can advance within one host row.
+- Require checked migration from `store/schema.rs` version 1. Volatile
+  sessions remain ineligible for durable reopen, including old Create
+  retries. Never allocate an empty stream over them. Record eligibility
+  atomically at new creation; distinguish never initialized from lost
+  state. Reject unknown/partial schemas. Budget typed encodings against
+  the 131072-byte SQLite length limit (including escaping and row overhead),
+  database ceiling, frame and per-session bounds before effects. Restrict,
+  redact and retire prepared inputs after settlement. No dynamic JSON,
+  provider credentials or persisted bearer.
+
+## Crash truth table
+
+Run `Supervisor::start` / `north_runtime::recover` exclusively before serving.
+`Change::Recover` is defined in `north-runtime/src/lifecycle.rs`. Journal
+recovery is subsequently lazy on access. Read both axes: host Start and
+terminal can race Accepted settlement; no total order is assumed.
+
+| Last committed boundary when interrupted | Required outcome on reopening |
+| --- | --- |
+| Before reservation | No recoverable input or dispatch. Only a new authorized request may reserve. |
+| Reservation only, even if queued | Seal; prove exclusion and reject or preserve uncertainty. Zero provider calls. |
+| Host receipt Admitted, before Start | Recover Cancelled. Match original ID; no provider call. |
+| Start committed, including before first byte, Active or Cancelling | Recover Indeterminate. Preserve committed text; never resend. |
+| Host terminal committed, protocol settlement absent | Find original ID, settle Accepted when authorized, watch committed observations. Never execute again. |
+| Accepted committed, no first event | Resume pending execution from absent host cursor, not Submit. |
+| Mid-message or between Closed and Settled | Resume after exact checkpoint with same message and UTF-8 offsets. |
+| Journal append committed before delivery or ACK | Replay retained original envelope, no duplicate allocation. Committed terminal removes pending atomically. |
+| Storage failure or ambiguous commit | Reopen and inspect authoritative rows under fence. No inferred success or blind retry. |
+
+## First discriminators, not a rollout
+
+Run `raep_conformance::storage::run_storage_conformance` on a disposable
+adapter namespace, plus stale-token and rollback checks. That pinned
+suite acquires synthetic session IDs without North host rows and checks
+port-level retirement even with pending work, followed by a fresh stream
+under the active fence. It does not authorize a production Close or
+permit the daemon to open a host-ineligible session. Test the deployment's
+quiescence and non-reuse guards separately; do not expose bare journal
+retirement to host or client code. Then use the pinned server in an
+isolated process fixture. Stop after reserve before host admission;
+restart with same DB and attach a clean observer. Race duplicate Submit
+and a separately authorized new invocation of identical text using barriers.
+Require persisted no-start exclusion, no old host row or provider call,
+and exactly one execution for the new key after detach and reopen.
+Repeat with sealing versus a paused queued writer in both orders,
+same-fence reload, changed binding, saturation, second crash before
+settlement and failed Attach. No timed sleeps as ordering evidence.
+
+Next interrupt after a committed terminal without Close. A fresh authorized
+device gets only endpoint, its credential and session ID. Attach Existing /
+Observe from origin. Compare the complete retained authorized envelopes,
+stream, IDs, sequences, execution and terminal independently; one provider
+call total. Repeat across each table boundary, including after ACK and true
+byte/count eviction. RFC §§11–12: ACK permits reclamation, not guaranteed
+durable deletion. The port has no ACK callback. A retained durable prefix
+may return after restart even when live replay had a gap. A fresh device
+never inherits another reader's ACK. Missing required prefix means
+ReplayUnavailable, not partial success. Neither gap bound nor server
+high-water is an applied cursor. Post-gap bootstrap needs a separately
+authorized coherent projection with verified boundary or a genuinely new
+stream. It remains open, as do independent review and W10 authority tests.
+
+## Independent review: isolated fixture only
+
+The marker and fencing design may proceed in an isolated fixture. Before a
+production binding, close three gaps:
+
+1. A transient stop, contention, binding change or lease loss must not
+   settle a previously committed host receipt as a definitive rejection.
+   Reconcile exact authoritative receipts when authorized and available;
+   otherwise preserve uncertainty. Do not reuse the volatile path's
+   NotFound/Failed classifications for uncertain recovered work.
+2. RAEP Create commits the host before journal slot creation and attachment.
+   Eligibility and creation identity must be atomic and apply to old Create
+   retries as well as Existing. Close must not hide unsettled work from
+   all future recovery. Require fenced quiescence or an independently
+   verified reconciliation route, including a crash after host close and
+   before RAEP settlement.
+3. An unexpired foreign lease remains held; rejection alone is not recovery
+   evidence. Drive expiry with a controlled clock in the fixture and verify
+   a strictly increasing token. Prove the committed terminal matches the
+   original execution, exact cursor and durable pending-work removal.
+
+An adapter conforming against synthetic IDs is not authority to advertise
+DurableRecovery, and no production rollout is approved by this review.
