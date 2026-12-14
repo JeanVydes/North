@@ -270,8 +270,10 @@ async fn reject_corrupt_rows(
         "UPDATE observations SET body=(SELECT body FROM body_copy) WHERE position=3",
     )
     .await?;
-    db.execute_unprepared("UPDATE executions SET usage=zeroblob(98305) WHERE state='active'")
-        .await?;
+    db.execute_unprepared(
+        "UPDATE executions SET usage_payload=zeroblob(98305) WHERE state='active'",
+    )
+    .await?;
     assert!(matches!(
         records::snapshot(db, owner, id).await,
         Err(StoreError::Corrupt)

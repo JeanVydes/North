@@ -31,9 +31,6 @@ async fn remote_contract(
 
     // Only fixed loopback endpoints in disposable CI services. No user
     // supplied DSNs, product configuration, or production TLS policy.
-    let diagnostic = |_: sea_orm::DbErr| -> Box<dyn std::error::Error> {
-        "disposable relational fixture could not connect or initialize".into()
-    };
     let mut options = ConnectOptions::new(url);
     options
         .max_connections(4)
@@ -41,13 +38,18 @@ async fn remote_contract(
         .acquire_timeout(Duration::from_secs(10))
         .sqlx_logging(false);
     configure(&mut options);
-    let db = Database::connect(options).await.map_err(diagnostic)?;
-    for statement in schema
+    let db = Database::connect(options)
+        .await
+        .map_err(|error| fixture_error("connect", None, &error))?;
+    for (index, statement) in schema
         .split(';')
         .map(str::trim)
         .filter(|statement| !statement.is_empty())
+        .enumerate()
     {
-        db.execute_unprepared(statement).await.map_err(diagnostic)?;
+        db.execute_unprepared(statement)
+            .await
+            .map_err(|error| fixture_error("schema", Some(index), &error))?;
     }
     let version = db
         .query_one_raw(Statement::from_string(
@@ -55,15 +57,52 @@ async fn remote_contract(
             "SELECT VERSION() AS version",
         ))
         .await
-        .map_err(diagnostic)?
+        .map_err(|error| fixture_error("version query", None, &error))?
         .ok_or("fixture returned no engine version")?;
-    let version: String = version.try_get("", "version").map_err(diagnostic)?;
+    let version: String = version
+        .try_get("", "version")
+        .map_err(|error| fixture_error("version decode", None, &error))?;
     eprintln!("{label} engine {version}");
     let store = RelationalStore { db: db.clone() };
     contract::assert_store_contract(&store).await?;
     races::verify(&store).await?;
-    db.close().await.map_err(diagnostic)?;
+    db.close()
+        .await
+        .map_err(|error| fixture_error("close", None, &error))?;
     Ok(())
+}
+
+#[cfg(any(feature = "postgres", feature = "mysql"))]
+fn fixture_error(
+    stage: &str,
+    index: Option<usize>,
+    error: &sea_orm::DbErr,
+) -> Box<dyn std::error::Error> {
+    use sea_orm::{DbErr, RuntimeErr};
+
+    let (category, inner) = match error {
+        DbErr::ConnectionAcquire(_) => ("pool acquire", None),
+        DbErr::Conn(inner) => ("connection", Some(inner)),
+        DbErr::Exec(inner) => ("execute", Some(inner)),
+        DbErr::Query(inner) => ("query", Some(inner)),
+        _ => ("adapter", None),
+    };
+    let sqlstate = match inner {
+        Some(RuntimeErr::SqlxError(error)) => error
+            .as_database_error()
+            .and_then(sqlx::error::DatabaseError::code)
+            .filter(|code| {
+                code.len() == 5
+                    && code
+                        .bytes()
+                        .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            }),
+        _ => None,
+    };
+    format!(
+        "disposable fixture: {stage}; statement index (zero-based) {index:?}; {category}; SQLSTATE {}",
+        sqlstate.as_deref().unwrap_or("not available"),
+    ).into()
 }
 
 #[cfg(feature = "postgres")]

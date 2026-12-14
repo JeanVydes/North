@@ -54,8 +54,8 @@ pub(super) async fn load(
         tx.get_database_backend(),
         "SELECT e.revision,e.cursor,
          CASE WHEN octet_length(e.state) BETWEEN 1 AND 16 THEN e.state END AS state,
-         e.usage IS NOT NULL AS has_usage,
-         CASE WHEN octet_length(e.usage) BETWEEN 1 AND 98304 THEN e.usage END AS usage,
+         e.usage_payload IS NOT NULL AS has_usage,
+         CASE WHEN octet_length(e.usage_payload) BETWEEN 1 AND 98304 THEN e.usage_payload END AS usage_payload,
          o.position AS tail_position,
          CASE WHEN o.kind='inference' THEN octet_length(o.body) BETWEEN 1 AND 98304
               WHEN o.kind IS NULL THEN TRUE ELSE o.body IS NULL END AS valid_tail,
@@ -97,7 +97,7 @@ fn decode_snapshot(row: &QueryResult) -> ResultOf<Snapshot> {
     {
         return Err(StoreError::Corrupt);
     }
-    let bytes = payload(row, "usage", "has_usage")?;
+    let bytes = payload(row, "usage_payload", "has_usage")?;
     if bytes.is_none() != matches!(state, State::Admitted) {
         return Err(StoreError::Corrupt);
     }
@@ -164,7 +164,7 @@ async fn compare_and_swap(
     }
     let update = bound(
         tx.get_database_backend(),
-        "UPDATE executions SET revision=?,cursor=?,state=?,usage=? WHERE principal=? AND scope=? AND execution=? AND revision=?",
+        "UPDATE executions SET revision=?,cursor=?,state=?,usage_payload=? WHERE principal=? AND scope=? AND execution=? AND revision=?",
         [
             counter(updated.revision().get())?.into(),
             counter(updated.cursor().get())?.into(),
