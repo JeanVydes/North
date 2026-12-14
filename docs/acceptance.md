@@ -60,6 +60,13 @@ finishes in the same daemon, and graceful shutdown still succeeds. These
 are domain recovery and supervision checks, not reconnection through a
 durable RAEP journal.
 
+The SQLite adapter allows a 250 ms busy wait on a contended operation so
+short read-only inspection does not immediately abort a rollback-journal
+commit. This is not a retry of an admission or external effect, and it is
+not a storage-interface requirement. The held-read regression checks
+that contention exceeding the budget returns a typed error without
+publishing the attempted observation or advancing its revision.
+
 ## Remaining boundaries
 
 This branch does not include the operations, retained-replay or service
