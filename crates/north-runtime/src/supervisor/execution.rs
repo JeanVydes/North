@@ -1,4 +1,4 @@
-//! Run one admitted generation and retain the native SDK evidence.
+//! Reserve one attempt, run its authorized body and commit the outcome.
 
 use crate::{Change, ExecutionId, Outcome, Owner, State, Store, StoreError};
 use futures_util::StreamExt;
@@ -7,7 +7,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
-use super::{Shared, Supervised, SupervisionError, store_error};
+use super::{Shared, Supervised, SupervisionError, Work, store_error};
 
 const MAX_EVENTS: usize = 16_384;
 const MAX_GENERATION_TIME: Duration = Duration::from_secs(120);
@@ -17,18 +17,30 @@ pub(super) async fn run<S: Store + Send + Sync + 'static, M: Model>(
     model: &M,
     owner: &Owner,
     id: &ExecutionId,
-    request: ModelRequest,
+    work: Work,
     stop: &CancellationToken,
 ) -> Supervised<(), S::Error> {
     if !begin(shared, owner, id, stop).await? {
         return Ok(());
     }
     if stop.is_cancelled() {
-        // No model future has been polled.
+        // Neither the model nor an external behavior has been invoked.
         return settle(shared, owner, id, Outcome::Cancelled).await;
     }
-    match generation(shared, model, owner, id, request, stop).await {
-        Ok(outcome) => settle(shared, owner, id, outcome).await,
+    let completion = match work {
+        Work::Generation(request) => generation(shared, model, owner, id, *request, stop)
+            .await
+            .map(|outcome| (outcome, None)),
+        Work::Behavior(body) => Ok(super::behavior::execute(body, id.clone(), stop).await),
+    };
+    match completion {
+        Ok((outcome, deliver)) => {
+            settle(shared, owner, id, outcome).await?;
+            if let Some(send) = deliver {
+                send();
+            }
+            Ok(())
+        }
         Err(error) => {
             // Do not claim a known provider rejection or success on a codec,
             // transport, timeout or observation failure after Start.

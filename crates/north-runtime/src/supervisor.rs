@@ -1,13 +1,16 @@
 //! Bounded supervision over host-owned persistence and Norte SDK inference.
 
+mod behavior;
 mod cancellation;
 mod dispatcher;
 mod execution;
 mod observe;
+pub use behavior::admit_behavior;
 pub use observe::ObservationReader;
 
 use crate::{
-    ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store, StoreError, Submission,
+    Admission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store, StoreError,
+    Submission,
 };
 use norte_core::{Model, ModelRef, ModelRequest};
 use std::{
@@ -36,8 +39,8 @@ pub enum SupervisionError<E> {
     /// The generation names a model other than the configured SDK binding.
     #[error("inference binding mismatch")]
     Binding,
-    /// The requested SDK stream limits exceed this supervisor's envelope.
-    #[error("inference stream limits exceed the supported bounds")]
+    /// The requested stream or inline result exceeds the supervisor envelope.
+    #[error("stream or inline result exceeds the supported bounds")]
     Limits,
     /// Admission or persistence capacity is exhausted.
     #[error("admission capacity exhausted")]
@@ -108,6 +111,7 @@ struct Shared<S> {
     changed: Notify,
     active: Mutex<HashMap<ExecutionId, CancellationToken>>,
     capacity: Arc<Semaphore>,
+    behaviors: Arc<Semaphore>,
     cancellations: cancellation::CancellationTasks,
 }
 
@@ -126,15 +130,20 @@ impl<S: Store + Send + Sync + 'static> Shared<S> {
     }
 }
 
+enum Work {
+    Generation(Box<ModelRequest>),
+    Behavior(behavior::Body),
+}
+
 struct Submit<E> {
     owner: Owner,
     request: Submission,
-    generation: ModelRequest,
+    work: Work,
     lease: OwnedSemaphorePermit,
-    reply: oneshot::Sender<Supervised<ExecutionId, E>>,
+    reply: oneshot::Sender<Supervised<Admission, E>>,
 }
 
-/// Shared handle to one generation supervisor for a scoped store and SDK model.
+/// Shared handle to one execution supervisor for a scoped store and SDK model.
 ///
 /// The embedding host authenticates and authorizes requests before use.
 /// Equality with the configured owner is an additional scope check, not a
@@ -158,7 +167,7 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
     /// Reconcile bounded unfinished work, then start one dispatch owner.
     ///
     /// Call from a Tokio runtime with exclusive ownership of this store scope.
-    /// Capacity independently bounds generation work and in-flight cancellations,
+    /// Capacity bounds each of generation work, behavior work and cancellations independently,
     /// not the number of observers.
     /// Cancel `stop` and await the worker to shut down. Dropping the join
     /// handle alone does not stop the worker.
@@ -184,6 +193,7 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             changed: Notify::new(),
             active: Mutex::new(HashMap::new()),
             capacity: Arc::new(Semaphore::new(capacity.get())),
+            behaviors: Arc::new(Semaphore::new(capacity.get())),
             cancellations: cancellation::CancellationTasks::new(capacity, stop.clone()),
         });
         crate::recover(&shared.store, owner, recovery_bound)

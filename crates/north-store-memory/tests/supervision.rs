@@ -231,3 +231,6 @@ async fn assert_trace(
     assert_eq!(reader.next(who, id, cursor).await?, None);
     finish.ok_or_else(|| "missing finish reason".into())
 }
+
+#[path = "supervision/behavior.rs"]
+mod behavior;
