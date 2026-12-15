@@ -155,6 +155,21 @@ A client knows A's contract, not its dependencies or host settings.
 Mutating operations don't silently fall back to read-only or a check of
 an earlier controller lease. A trusted native contribution is not sandboxed.
 
+## What the first extraction actually exposes
+
+[#47](https://github.com/JeanVydes/North/pull/47) exposes an experimental
+embedded Rust entry point, not a stable extension API or a new RAEP route.
+A fresh admission can deliver one result through a process-local
+`oneshot` channel after settlement. That channel is not a retention
+store: it supports neither later queries by execution ID, reattachment
+or replay of the value, nor recovery through RAEP or after restart.
+`Copy` and the 256-byte inline limit are provisional implementation
+constraints, not eventual contracts for extension results. Receipts and
+canonical lifecycle observations remain independent of result delivery.
+
+Revoking a capability governs its next protected use. It does not by
+itself cancel an execution; cancellation is a separate lifecycle request.
+
 ## Extraction gate, not an implementation PR
 
 [#45 at `50a2001`](https://github.com/JeanVydes/North/commit/50a2001bdca88dd1a9e04a519ddcd7ed33670c9c)
