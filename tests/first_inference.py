@@ -412,6 +412,7 @@ def immediately_term_ready_daemon(target, root, settings, env):
 def verify(target, icr, usage_recovery=False, fault_then_ok=False,
            live_reconnect=False, ready_shutdown=False):
     provider, model, selection = provider_selection(icr)
+    credential_env = f"{provider.upper()}_API_KEY"
     handler = UsagePeer if usage_recovery else ProviderPeer
     peer = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server = threading.Thread(target=peer.serve_forever, daemon=True)
@@ -427,12 +428,12 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
                 "provider": {"provider": provider, "model": model,
                              "base_url": f"http://127.0.0.1:{peer.server_port}/",
                              "route": "chat/completions",
-                             "credential_env": "NORTH_PROVIDER_KEY",
+                             "credential_env": credential_env,
                              "selection": selection}
             }
             provision_fresh(target, root, db)
             settings.write_text(json.dumps(config))
-            env = os.environ | {"NORTH_DAEMON_TOKEN": TOKEN, "NORTH_PROVIDER_KEY": KEY}
+            env = os.environ | {"NORTH_DAEMON_TOKEN": TOKEN, credential_env: KEY}
             reject_unsealed_secure_database(target, root, config, env)
             if ready_shutdown:
                 immediately_term_ready_daemon(target, root, settings, env)
@@ -543,7 +544,7 @@ def experimental_http_metrics():
                 [binary, "--ignored", "--exact",
                  "provider::experimental_http_metrics::same_binding_without_export"],
                 check=True, timeout=30,
-                env={"NORTH_PROVIDER_WITNESS": KEY, "NO_PROXY": "*",
+                env={"FIXTURE_API_KEY": KEY, "NO_PROXY": "*",
                      "NORTH_WITNESS_PORT": str(peer.server_port),
                      "OTEL_RESOURCE_ATTRIBUTES": "private.secret=must-not-appear"},
             )
