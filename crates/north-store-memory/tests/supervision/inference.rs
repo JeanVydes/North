@@ -1,7 +1,7 @@
 //! A consumer can issue sequential calls without authority over arbitrary executions.
 use super::*;
 use north_runtime::Admission;
-use north_runtime::supervisor::admit_behavior_with_inference;
+use north_runtime::supervisor::admit_behavior;
 
 #[tokio::test]
 async fn only_fresh_children_return_native_results_and_revocation_blocks_reuse() -> Check {
@@ -13,8 +13,9 @@ async fn use_children() -> Check {
     let model = provider.model.clone();
     let stop = CancellationToken::new();
     let one = NonZeroUsize::MIN;
+    let binding = BoundModel::new(Arc::new(provider), [1; 32]);
     let (runtime, worker) =
-        Supervisor::start(Memory::new(), provider, &owner, one, one, stop.clone()).await?;
+        Supervisor::start(Memory::new(), &owner, one, one, stop.clone()).await?;
     let parent = request("parent")?;
     let id = parent.execution().clone();
     let child = |key: &str| -> Check<Submission> {
@@ -29,40 +30,34 @@ async fn use_children() -> Check {
     let second = child("second")?;
     let revoke = CancellationToken::new();
     let trigger = revoke.clone();
-    let (receipt, output) = admit_behavior_with_inference(
-        &runtime,
-        &owner,
-        parent,
-        revoke,
-        move |input| {
+    let (receipt, output) = admit_behavior(&runtime, &owner, parent, move |_, _, scope| {
+        let mut inference = scope.inference(revoke, move |input| {
             if input.messages == messages() {
-                Ok(first.clone())
+                Ok((first.clone(), binding.clone()))
             } else {
-                Ok(second.clone())
+                Ok((second.clone(), binding.clone()))
             }
-        },
-        move |_, _, mut inference| {
-            Ok::<_, ()>(async move {
-                let input = || ModelRequest::new(model.clone(), messages());
-                let (one, fold) = inference.infer(input()).await.ok()?;
-                assert_eq!(fold.finish_reason, Some(FinishReason::Length));
-                assert_eq!(fold.usage.output_tokens, Some(7));
-                assert!(matches!(
-                    inference.infer(input()).await,
-                    Err(SupervisionError::Conflict)
-                ));
-                let next =
-                    ModelRequest::new(model.clone(), vec![Message::user("follow up after length")]);
-                let (two, _) = inference.infer(next).await.ok()?;
-                trigger.cancel();
-                assert!(matches!(
-                    inference.infer(input()).await,
-                    Err(SupervisionError::Missing)
-                ));
-                Some((one, two))
-            })
-        },
-    )
+        });
+        Ok::<_, ()>(async move {
+            let input = || ModelRequest::new(model.clone(), messages());
+            let (one, fold) = inference.infer(input()).await.ok()?;
+            assert_eq!(fold.finish_reason, Some(FinishReason::Length));
+            assert_eq!(fold.usage.output_tokens, Some(7));
+            assert!(matches!(
+                inference.infer(input()).await,
+                Err(SupervisionError::Conflict)
+            ));
+            let next =
+                ModelRequest::new(model.clone(), vec![Message::user("follow up after length")]);
+            let (two, _) = inference.infer(next).await.ok()?;
+            trigger.cancel();
+            assert!(matches!(
+                inference.infer(input()).await,
+                Err(SupervisionError::Missing)
+            ));
+            Some((one, two))
+        })
+    })
     .await?;
     assert_eq!(receipt, Admission::Fresh(id));
     let (first, second) = output.ok_or("no output")?.await?.ok_or("child failed")?;
@@ -110,8 +105,9 @@ async fn cancel_child() -> Check {
     let model = Pending(provider, called.clone());
     let stop = CancellationToken::new();
     let one = NonZeroUsize::MIN;
+    let binding = BoundModel::new(Arc::new(model), [1; 32]);
     let (runtime, worker) =
-        Supervisor::start(Memory::new(), model, &owner, one, one, stop.clone()).await?;
+        Supervisor::start(Memory::new(), &owner, one, one, stop.clone()).await?;
     let parent = request("parent")?;
     let parent_id = parent.execution().clone();
     let child_id = ExecutionId::new("pending")?;
@@ -121,18 +117,14 @@ async fn cancel_child() -> Check {
         Fingerprint::new("native")?,
         child_id.clone(),
     );
-    let (_, output) = admit_behavior_with_inference(
-        &runtime,
-        &owner,
-        parent,
-        CancellationToken::new(),
-        move |_| Ok(child.clone()),
-        move |_, _, mut inference| {
-            Ok::<_, ()>(async move {
-                let _result = inference.infer(input).await;
-            })
-        },
-    )
+    let (_, output) = admit_behavior(&runtime, &owner, parent, move |_, _, scope| {
+        let mut inference = scope.inference(CancellationToken::new(), move |_| {
+            Ok((child.clone(), binding.clone()))
+        });
+        Ok::<_, ()>(async move {
+            let _result = inference.infer(input).await;
+        })
+    })
     .await?;
     called.notified().await;
     runtime.cancel(&owner, &parent_id).await?;

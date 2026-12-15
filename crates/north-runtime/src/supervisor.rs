@@ -1,20 +1,22 @@
 //! Bounded supervision over host-owned persistence and Norte SDK inference.
 
 mod behavior;
+mod binding;
 mod cancellation;
 mod dispatcher;
 mod execution;
 mod inference;
 mod observe;
 pub use behavior::admit_behavior;
-pub use inference::{Inference, admit_behavior_with_inference};
+pub use binding::BoundModel;
+pub use inference::{Inference, ParentScope};
 pub use observe::ObservationReader;
 
 use crate::{
     Admission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store, StoreError,
     Submission,
 };
-use norte_core::{Model, ModelRef, ModelRequest};
+use norte_core::ModelRequest;
 use std::{
     collections::HashMap,
     fmt,
@@ -108,7 +110,6 @@ type Supervised<T, E> = Result<T, SupervisionError<E>>;
 
 struct Shared<S> {
     owner: Owner,
-    model: ModelRef,
     store: S,
     changed: Notify,
     active: Mutex<HashMap<ExecutionId, CancellationToken>>,
@@ -133,7 +134,7 @@ impl<S: Store + Send + Sync + 'static> Shared<S> {
 }
 
 enum Work {
-    Generation(Box<ModelRequest>, Option<inference::Link>),
+    Generation(BoundModel, Box<ModelRequest>, Option<inference::Link>),
     Behavior(behavior::Body),
 }
 
@@ -145,7 +146,7 @@ struct Submit<E> {
     reply: oneshot::Sender<Supervised<Admission, E>>,
 }
 
-/// Shared handle to one execution supervisor for a scoped store and SDK model.
+/// Shared handle to one execution supervisor for a scoped store.
 ///
 /// The embedding host authenticates and authorizes requests before use.
 /// Equality with the configured owner is an additional scope check, not a
@@ -177,9 +178,8 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
     /// # Errors
     /// Reports inadmissible capacity or failure to reconcile the scope. After
     /// shutdown and drain, the worker reports its first supervision failure.
-    pub async fn start<M: Model + 'static>(
+    pub async fn start(
         store: S,
-        model: M,
         owner: &Owner,
         capacity: NonZeroUsize,
         recovery_bound: NonZeroUsize,
@@ -190,7 +190,6 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         }
         let shared = Arc::new(Shared {
             owner: owner.clone(),
-            model: model.reference().clone(),
             store,
             changed: Notify::new(),
             active: Mutex::new(HashMap::new()),
@@ -202,12 +201,7 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             .await
             .map_err(store_error)?;
         let (inbox, reader) = mpsc::channel(capacity.get());
-        let worker = tokio::spawn(dispatcher::drive(
-            Arc::clone(&shared),
-            Arc::new(model),
-            reader,
-            stop,
-        ));
+        let worker = tokio::spawn(dispatcher::drive(Arc::clone(&shared), reader, stop));
         Ok((Self { shared, inbox }, worker))
     }
 

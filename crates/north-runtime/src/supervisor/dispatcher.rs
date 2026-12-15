@@ -1,7 +1,7 @@
 //! Drives bounded ingress and drains each owned execution at shutdown.
 
 use crate::{Admission, ExecutionId, Owner, Store, Submission};
-use norte_core::{Model, ModelRequest, StreamLimits};
+use norte_core::{ModelRequest, StreamLimits};
 use std::sync::Arc;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -10,7 +10,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Shared, Submit, Supervised, SupervisionError, Supervisor, Work, execution, store_error,
+    BoundModel, Shared, Submit, Supervised, SupervisionError, Supervisor, Work, execution,
+    store_error,
 };
 
 impl<S: Store + Send + Sync + 'static> Supervisor<S> {
@@ -29,9 +30,13 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         &self,
         owner: &Owner,
         request: Submission,
+        binding: BoundModel,
         generation: ModelRequest,
     ) -> Supervised<ExecutionId, S::Error> {
-        match self.generate(owner, request, generation, None).await? {
+        match self
+            .generate(owner, request, binding, generation, None)
+            .await?
+        {
             Admission::Fresh(id) | Admission::Replay(id) => Ok(id),
         }
     }
@@ -40,18 +45,26 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         &self,
         owner: &Owner,
         request: Submission,
+        binding: BoundModel,
         generation: ModelRequest,
         link: Option<super::inference::Link>,
     ) -> Supervised<Admission, S::Error> {
         self.shared.authorize(owner)?;
-        if generation.model != self.shared.model {
+        if !binding.accepts(&generation) {
             return Err(SupervisionError::Binding);
         }
         if !stream_within_bounds(generation.limits) {
             return Err(SupervisionError::Limits);
         }
-        self.enqueue(owner, request, Work::Generation(Box::new(generation), link))
-            .await
+        let request = binding
+            .commitment(&request)
+            .map_err(|_| SupervisionError::Binding)?;
+        self.enqueue(
+            owner,
+            request,
+            Work::Generation(binding, Box::new(generation), link),
+        )
+        .await
     }
 
     pub(super) async fn enqueue(
@@ -137,9 +150,8 @@ impl<S> Drop for ActiveRun<S> {
     }
 }
 
-pub(super) async fn drive<S: Store + Send + Sync + 'static, M: Model + 'static>(
+pub(super) async fn drive<S: Store + Send + Sync + 'static>(
     shared: Arc<Shared<S>>,
-    model: Arc<M>,
     mut inbox: mpsc::Receiver<Submit<S::Error>>,
     stop: CancellationToken,
 ) -> Supervised<(), S::Error> {
@@ -153,7 +165,7 @@ pub(super) async fn drive<S: Store + Send + Sync + 'static, M: Model + 'static>(
                 record_failure(&mut failure, done);
             },
             command = inbox.recv() => match command {
-                Some(submit) => dispatch(&shared, &model, &stop, &mut running, submit).await,
+                Some(submit) => dispatch(&shared, &stop, &mut running, submit).await,
                 None => break,
             },
         }
@@ -194,9 +206,8 @@ fn record_failure<E>(
     }
 }
 
-async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
+async fn dispatch<S: Store + Send + Sync + 'static>(
     shared: &Arc<Shared<S>>,
-    model: &Arc<M>,
     stop: &CancellationToken,
     running: &mut JoinSet<Supervised<(), S::Error>>,
     submit: Submit<S::Error>,
@@ -209,7 +220,7 @@ async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
         reply,
     } = submit;
     let link = match &mut work {
-        Work::Generation(_, link) => link.take(),
+        Work::Generation(_, _, link) => link.take(),
         Work::Behavior(_) => None,
     };
     // The final grant check orders this local admission before subsequent revocation.
@@ -238,10 +249,8 @@ async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
                 owner: Arc::clone(shared),
                 id: id.clone(),
             };
-            let model = Arc::clone(model);
             running.spawn(async move {
-                let result =
-                    execution::run(&guard.owner, &*model, &owner, &guard.id, work, &token).await;
+                let result = execution::run(&guard.owner, &owner, &guard.id, work, &token).await;
                 drop(guard);
                 drop(lease);
                 if let (Some(child), Some(output)) = (link, result?) {

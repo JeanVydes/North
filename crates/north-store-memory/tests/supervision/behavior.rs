@@ -87,8 +87,9 @@ async fn revoke_during_run() -> Check {
     let generation = ModelRequest::new(provider.model.clone(), messages());
     let stop = CancellationToken::new();
     let one = NonZeroUsize::MIN;
+    let binding = BoundModel::new(Arc::new(provider), [1; 32]);
     let (runtime, worker) =
-        Supervisor::start(Memory::new(), provider, &owner, one, one, stop.clone()).await?;
+        Supervisor::start(Memory::new(), &owner, one, one, stop.clone()).await?;
     let request = intent("same", BEHAVIOR, "work")?;
     let id = request.execution().clone();
     let allowed = Arc::new(AtomicBool::new(true));
@@ -96,7 +97,7 @@ async fn revoke_during_run() -> Check {
     let (ready, started) = oneshot::channel();
     let (release, resume) = oneshot::channel();
     let expected = id.clone();
-    let (receipt, output) = admit_behavior(&runtime, &owner, request, move |assigned, _| {
+    let (receipt, output) = admit_behavior(&runtime, &owner, request, move |assigned, _, _| {
         if assigned != expected {
             return Err(Fault::Denied);
         }
@@ -110,7 +111,7 @@ async fn revoke_during_run() -> Check {
     .await?;
     assert_eq!(receipt, Admission::Fresh(id.clone()));
     started.await?;
-    check_replays(&runtime, &owner, &id, generation).await?;
+    check_replays(&runtime, &owner, &id, generation, &binding).await?;
     allowed.store(false, Ordering::Release);
     release.send(()).map_err(|()| "premature termination")?;
     assert_eq!(output.ok_or("missing result port")?.await?, Ok(41));
@@ -126,11 +127,12 @@ async fn check_replays(
     owner: &Owner,
     id: &ExecutionId,
     generation: ModelRequest,
+    binding: &BoundModel,
 ) -> Check {
     let entries = Arc::new(AtomicUsize::new(0));
     let bind = {
         let entries = entries.clone();
-        move |_, _| {
+        move |_, _, _: north_runtime::supervisor::ParentScope<'_, Memory>| {
             entries.fetch_add(1, Ordering::SeqCst);
             Ok::<_, Fault>(std::future::ready(42_u16))
         }
@@ -149,6 +151,7 @@ async fn check_replays(
             .submit(
                 owner,
                 intent("same", INFERENCE, "wrong")?,
+                binding.clone(),
                 generation.clone()
             )
             .await,
@@ -156,7 +159,12 @@ async fn check_replays(
     ));
     // The active behavior does not consume the only inference permit.
     let inference = runtime
-        .submit(owner, intent("different", INFERENCE, "native")?, generation)
+        .submit(
+            owner,
+            intent("different", INFERENCE, "native")?,
+            binding.clone(),
+            generation,
+        )
         .await?;
     assert_eq!(
         assert_trace(&runtime.observations(), owner, &inference).await?,
@@ -182,16 +190,16 @@ async fn binding_rejection_settles_once_and_replay_never_rebinds() -> Check {
 }
 
 async fn rejection() -> Check {
-    let (owner, provider, calls) = fixture()?;
+    let owner = Owner::new(PrincipalId::new("consumer")?, ScopeId::new("local")?);
     let stop = CancellationToken::new();
     let one = NonZeroUsize::MIN;
     let (runtime, worker) =
-        Supervisor::start(Memory::new(), provider, &owner, one, one, stop.clone()).await?;
+        Supervisor::start(Memory::new(), &owner, one, one, stop.clone()).await?;
     let attempts = Arc::new(AtomicUsize::new(0));
     let bindings = attempts.clone();
     let request = intent("deny", BEHAVIOR, "rejected")?;
     let id = request.execution().clone();
-    let bind = move |_, _| {
+    let bind = move |_, _, _: north_runtime::supervisor::ParentScope<'_, Memory>| {
         bindings.fetch_add(1, Ordering::SeqCst);
         Err::<std::future::Ready<u16>, _>(Fault::Denied)
     };
@@ -205,7 +213,6 @@ async fn rejection() -> Check {
     stop.cancel();
     worker.await??;
     assert_eq!(attempts.load(Ordering::SeqCst), 1);
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
     Ok(())
 }
 
@@ -215,11 +222,17 @@ async fn busy_shared_inbox_preserves_receipts_across_work_kinds() -> Check {
     let generation = ModelRequest::new(provider.model.clone(), messages());
     let stop = CancellationToken::new();
     let one = NonZeroUsize::MIN;
+    let binding = BoundModel::new(Arc::new(provider), [1; 32]);
     let (runtime, worker) =
-        Supervisor::start(Memory::new(), provider, &owner, one, one, stop.clone()).await?;
+        Supervisor::start(Memory::new(), &owner, one, one, stop.clone()).await?;
     let original = intent("native", INFERENCE, "initial")?;
     let id = runtime
-        .submit(&owner, original.clone(), generation.clone())
+        .submit(
+            &owner,
+            original.clone(),
+            binding.clone(),
+            generation.clone(),
+        )
         .await?;
     let reader = runtime.observations();
     assert_eq!(
@@ -230,8 +243,8 @@ async fn busy_shared_inbox_preserves_receipts_across_work_kinds() -> Check {
     // inbox position before the second polls. No timer or scheduler race.
     let next = intent("new", BEHAVIOR, "fresh")?;
     let (new, replay) = tokio::join!(biased;
-        admit_behavior(&runtime,&owner,next,|_,_|Ok::<_, Fault>(std::future::ready(7u16))),
-        runtime.submit(&owner,original,generation)
+        admit_behavior(&runtime,&owner,next,|_,_,_|Ok::<_, Fault>(std::future::ready(7u16))),
+        runtime.submit(&owner,original,binding.clone(), generation)
     );
     assert_eq!(replay?, id);
     assert_eq!(new?.1.ok_or("missing channel")?.await?, 7);

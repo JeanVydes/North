@@ -219,18 +219,16 @@ async fn heterogeneous_reads_use_the_daemon_registry() -> Check {
     let model = ModelRef::new(ProviderId::new("fixture")?, ModelId::new("idle")?);
     let stop = CancellationToken::new();
     let cap = NonZeroUsize::MIN;
-    let (supervisor, worker) = Supervisor::start(
-        store,
-        Idle(model.clone(), GenerationCapabilities::default()),
-        &owner,
-        cap,
-        cap,
-        stop.clone(),
-    )
-    .await?;
+    let (supervisor, worker) = Supervisor::start(store, &owner, cap, cap, stop.clone()).await?;
     let gate = Arc::new(OperationGate::default());
     let observations = Observations::new(owner.clone(), supervisor.observations(), gate.clone());
-    let host = Arc::new(Host::new(owner, supervisor, model, [0; 32], gate.clone())?);
+    let host = Arc::new(Host::new(
+        owner,
+        supervisor,
+        Arc::new(Idle(model, GenerationCapabilities::default())),
+        [0; 32],
+        gate.clone(),
+    )?);
     let allowed = Arc::new(AtomicBool::new(true));
     let calls = Arc::new(AtomicUsize::new(0));
     let grants = allowed.clone();
