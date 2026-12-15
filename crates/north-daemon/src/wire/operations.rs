@@ -1,22 +1,21 @@
 //! Static read-only fixtures. No extension is installed by the product.
+mod consumer;
 use super::{Access, Host, Observations, OperationGate, OperationRegistry, serve_registered};
+use consumer::exercise;
 use norte_core::{
     ContinuityAdapter, GenerationCapabilities, Model, ModelId, ModelRef, ModelRequest, ModelStream,
     ProviderId, no_continuity::NoContinuity,
 };
 use north_runtime::{Owner, PrincipalId, ScopeId, supervisor::Supervisor};
-use raep_client::Client;
-use raep_net::{Endpoint, NetworkCarrier};
+use raep_net::Endpoint;
 use raep_ports::{
     Authorization, Authorizer, BoxFuture, InvocationContext, OperationHandler, OperationSpec,
     RuntimeFuture, ScopeCheck,
 };
 use raep_types::{
-    AttachAccess, AttachRequest, Attachment, CapabilitySet, ClientId, ContractVersion,
-    DiscoverRequest, Envelope, ErrorCode, ExtensionName, Frame, FrameId, Idempotency, InvocationId,
-    InvocationMode, InvocationOutcome, InvokeRequest, Negotiate, OperationContractId,
-    OperationDescriptor, Principal, Request, ResourceKind, ResourceRef, Response, Scope,
-    SessionTarget, SideEffect, StandardErrorCode, StandardScope,
+    CapabilitySet, ContractVersion, ExtensionName, Idempotency, InvocationMode, InvocationOutcome,
+    OperationContractId, OperationDescriptor, Principal, ResourceKind, ResourceRef, Scope,
+    SideEffect, StandardScope,
 };
 use schemars::{JsonSchema, generate::SchemaSettings};
 use std::{
@@ -51,6 +50,19 @@ impl Model for Idle {
     }
 }
 
+fn input_schema<I: JsonSchema>() -> schemars::Schema {
+    SchemaSettings::draft2020_12()
+        .into_generator()
+        .into_root_schema_for::<I>()
+}
+
+fn output_schema<O: JsonSchema>() -> schemars::Schema {
+    SchemaSettings::draft2020_12()
+        .for_serialize()
+        .into_generator()
+        .into_root_schema_for::<O>()
+}
+
 struct Read<I, O> {
     name: ExtensionName,
     version: ContractVersion,
@@ -70,15 +82,8 @@ impl<I: JsonSchema, O: JsonSchema> OperationSpec for Read<I, O> {
             scope: Scope::Extension(self.name.clone()),
             description: None,
             // The pinned upstream descriptor requires both fields even for typed registration.
-            input_schema: SchemaSettings::draft2020_12()
-                .into_generator()
-                .into_root_schema_for::<I>()
-                .into(),
-            output_schema: SchemaSettings::draft2020_12()
-                .for_serialize()
-                .into_generator()
-                .into_root_schema_for::<O>()
-                .into(),
+            input_schema: input_schema::<I>().into(),
+            output_schema: output_schema::<O>().into(),
             resources: vec![ResourceKind::Session],
             requires: CapabilitySet::new(),
             side_effect: SideEffect::ReadOnly,
@@ -147,96 +152,6 @@ impl Authorizer for Grants {
         }
         self.0.authorize(principal, check)
     }
-}
-
-async fn exchange(client: &mut Client<NetworkCarrier>, request: Request) -> Check<Response> {
-    let id = client
-        .send(Envelope::new(FrameId::generate(), 0, (), request))
-        .await?;
-    let Frame::Response(response) = client.receive().await?.ok_or("no reply")?.frame else {
-        return Err("not a response".into());
-    };
-    assert_eq!(id, response.header.metadata.request);
-    Ok(response.message)
-}
-
-#[derive(serde::Serialize)]
-struct Call<'a, I> {
-    attachment: &'a raep_types::AttachmentId,
-    invocation: InvocationId,
-    contract: &'a OperationContractId,
-    resource: ResourceRef,
-    input: I,
-}
-
-async fn invoke<I: serde::Serialize>(
-    client: &mut Client<NetworkCarrier>,
-    binding: &Attachment,
-    contract: &OperationContractId,
-    input: I,
-) -> Check<Response> {
-    // Keep fixture data typed up to the upstream request codec.
-    let wire = serde_json::to_vec(&Call {
-        attachment: &binding.attachment,
-        invocation: InvocationId::generate(),
-        contract,
-        resource: ResourceRef::Session(binding.session.clone()),
-        input,
-    })?;
-    let request: InvokeRequest = serde_json::from_slice(&wire)?;
-    exchange(client, Request::Invoke(request)).await
-}
-
-async fn exercise(endpoint: Endpoint, allowed: Arc<AtomicBool>, calls: Arc<AtomicUsize>) -> Check {
-    let mut client = Client::connect(
-        endpoint.websocket().await?,
-        Negotiate {
-            client: ClientId::generate(),
-            capabilities: vec![],
-        },
-        16,
-    )
-    .await?;
-    let Response::Discovery(catalog) =
-        exchange(&mut client, Request::Discover(DiscoverRequest {})).await?
-    else {
-        return Err("missing discovery".into());
-    };
-    let [agent] = catalog.agents.as_slice() else {
-        return Err("expected one agent".into());
-    };
-    let [count, even, label] = catalog.operations.as_slice() else {
-        return Err("expected three contracts".into());
-    };
-    let attach = AttachRequest {
-        target: SessionTarget::Create(agent.id.clone()),
-        access: AttachAccess::AcquireController,
-        invocation: InvocationId::generate(),
-        after: None,
-    };
-    let Response::Attached(binding) = exchange(&mut client, Request::Attach(attach)).await? else {
-        return Err("expected session".into());
-    };
-    assert!(
-        matches!(invoke(&mut client,&binding,&count.id,"abc").await?,Response::Invoked(InvocationOutcome::Returned(n)) if n == 3)
-    );
-    assert!(
-        matches!(invoke(&mut client,&binding,&even.id,12_u16).await?,Response::Invoked(InvocationOutcome::Returned(flag)) if flag.as_bool() == Some(true))
-    );
-    assert!(
-        matches!(invoke(&mut client,&binding,&label.id,false).await?,Response::Invoked(InvocationOutcome::Returned(text)) if text == "false")
-    );
-    assert!(matches!(
-        invoke(&mut client, &binding, &count.id, true).await?,
-        Response::Rejected(error) if error.code == ErrorCode::Standard(StandardErrorCode::MalformedRequest)
-    ));
-    allowed.store(false, Ordering::SeqCst);
-    assert!(
-        matches!(invoke(&mut client,&binding,&count.id,"abc").await?,Response::Rejected(error) if error.code==ErrorCode::Standard(StandardErrorCode::Forbidden))
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
-    client.shutdown().await?;
-    Ok(())
 }
 
 #[tokio::test]
