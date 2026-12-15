@@ -17,7 +17,8 @@ import time
 
 
 TOKEN = "north-ci-test-client-credential-only-" * 2
-KEY = "north-ci-provider-fixture-only"
+KEY = "north-ci-provider-fixture-only-" * 2
+PROVIDER_ERROR = "north-ci-upstream-error-canary"
 ROOT = Path(__file__).resolve().parent.parent
 ICR_DATASET_DIGEST = "867096518d6ce86f6364f672e06b6ae2b8f173082cffd4b81b868ce86685d13d"
 
@@ -51,10 +52,25 @@ class ProviderPeer(BaseHTTPRequestHandler):
         if not (0 < length <= 65_536):
             self.send_error(400)
             return
-        body = json.loads(self.rfile.read(length))
+        assert TOKEN not in self.path, "ingress credential reached provider target"
+        wire = self.rfile.read(length)
+        assert TOKEN.encode() not in wire, "ingress credential reached provider body"
+        assert all(TOKEN not in value for value in self.headers.values()), (
+            "ingress credential reached provider headers"
+        )
+        body = json.loads(wire)
         if getattr(self.server, "check_propagation", False):
             assert not any(name in self.headers for name in ("traceparent", "tracestate", "baggage"))
         self.calls.put((self.path, self.headers.get("Authorization"), body))
+        if body["messages"][-1]["content"] == "provider rejected request":
+            error = json.dumps({"error": {"message": PROVIDER_ERROR,
+                                         "type": "invalid_request_error"}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(error)))
+            self.end_headers()
+            self.wfile.write(error)
+            return
         truncated = body["messages"][-1]["content"] == "truncate before Finish"
         base = {"id": "provider-witness", "object": "chat.completion.chunk",
                 "created": 1234, "model": body["model"]}
@@ -93,8 +109,8 @@ def await_ready(process, logs):
     until = time.monotonic() + 15
     while time.monotonic() < until:
         if process.poll() is not None:
-            raise RuntimeError(f"daemon exited: {logs.read_text()}")
-        for line in logs.read_text().splitlines():
+            raise RuntimeError("daemon exited before readiness")
+        for line in logs.read_text(errors="replace").splitlines():
             if line.startswith("northd: ready "):
                 return line.removeprefix("northd: ready ")
         time.sleep(0.02)
@@ -128,7 +144,7 @@ def wait_for_text(pipe, expected):
         new = os.read(pipe.fileno(), len(expected) - len(output))
         assert new, "CLI exited before first streamed part"
         output += new
-    assert output == expected, output
+    assert output == expected, "unexpected first streamed part"
     return output
 
 
@@ -224,12 +240,14 @@ def usage_restart(target, root, settings, db, env, model):
 
 
 def verify_discovery(target, root, origin, env, db):
+    assert 32 <= len(KEY) <= 256 and all(33 <= ord(char) <= 126 for char in KEY)
     command = [target / "north", "discover", "--endpoint", origin,
                "--token-env", "NORTH_DAEMON_TOKEN"]
-    denied = subprocess.run(command, env=env | {"NORTH_DAEMON_TOKEN": "wrong" * 13},
+    denied = subprocess.run(command, env=env | {"NORTH_DAEMON_TOKEN": KEY},
                             cwd=root, capture_output=True, timeout=15)
     assert denied.returncode != 0 and not denied.stdout
-    assert b"wrong" * 13 not in denied.stderr
+    assert KEY.encode() not in denied.stderr
+    assert b"failed to configure or open the RAEP endpoint" in denied.stderr
     found = subprocess.run(command, env=env, cwd=root, capture_output=True, timeout=15)
     assert found.returncode == 0 and not found.stderr
     assert TOKEN.encode() not in found.stdout and KEY.encode() not in found.stdout
@@ -255,6 +273,18 @@ def verify_fault_then_ok(args, root, env, model, db):
     assert ProviderPeer.calls.empty(), "incomplete provider stream retried"
     assert usage_row(db)[3] == "indeterminate"
 
+    rejected = subprocess.run(
+        [*args[:-1], "provider rejected request"], env=env, cwd=root,
+        capture_output=True, timeout=15,
+    )
+    assert rejected.returncode == 1 and not rejected.stdout
+    assert b"execution outcome is indeterminate" in rejected.stderr
+    assert all(marker.encode() not in rejected.stderr for marker in (TOKEN, KEY, PROVIDER_ERROR))
+    path, auth, request = ProviderPeer.calls.get_nowait()
+    assert (path, auth, request["model"]) == ("/chat/completions", f"Bearer {KEY}", model)
+    assert request["messages"][-1]["content"] == "provider rejected request"
+    assert ProviderPeer.calls.empty(), "provider rejection retried"
+
 
 def provision(target, root, path, *, success=False):
     # No config, credentials, Cargo invocation or fixture-only provisioning API.
@@ -262,7 +292,7 @@ def provision(target, root, path, *, success=False):
         [target / "northd", "--provision-sqlite", path], cwd=root, env={},
         capture_output=True, timeout=15,
     )
-    assert result.returncode == (0 if success else 1), result.stderr
+    assert result.returncode == (0 if success else 1), "unexpected database provisioning status"
     assert not result.stdout and b"northd: ready" not in result.stderr
     if not success:
         assert b"SQLite path or provenance rejected" in result.stderr
@@ -447,7 +477,10 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
                     [target / "northd", "--config", wrong], cwd=root, env=env,
                     capture_output=True, timeout=15,
                 )
-                assert rejected.returncode != 0 and b"binding identity mismatch" in rejected.stderr, rejected
+                assert rejected.returncode != 0, "mismatched ICR binding started"
+                assert all(marker.encode() not in rejected.stderr + rejected.stdout
+                           for marker in (TOKEN, KEY, PROVIDER_ERROR))
+                assert b"binding identity mismatch" in rejected.stderr
                 assert b"ready" not in rejected.stderr and handler.calls.empty()
             if live_reconnect:
                 verify_live_reconnect(target, root, settings, db, env, model)
@@ -470,7 +503,7 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
                         args, env=env | {"NORTH_DAEMON_TOKEN": "wrong" * 13},
                         cwd=root, capture_output=True, timeout=15,
                     )
-                    assert denied.returncode != 0 and not denied.stdout, denied
+                    assert denied.returncode != 0 and not denied.stdout, "invalid ingress was not denied"
                     assert ProviderPeer.calls.empty(), "rejected peer reached inference"
                     if fault_then_ok:
                         verify_fault_then_ok(args, root, env, model, db)
@@ -481,10 +514,14 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
                         finally:
                             ProviderPeer.release.set()
                         output, error = good.communicate(timeout=15)
-                        assert good.returncode == 0, (error, logs.read_text())
-                        assert (first + output).decode() == "café 🧭", (first, output)
+                        stdout = first + output
+                        for marker in (TOKEN, KEY, PROVIDER_ERROR):
+                            assert marker.encode() not in stdout, "sentinel in prompt stdout"
+                            assert marker.encode() not in error, "sentinel in prompt stderr"
+                        assert good.returncode == 0, "valid prompt failed"
+                        assert stdout == "café 🧭".encode(), "unexpected prompt output"
                     path, auth, request = ProviderPeer.calls.get_nowait()
-                    assert path == "/chat/completions" and auth == f"Bearer {KEY}", path
+                    assert path == "/chat/completions" and auth == f"Bearer {KEY}", "unexpected provider request"
                     assert request["model"] == model and request["stream"] is True
                     assert request["messages"][-1]["content"] == "orientation"
                     assert ProviderPeer.calls.empty(), "observed a duplicate inference"
@@ -497,7 +534,7 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
                             process.kill()
                             process.wait()
                             raise
-                assert process.returncode == 0, logs.read_text()
+                assert process.returncode == 0, "daemon did not shut down cleanly"
             with sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True) as audit:
                 assert audit.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                 assert audit.execute("PRAGMA application_id").fetchone() == (0x4E525448,)
@@ -506,13 +543,14 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
                     SELECT principal,scope,typeof(session),state,typeof(usage_payload)
                     FROM executions WHERE state='completed'
                 """).fetchall() == [(b"ci-owner", b"local-ci", "blob", "completed", "blob")]
-                assert audit.execute("SELECT COUNT(*) FROM executions").fetchone() == (1 + int(fault_then_ok),)
+                assert audit.execute("SELECT COUNT(*) FROM executions").fetchone() == (1 + 2 * int(fault_then_ok),)
                 if fault_then_ok:
                     assert audit.execute("SELECT state FROM executions ORDER BY state").fetchall() == [
-                        ("completed",), ("indeterminate",),
+                        ("completed",), ("indeterminate",), ("indeterminate",),
                     ]
-            assert TOKEN not in logs.read_text() and KEY not in logs.read_text()
-            scenario = "one incomplete then one completed" if fault_then_ok else "one streamed request"
+            daemon_stderr = logs.read_bytes()
+            assert all(marker.encode() not in daemon_stderr for marker in (TOKEN, KEY, PROVIDER_ERROR))
+            scenario = "one incomplete, one rejected, then one completed" if fault_then_ok else "one streamed request"
             print(f"PASS ({selection['mode']}): real CLI/daemon/RAEP/Norte SDK, deny before send, "
                   f"{scenario}, clean shutdown")
     finally:
@@ -526,6 +564,8 @@ def experimental_http_metrics():
     """Exercise the existing SDK binding twice, not a daemon or provider benchmark."""
     if not __debug__:
         raise RuntimeError("the experimental witness requires Python assertions")
+    # Paired with the fixed binding in the Rust experimental metrics witness.
+    metrics_key = "north-ci-provider-fixture-only"
     build = subprocess.run(
         ["cargo", "test", "--offline", "--locked", "-p", "north-daemon",
          "--lib", "--no-run", "--message-format=json-render-diagnostics"],
@@ -544,13 +584,13 @@ def experimental_http_metrics():
                 [binary, "--ignored", "--exact",
                  "provider::experimental_http_metrics::same_binding_without_export"],
                 check=True, timeout=30,
-                env={"FIXTURE_API_KEY": KEY, "NO_PROXY": "*",
+                env={"FIXTURE_API_KEY": metrics_key, "NO_PROXY": "*",
                      "NORTH_WITNESS_PORT": str(peer.server_port),
                      "OTEL_RESOURCE_ATTRIBUTES": "private.secret=must-not-appear"},
             )
             first, second = ProviderPeer.calls.get_nowait(), ProviderPeer.calls.get_nowait()
             assert first == second and ProviderPeer.calls.empty()
-            assert first[:2] == ("/chat/completions", f"Bearer {KEY}")
+            assert first[:2] == ("/chat/completions", f"Bearer {metrics_key}")
             assert first[2]["model"] == "private-model"
             print("PASS: identical requests, one POST per binding, no trace propagation")
         finally:
