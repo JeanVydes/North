@@ -168,7 +168,7 @@ async fn record<S: Store + Send + Sync + 'static>(
     .await
 }
 
-async fn settle<S: Store + Send + Sync + 'static>(
+pub(super) async fn settle<S: Store + Send + Sync + 'static>(
     shared: &Arc<Shared<S>>,
     owner: &Owner,
     id: &ExecutionId,

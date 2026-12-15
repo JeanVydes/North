@@ -1,5 +1,7 @@
 //! Bounded supervision over host-owned persistence and Norte SDK inference.
 
+#[cfg(feature = "behavior-probe")]
+pub mod behavior;
 mod cancellation;
 mod dispatcher;
 mod execution;
@@ -109,6 +111,10 @@ struct Shared<S> {
     active: Mutex<HashMap<ExecutionId, CancellationToken>>,
     capacity: Arc<Semaphore>,
     cancellations: cancellation::CancellationTasks,
+    #[cfg(feature = "behavior-probe")]
+    results: Mutex<HashMap<ExecutionId, behavior::Report>>,
+    #[cfg(feature = "behavior-probe")]
+    behavior_slot: Arc<Semaphore>,
 }
 
 impl<S: Store + Send + Sync + 'static> Shared<S> {
@@ -126,10 +132,21 @@ impl<S: Store + Send + Sync + 'static> Shared<S> {
     }
 }
 
+enum Work {
+    #[cfg(not(feature = "behavior-probe"))]
+    Generation(ModelRequest),
+    #[cfg(feature = "behavior-probe")]
+    Generation(Box<ModelRequest>),
+    #[cfg(feature = "behavior-probe")]
+    Behavior(behavior::Body),
+}
+
 struct Submit<E> {
     owner: Owner,
     request: Submission,
-    generation: ModelRequest,
+    work: Work,
+    #[cfg(feature = "behavior-probe")]
+    child: Option<behavior::Link>,
     lease: OwnedSemaphorePermit,
     reply: oneshot::Sender<Supervised<ExecutionId, E>>,
 }
@@ -182,6 +199,10 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             model: model.reference().clone(),
             store,
             changed: Notify::new(),
+            #[cfg(feature = "behavior-probe")]
+            results: Mutex::default(),
+            #[cfg(feature = "behavior-probe")]
+            behavior_slot: Arc::new(Semaphore::new(1)),
             active: Mutex::new(HashMap::new()),
             capacity: Arc::new(Semaphore::new(capacity.get())),
             cancellations: cancellation::CancellationTasks::new(capacity, stop.clone()),

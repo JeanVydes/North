@@ -112,3 +112,6 @@ impl Tables {
         Ok(None)
     }
 }
+
+#[cfg(feature = "behavior-probe")]
+impl north_runtime::supervisor::behavior::VolatileProbe for Memory {}

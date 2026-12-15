@@ -9,7 +9,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{Shared, Submit, Supervised, SupervisionError, Supervisor, execution, store_error};
+use super::{
+    Shared, Submit, Supervised, SupervisionError, Supervisor, Work, execution, store_error,
+};
 
 impl<S: Store + Send + Sync + 'static> Supervisor<S> {
     /// Persist a scoped generation before dispatch, or return its existing receipt.
@@ -28,6 +30,23 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         owner: &Owner,
         request: Submission,
         generation: ModelRequest,
+    ) -> Supervised<ExecutionId, S::Error> {
+        self.generate(
+            owner,
+            request,
+            generation,
+            #[cfg(feature = "behavior-probe")]
+            None,
+        )
+        .await
+    }
+
+    pub(super) async fn generate(
+        &self,
+        owner: &Owner,
+        request: Submission,
+        generation: ModelRequest,
+        #[cfg(feature = "behavior-probe")] child: Option<super::behavior::Link>,
     ) -> Supervised<ExecutionId, S::Error> {
         self.shared.authorize(owner)?;
         if generation.model != self.shared.model {
@@ -53,10 +72,23 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         let submit = Submit {
             owner: owner.clone(),
             request,
-            generation,
+            #[cfg(feature = "behavior-probe")]
+            work: Work::Generation(Box::new(generation)),
+            #[cfg(not(feature = "behavior-probe"))]
+            work: Work::Generation(generation),
+            #[cfg(feature = "behavior-probe")]
+            child,
             lease,
             reply,
         };
+        self.enqueue(submit, receipt).await
+    }
+
+    pub(super) async fn enqueue(
+        &self,
+        submit: Submit<S::Error>,
+        receipt: oneshot::Receiver<Supervised<ExecutionId, S::Error>>,
+    ) -> Supervised<ExecutionId, S::Error> {
         self.inbox.try_send(submit).map_err(|error| match error {
             mpsc::error::TrySendError::Closed(_) => SupervisionError::Closed,
             mpsc::error::TrySendError::Full(_) => SupervisionError::Limit,
@@ -154,10 +186,17 @@ async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
     let Submit {
         owner,
         request,
-        generation,
+        work,
+        #[cfg(feature = "behavior-probe")]
+        child,
         lease,
         reply,
     } = submit;
+    #[cfg(feature = "behavior-probe")]
+    if child.as_ref().is_some_and(|link| link.stop.is_cancelled()) {
+        let _ = reply.send(Err(SupervisionError::Closed));
+        return;
+    }
     let admission = shared
         .store
         .admit(&owner, &request)
@@ -165,6 +204,8 @@ async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
         .map_err(store_error);
     match admission {
         Ok(Admission::Fresh(id)) => {
+            #[cfg(feature = "behavior-probe")]
+            let stop = child.as_ref().map_or(stop, |link| &link.stop);
             let token = stop.child_token();
             if let Ok(mut active) = shared.active.lock() {
                 active.insert(id.clone(), token.clone());
@@ -178,11 +219,22 @@ async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
             };
             let model = Arc::clone(model);
             running.spawn(async move {
-                let result =
-                    execution::run(&guard.owner, &*model, &owner, &guard.id, generation, &token)
-                        .await;
+                let result = match work {
+                    Work::Generation(generation) => {
+                        #[cfg(feature = "behavior-probe")]
+                        let generation = *generation;
+                        execution::run(&guard.owner, &*model, &owner, &guard.id, generation, &token)
+                            .await
+                    }
+                    #[cfg(feature = "behavior-probe")]
+                    Work::Behavior(body) => {
+                        super::behavior::run(&guard.owner, &owner, &guard.id, body, &token).await
+                    }
+                };
                 drop(guard);
                 drop(lease);
+                #[cfg(feature = "behavior-probe")]
+                drop(child);
                 result
             });
             let _ = reply.send(Ok(id));

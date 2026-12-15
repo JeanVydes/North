@@ -19,7 +19,7 @@ use super::{Shared, Supervised, SupervisionError, Supervisor, store_error};
 /// }
 /// ```
 pub struct ObservationReader<S: Store> {
-    shared: Arc<Shared<S>>,
+    pub(super) shared: Arc<Shared<S>>,
 }
 
 impl<S: Store> Supervisor<S> {
