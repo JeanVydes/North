@@ -7,7 +7,10 @@ use std::{env, fmt, sync::Arc};
 
 use norte::{
     GenerationCapabilities, Modality, ModelId, ProviderId, StreamingGranularity,
-    http::{AuthScheme, Endpoint, HttpClient, ServiceBinding, TransportPolicy, VendorProfile},
+    http::{
+        AuthScheme, Endpoint, HttpClient, HttpTransport, ServiceBinding, TransportPolicy,
+        VendorProfile,
+    },
     openai::{OpenAiChat, WIRE_CHAT},
 };
 use serde::Deserialize;
@@ -99,6 +102,13 @@ impl fmt::Debug for ProviderError {
 /// Blocking composition-time operation before serving. Does not contact
 /// the provider or infer authentication/routing from registry records.
 pub(crate) fn open(config: ProviderConfig) -> Result<OpenAiChat, ProviderError> {
+    open_with(config, std::convert::identity)
+}
+
+fn open_with(
+    config: ProviderConfig,
+    decorate: impl FnOnce(Arc<dyn HttpTransport>) -> Arc<dyn HttpTransport>,
+) -> Result<OpenAiChat, ProviderError> {
     check_endpoint(&config.base_url)?;
     if config.route.contains('?') {
         return Err(ProviderError::Configuration);
@@ -117,7 +127,7 @@ pub(crate) fn open(config: ProviderConfig) -> Result<OpenAiChat, ProviderError> 
         .build()?;
     let transport = HttpClient::with_policy(TransportPolicy::without_retries())?;
     let binding = ServiceBinding::builder(profile)
-        .transport(Arc::new(transport))
+        .transport(decorate(Arc::new(transport)))
         .build()?
         .bind_model(config.model)?;
     let capabilities = GenerationCapabilities::builder()
@@ -147,3 +157,6 @@ fn check_endpoint(url: &Url) -> Result<(), ProviderError> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod experimental_http_metrics;
