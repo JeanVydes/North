@@ -70,7 +70,8 @@ CREATE TABLE raep_capacity(
     singleton INTEGER NOT NULL PRIMARY KEY CHECK(singleton = 1),
     generation BIGINT NOT NULL CHECK(generation >= 0),
     occupied BIGINT NOT NULL CHECK(occupied BETWEEN 0 AND 64),
-    retained BIGINT NOT NULL CHECK(retained BETWEEN 0 AND occupied),
-    durable BIGINT NOT NULL CHECK(durable IN (0,1))
+    retained BIGINT NOT NULL,
+    durable BIGINT NOT NULL CHECK(durable IN (0,1)),
+    CHECK(retained BETWEEN 0 AND occupied)
 ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
 INSERT INTO raep_capacity (singleton,generation,occupied,retained,durable) VALUES (1,0,0,0,0);
