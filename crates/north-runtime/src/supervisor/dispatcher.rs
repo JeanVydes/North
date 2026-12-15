@@ -9,7 +9,9 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{Shared, Submit, Supervised, SupervisionError, Supervisor, execution, store_error};
+use super::{
+    Shared, Submit, Supervised, SupervisionError, Supervisor, Work, execution, store_error,
+};
 
 impl<S: Store + Send + Sync + 'static> Supervisor<S> {
     /// Persist a scoped generation before dispatch, or return its existing receipt.
@@ -36,32 +38,72 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         if !stream_within_bounds(generation.limits) {
             return Err(SupervisionError::Limits);
         }
-        let lease = match Arc::clone(&self.shared.capacity).try_acquire_owned() {
+        match self
+            .enqueue(owner, request, Work::Generation(Box::new(generation)))
+            .await?
+        {
+            Admission::Fresh(id) | Admission::Replay(id) => Ok(id),
+        }
+    }
+
+    pub(super) async fn enqueue(
+        &self,
+        owner: &Owner,
+        request: Submission,
+        work: Work,
+    ) -> Supervised<Admission, S::Error> {
+        let capacity = match &work {
+            Work::Generation(_) => &self.shared.capacity,
+            Work::Behavior(_) => &self.shared.behaviors,
+        };
+        let lease = match Arc::clone(capacity).try_acquire_owned() {
             Ok(lease) => lease,
             Err(_) if self.inbox.is_closed() => return Err(SupervisionError::Closed),
             Err(_) => {
-                return self
-                    .shared
-                    .store
-                    .receipt(owner, &request)
-                    .await
-                    .map_err(store_error)?
-                    .ok_or(SupervisionError::Limit);
+                drop(work);
+                return self.replay_only(owner, &request).await;
             }
         };
         let (reply, receipt) = oneshot::channel();
         let submit = Submit {
             owner: owner.clone(),
             request,
-            generation,
+            work,
             lease,
             reply,
         };
-        self.inbox.try_send(submit).map_err(|error| match error {
-            mpsc::error::TrySendError::Closed(_) => SupervisionError::Closed,
-            mpsc::error::TrySendError::Full(_) => SupervisionError::Limit,
-        })?;
-        receipt.await.map_err(|_| SupervisionError::Unknown)?
+        match self.inbox.try_send(submit) {
+            Ok(()) => receipt.await.map_err(|_| SupervisionError::Unknown)?,
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(SupervisionError::Closed),
+            Err(mpsc::error::TrySendError::Full(submit)) => {
+                // Another class of work may occupy ingress even with a free permit.
+                let Submit {
+                    request,
+                    lease,
+                    work,
+                    reply,
+                    ..
+                } = submit;
+                drop(lease);
+                drop(work);
+                drop(reply);
+                self.replay_only(owner, &request).await
+            }
+        }
+    }
+
+    async fn replay_only(
+        &self,
+        owner: &Owner,
+        request: &Submission,
+    ) -> Supervised<Admission, S::Error> {
+        self.shared
+            .store
+            .receipt(owner, request)
+            .await
+            .map_err(store_error)?
+            .map(Admission::Replay)
+            .ok_or(SupervisionError::Limit)
     }
 }
 
@@ -154,7 +196,7 @@ async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
     let Submit {
         owner,
         request,
-        generation,
+        work,
         lease,
         reply,
     } = submit;
@@ -179,16 +221,15 @@ async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
             let model = Arc::clone(model);
             running.spawn(async move {
                 let result =
-                    execution::run(&guard.owner, &*model, &owner, &guard.id, generation, &token)
-                        .await;
+                    execution::run(&guard.owner, &*model, &owner, &guard.id, work, &token).await;
                 drop(guard);
                 drop(lease);
                 result
             });
-            let _ = reply.send(Ok(id));
+            let _ = reply.send(Ok(Admission::Fresh(id)));
         }
         Ok(Admission::Replay(id)) => {
-            let _ = reply.send(Ok(id));
+            let _ = reply.send(Ok(Admission::Replay(id)));
         }
         Err(error) => {
             let _ = reply.send(Err(error));
