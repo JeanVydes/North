@@ -49,6 +49,10 @@ pub enum SupervisionError<E> {
     /// Admission or persistence capacity is exhausted.
     #[error("admission capacity exhausted")]
     Limit,
+    /// A native observation exceeded storage bounds. The worker reports
+    /// this only after the indeterminate terminal transition commits.
+    #[error("inference observation capacity exhausted")]
+    ObservationLimit,
     /// Stored state failed integrity checks.
     #[error("state failed integrity checks")]
     Corrupt,

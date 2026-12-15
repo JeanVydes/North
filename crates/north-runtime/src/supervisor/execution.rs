@@ -209,9 +209,11 @@ async fn change<S: Store + Send + Sync + 'static>(
             .snapshot(owner, id)
             .await
             .map_err(store_error)?;
+        let action = make();
+        let observing = matches!(action, Change::Observe(_));
         match shared
             .store
-            .change(owner, id, current.revision(), make())
+            .change(owner, id, current.revision(), action)
             .await
         {
             Ok(_) => {
@@ -219,6 +221,7 @@ async fn change<S: Store + Send + Sync + 'static>(
                 return Ok(());
             }
             Err(StoreError::Conflict) => (),
+            Err(StoreError::Limit) if observing => return Err(SupervisionError::ObservationLimit),
             Err(error) => return Err(store_error(error)),
         }
     }
