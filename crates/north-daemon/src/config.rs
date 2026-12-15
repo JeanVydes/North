@@ -41,15 +41,37 @@ struct Settings {
     provider: ProviderConfig,
 }
 
-pub(crate) struct RuntimeSettings {
-    pub(crate) listen: SocketAddr,
-    pub(crate) bearer: String,
-    pub(crate) owner: Owner,
-    pub(crate) parallelism: NonZeroUsize,
-    pub(crate) recovery_bound: NonZeroUsize,
+/// Owner and resource limits for a loopback server.
+pub struct RuntimeSettings {
+    /// Independent opaque bearer, 32 to 256 visible ASCII bytes.
+    pub bearer: String,
+    /// Sole authenticated owner.
+    pub owner: Owner,
+    /// Maximum concurrent executions, at most 32.
+    pub parallelism: NonZeroUsize,
+    /// Maximum recovery set, between parallelism and 1024.
+    pub recovery_bound: NonZeroUsize,
+}
+
+impl RuntimeSettings {
+    pub(crate) fn validate(&self) -> Result<(), ConfigError> {
+        if self.parallelism.get() > 32
+            || self.recovery_bound.get() > 1024
+            || self.recovery_bound < self.parallelism
+        {
+            return Err(ConfigError::Invalid);
+        }
+        if !(32..=256).contains(&self.bearer.len())
+            || !self.bearer.bytes().all(|byte| byte.is_ascii_graphic())
+        {
+            return Err(ConfigError::Credential);
+        }
+        Ok(())
+    }
 }
 
 pub(crate) struct Instance {
+    pub(crate) listen: SocketAddr,
     pub(crate) runtime: RuntimeSettings,
     pub(crate) database: PathBuf,
     pub(crate) provider: ProviderConfig,
@@ -64,31 +86,23 @@ impl Instance {
             return Err(ConfigError::Invalid);
         }
         let config: Settings = serde_json::from_slice(&bytes)?;
-        if !config.listen.ip().is_loopback()
-            || config.parallelism.get() > 32
-            || config.recovery_bound.get() > 1024
-            || config.recovery_bound < config.parallelism
-        {
+        if !config.listen.ip().is_loopback() {
             return Err(ConfigError::Invalid);
         }
         let database = checked_store_path(&config.database)?;
         let principal = PrincipalId::new(config.principal).map_err(|_| ConfigError::Invalid)?;
         let scope = ScopeId::new(config.scope).map_err(|_| ConfigError::Invalid)?;
         let bearer = std::env::var("NORTH_DAEMON_TOKEN").map_err(|_| ConfigError::Credential)?;
-        if bearer.len() < 32
-            || bearer.len() > 256
-            || !bearer.bytes().all(|byte| byte.is_ascii_graphic())
-        {
-            return Err(ConfigError::Credential);
-        }
+        let runtime = RuntimeSettings {
+            bearer,
+            owner: Owner::new(principal, scope),
+            parallelism: config.parallelism,
+            recovery_bound: config.recovery_bound,
+        };
+        runtime.validate()?;
         Ok(Self {
-            runtime: RuntimeSettings {
-                listen: config.listen,
-                bearer,
-                owner: Owner::new(principal, scope),
-                parallelism: config.parallelism,
-                recovery_bound: config.recovery_bound,
-            },
+            listen: config.listen,
+            runtime,
             database,
             provider: config.provider,
         })

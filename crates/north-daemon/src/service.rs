@@ -30,7 +30,8 @@ enum DaemonError<E: std::error::Error + 'static> {
     Drain,
 }
 
-pub(super) fn start() -> ExitCode {
+/// Run the stock daemon with process arguments and no additional operations.
+pub fn start() -> ExitCode {
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -87,35 +88,57 @@ enum End<E> {
 async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = shutdown_signal()?;
     let Instance {
+        listen,
         runtime,
         database,
         provider,
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
     let binding_fingerprint = provider.binding_fingerprint();
     let provider = task::spawn_blocking(move || provider::open(provider)).await??;
-    north_store_sql::sqlite_open::run(database, move |store| {
-        run(runtime, store, provider, binding_fingerprint, shutdown)
+    north_store_sql::sqlite_open::run(database, move |store| async move {
+        let listener = TcpListener::bind(listen).await?;
+        run(
+            listener,
+            runtime,
+            store,
+            provider,
+            binding_fingerprint,
+            crate::SessionReads::default(),
+            shutdown,
+        )
+        .await
     })
-    .await??;
+    .await?
+    .map_err(|error| -> Box<dyn std::error::Error> { error })?;
     Ok(())
 }
 
-async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
+/// Serve one owner on a prebound loopback listener with host-provided reads.
+/// The host owns the store lease and must bind the fingerprint to the exact
+/// model configuration. Keep the future alive until shutdown finishes draining.
+///
+/// # Errors
+/// Returns an error on invalid configuration, startup, transport or worker failure.
+pub async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
+    listener: TcpListener,
     settings: RuntimeSettings,
     store: S,
     provider: M,
     binding_fingerprint: [u8; 32],
+    reads: crate::SessionReads,
     shutdown: impl Future<Output = ()>,
-) -> Result<(), DaemonError<S::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    settings.validate()?;
+    let address = listener.local_addr()?;
+    if !address.ip().is_loopback() {
+        return Err(wire::WireError::InvalidEndpoint.into());
+    }
     let RuntimeSettings {
-        listen,
         bearer,
         owner,
         parallelism,
         recovery_bound,
     } = settings;
-    let listener = TcpListener::bind(listen).await?;
-    let address = listener.local_addr()?;
     let stop = CancellationToken::new();
     let model = provider.reference().clone();
     let (supervisor, mut worker) = Supervisor::start(
@@ -143,6 +166,7 @@ async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
         bearer,
         host,
         observations,
+        reads,
         carrier_stop.cancelled_owned(),
     ));
     eprintln!("northd: ready http://{address}");
@@ -172,7 +196,7 @@ async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
                     transport??;
                 }
             }
-            Ok(())
+            Ok::<_, DaemonError<S::Error>>(())
         };
         let (result, ()) = tokio::join!(service, in_flight.wait());
         result
@@ -185,7 +209,8 @@ async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
             drained.await?;
             Err(DaemonError::Drain)
         }
-    }
+    }?;
+    Ok(())
 }
 
 fn drained_worker<E: std::error::Error + 'static>(

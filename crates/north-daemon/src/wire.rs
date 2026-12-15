@@ -4,8 +4,6 @@ mod access;
 mod gate;
 mod host;
 mod observe;
-#[cfg(test)]
-mod operations;
 
 use access::Access;
 use axum::{
@@ -18,7 +16,7 @@ pub(crate) use gate::OperationGate;
 pub(crate) use host::Host;
 use north_runtime::Store;
 pub(crate) use observe::Observations;
-use raep_server::{OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig};
+use raep_server::{ProtocolServer, RuntimeBinding, ServerConfig};
 use std::{future::Future, num::NonZeroUsize, sync::Arc};
 use tokio::net::TcpListener;
 
@@ -65,6 +63,7 @@ pub(crate) async fn serve<S: Store + Send + Sync + 'static>(
     bearer: String,
     host: Arc<Host<S>>,
     observations: Observations<S>,
+    reads: crate::SessionReads,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), WireError> {
     let access = Access::new(
@@ -72,32 +71,8 @@ pub(crate) async fn serve<S: Store + Send + Sync + 'static>(
         host.agent.clone(),
         host.principal.clone(),
         host.gate.clone(),
+        reads.grant,
     )?;
-    serve_registered(
-        listener,
-        access.clone(),
-        access,
-        host,
-        observations,
-        OperationRegistry::new(0, 16_384, 16_384),
-        shutdown,
-    )
-    .await
-}
-
-// The host supplies both the registry and the policy. Registration grants no authority.
-async fn serve_registered<S: Store + Send + Sync + 'static>(
-    listener: TcpListener,
-    access: Access,
-    authorizer: impl raep_ports::Authorizer + Send + Sync + 'static,
-    host: Arc<Host<S>>,
-    observations: Observations<S>,
-    operations: OperationRegistry,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-) -> Result<(), WireError> {
-    if !listener.local_addr()?.ip().is_loopback() {
-        return Err(WireError::InvalidEndpoint);
-    }
     let runtime = RuntimeBinding::new(
         host.clone(),
         host.clone(),
@@ -105,11 +80,11 @@ async fn serve_registered<S: Store + Send + Sync + 'static>(
         Arc::new(observations),
         host.clone(),
         host.clone(),
-        operations,
+        reads.registry,
     );
     let server = ProtocolServer::with_runtime(limits(), runtime)?;
     let state =
-        raep_http::shared_state(server, authorizer, access, 8).map_err(WireError::Adapter)?;
+        raep_http::shared_state(server, access.clone(), access, 8).map_err(WireError::Adapter)?;
     let router = raep_http::router(state).layer(middleware::from_fn(websocket_only));
     axum::serve(listener, router)
         .with_graceful_shutdown(shutdown)
