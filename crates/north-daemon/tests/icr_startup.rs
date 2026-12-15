@@ -83,7 +83,7 @@ fn launch(config: &Path) -> Result<(Running, String), Box<dyn Error>> {
                 "NORTH_DAEMON_TOKEN",
                 "north-fixture-only-control-secret-00001",
             )
-            .env("NORTH_PROVIDER_KEY", "local-fixture-only")
+            .env("OPENAI_API_KEY", "local-fixture-only")
             .env("NO_PROXY", "127.0.0.1")
             .env("no_proxy", "127.0.0.1")
             .stdin(Stdio::null())
@@ -136,7 +136,7 @@ impl Profile<'_> {
            "parallelism":1,"recovery_bound":8,
            "provider":{{
               "provider":"openai","model":{model},"base_url":"http://{endpoint}/v1",
-              "route":"chat/completions","credential_env":"NORTH_PROVIDER_KEY",
+              "route":"chat/completions","credential_env":"OPENAI_API_KEY",
               "selection":{{"mode":"icr","registry":{registry},"digest":{digest},
                  "request":{{"offering":"openai/gpt-6.3-astra","surface":"openai/chat-completions",
                    "operation":"generation","conditions":{{"execution":[{{"mode":"stream"}}]}},

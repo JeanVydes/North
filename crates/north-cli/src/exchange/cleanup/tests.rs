@@ -1,9 +1,11 @@
 //! Inject carrier faults after a correlated response, not a second RAEP client.
+use super::{Cause, OwnedSession};
 use crate::{
     CommandKind,
-    exchange::{Cleanup, Error, execute},
+    exchange::{Error, execute},
 };
 use raep_client::Carrier;
+use raep_types::SessionTarget;
 use raep_types::{
     AgentDescriptor, AgentId, AttachMode, Attachment, AttachmentId, CapabilitySet, ConnectionId,
     Control, Correlation, DiscoveryResult, Envelope, Event, EventPosition, ExecutionAccepted,
@@ -12,6 +14,7 @@ use raep_types::{
     InvocationOutcome, OperationContractId, OperationDescriptor, Request, ResourceKind, Response,
     Scope, Sequence, SessionId, SideEffect, StreamId, StreamPosition, Welcome,
 };
+use std::time::Duration;
 use std::{
     collections::VecDeque,
     future::ready,
@@ -27,6 +30,9 @@ use tokio::time::Instant;
 enum Fault {
     Ack,
     Close,
+    CloseResponse,
+    WrongClose,
+    WrongAttach,
     Shutdown,
     Stall,
     MissingTerminal,
@@ -38,7 +44,27 @@ struct Peer {
     frames: VecDeque<Frame>,
     binding: Attachment,
     operations: Vec<OperationDescriptor>,
-    calls: Arc<AtomicUsize>,
+    calls: Arc<Attempts>,
+}
+
+#[derive(Default)]
+struct Attempts {
+    ack: AtomicUsize,
+    close: AtomicUsize,
+    shutdown: AtomicUsize,
+    effect: AtomicUsize,
+}
+
+impl Attempts {
+    fn snapshot(&self) -> [usize; 4] {
+        [&self.ack, &self.close, &self.shutdown, &self.effect].map(|n| n.load(Ordering::Relaxed))
+    }
+}
+
+fn deadline() -> Instant {
+    Instant::now()
+        .checked_add(Duration::from_secs(2))
+        .unwrap_or_else(Instant::now)
 }
 
 fn peer(fault: Fault) -> Peer {
@@ -112,10 +138,11 @@ impl Carrier for Peer {
     type Error = io::Error;
 
     fn send(&mut self, frame: Frame) -> impl Future<Output = io::Result<()>> + Send {
-        if matches!(self.fault, Fault::Ack)
-            && matches!(&frame, Frame::Control(c) if matches!(c.message,Control::Ack(_)))
-        {
-            return ready(Err(io::Error::other("lost ACK")));
+        if matches!(&frame, Frame::Control(c) if matches!(c.message, Control::Ack(_))) {
+            self.calls.ack.fetch_add(1, Ordering::Relaxed);
+            if matches!(self.fault, Fault::Ack) {
+                return ready(Err(io::Error::other("lost ACK")));
+            }
         }
         if let Frame::Request(envelope) = frame {
             let id = envelope.header.id;
@@ -132,20 +159,40 @@ impl Carrier for Peer {
                         operations: self.operations.clone(),
                     }),
                 ),
-                Request::Attach(_) => self.respond(id, Response::Attached(self.binding.clone())),
-                Request::Submit(_) => self.submit(id),
+                Request::Attach(request) => {
+                    assert!(matches!(request.target, SessionTarget::Create(_)));
+                    let id = if matches!(self.fault, Fault::WrongAttach) {
+                        FrameId::generate()
+                    } else {
+                        id
+                    };
+                    self.respond(id, Response::Attached(self.binding.clone()));
+                }
+                Request::Submit(_) => {
+                    self.calls.effect.fetch_add(1, Ordering::Relaxed);
+                    self.submit(id);
+                }
                 Request::Invoke(req) => {
-                    self.calls.fetch_add(1, Ordering::Relaxed);
+                    self.calls.effect.fetch_add(1, Ordering::Relaxed);
                     self.respond(
                         id,
                         Response::Invoked(InvocationOutcome::Returned(req.input)),
                     );
                 }
-                Request::Close(_) if matches!(self.fault, Fault::Close | Fault::Cancelled) => {
-                    return ready(Err(io::Error::other("lost close")));
-                }
-                Request::Close(_) => {
-                    self.respond(id, Response::Closed(self.binding.session.clone()));
+                Request::Close(close) => {
+                    self.calls.close.fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(close.attachment, self.binding.attachment);
+                    if matches!(self.fault, Fault::Close | Fault::Cancelled) {
+                        return ready(Err(io::Error::other("lost close")));
+                    }
+                    if !matches!(self.fault, Fault::CloseResponse) {
+                        let session = if matches!(self.fault, Fault::WrongClose) {
+                            SessionId::generate()
+                        } else {
+                            self.binding.session.clone()
+                        };
+                        self.respond(id, Response::Closed(session));
+                    }
                 }
                 _ => return ready(Err(io::Error::other("unexpected request"))),
             }
@@ -154,10 +201,14 @@ impl Carrier for Peer {
     }
 
     fn recv(&mut self) -> impl Future<Output = io::Result<Option<Frame>>> + Send {
+        if self.frames.is_empty() && matches!(self.fault, Fault::CloseResponse) {
+            return ready(Err(io::Error::other("lost Close response")));
+        }
         ready(Ok(self.frames.pop_front()))
     }
 
     async fn shutdown(&mut self) -> io::Result<()> {
+        self.calls.shutdown.fetch_add(1, Ordering::Relaxed);
         match self.fault {
             Fault::Shutdown => Err(io::Error::other("private transport detail")),
             Fault::Stall => std::future::pending().await,
@@ -167,73 +218,71 @@ impl Carrier for Peer {
 }
 
 #[tokio::test]
-async fn cleanup_cannot_reverse_terminal_status() -> Result<(), Error<io::Error>> {
-    for fault in [
-        Fault::Ack,
-        Fault::Close,
-        Fault::Cancelled,
-        Fault::MissingTerminal,
+async fn cleanup_classifies_reached_failures_without_resubmitting() -> Result<(), Error<io::Error>>
+{
+    for (fault, ack, close, attempts) in [
+        (Fault::Ack, Some(Cause::Transport), None, [1, 0, 1, 1]),
+        (Fault::Close, None, Some(Cause::Transport), [1, 1, 1, 1]),
+        (
+            Fault::CloseResponse,
+            None,
+            Some(Cause::Transport),
+            [1, 1, 1, 1],
+        ),
+        (Fault::WrongClose, None, Some(Cause::Protocol), [1, 1, 1, 1]),
     ] {
-        let exchange = execute(
-            peer(fault),
-            CommandKind::Prompt("task".into()),
-            &mut Vec::new(),
-        )
-        .await?;
-        let outcome = exchange.finish(Instant::now()).await;
-        match fault {
-            Fault::Cancelled => assert!(matches!(outcome, Err(Error::Cancelled))),
-            Fault::MissingTerminal => assert!(matches!(outcome, Err(Error::Interrupted))),
-            _ => assert!(matches!(outcome, Ok(Cleanup::Incomplete))),
-        }
+        let carrier = peer(fault);
+        let calls = Arc::clone(&carrier.calls);
+        let exchange =
+            execute(carrier, CommandKind::Prompt("task".into()), &mut Vec::new()).await?;
+        let (result, report) = exchange.finish(deadline()).await;
+        result?;
+        assert_eq!(
+            (report.ack, report.close, report.shutdown),
+            (ack, close, None)
+        );
+        assert_eq!(calls.snapshot(), attempts);
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn pre_delivery_error_is_not_replaced_by_close_error() -> Result<(), Error<io::Error>> {
+    let carrier = peer(Fault::Cancelled);
+    let calls = Arc::clone(&carrier.calls);
+    let exchange = execute(carrier, CommandKind::Prompt("task".into()), &mut Vec::new()).await?;
+    let (result, report) = exchange.finish(deadline()).await;
+    assert!(matches!(result, Err(Error::Cancelled)));
+    assert_eq!(report.close, Some(Cause::Transport));
+    assert_eq!(calls.snapshot(), [1, 1, 1, 1]);
+    let carrier = peer(Fault::MissingTerminal);
+    let calls = Arc::clone(&carrier.calls);
+    let exchange = execute(carrier, CommandKind::Prompt("task".into()), &mut Vec::new()).await?;
+    let (result, _) = exchange.finish(deadline()).await;
+    assert!(matches!(result, Err(Error::EndOfStream)));
+    // EOF retired the carrier; neither another effect nor Close was written.
+    assert_eq!(calls.snapshot(), [0, 0, 0, 1]);
     Ok(())
 }
 
 #[tokio::test]
 async fn flushed_output_survives_shutdown_failure_or_deadline() -> Result<(), Error<io::Error>> {
-    for fault in [Fault::Shutdown, Fault::Stall] {
+    for (fault, cause, budget) in [
+        (Fault::Shutdown, Cause::Transport, Duration::from_secs(2)),
+        (Fault::Stall, Cause::Deadline, Duration::from_millis(100)),
+    ] {
+        let carrier = peer(fault);
+        let calls = Arc::clone(&carrier.calls);
         let mut output = Vec::new();
-        let exchange = execute(peer(fault), CommandKind::Discover, &mut output).await?;
+        let exchange = execute(carrier, CommandKind::Discover, &mut output).await?;
         assert_eq!(output.last(), Some(&b'\n'));
-        assert!(matches!(
-            exchange.finish(Instant::now()).await?,
-            Cleanup::Incomplete
-        ));
+        let (result, report) = exchange.finish(Instant::now() + budget).await;
+        result?;
+        assert_eq!(report.shutdown, Some(cause));
+        assert_eq!(calls.snapshot(), [0, 0, 1, 0]);
     }
     Ok(())
 }
 
-#[tokio::test]
-async fn close_failure_does_not_replay_or_invalidate_invoke()
--> Result<(), Box<dyn std::error::Error>> {
-    let mut carrier = peer(Fault::Close);
-    let calls = carrier.calls.clone();
-    let id = OperationContractId {
-        name: "test.echo".parse()?,
-        version: "1".parse()?,
-    };
-    carrier.operations.push(OperationDescriptor {
-        id: id.clone(),
-        title: "Return input".into(),
-        description: None,
-        scope: Scope::Extension(id.name.clone()),
-        input_schema: true.into(),
-        output_schema: true.into(),
-        resources: vec![ResourceKind::Session],
-        requires: CapabilitySet::new(),
-        side_effect: SideEffect::Mutating,
-        mode: InvocationMode::Immediate,
-        idempotency: Idempotency::None,
-    });
-    let mut output = Vec::new();
-    let command = CommandKind::Invoke(Box::new(id), "42".into());
-    let exchange = execute(carrier, command, &mut output).await?;
-    assert_eq!(output, b"42\n");
-    assert!(matches!(
-        exchange.finish(Instant::now()).await?,
-        Cleanup::Incomplete
-    ));
-    assert_eq!(calls.load(Ordering::Relaxed), 1);
-    Ok(())
-}
+mod invoke;
+mod ownership;

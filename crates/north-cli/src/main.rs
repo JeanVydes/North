@@ -158,18 +158,30 @@ fn run(action: Action) -> Result<ExitCode, Error> {
                 })
                 .await
                 .map_err(|_| Error::Deadline)??;
-                exchange.finish(deadline).await.map_err(Error::from)
+                let (result, cleanup) = exchange.finish(deadline).await;
+                result.map_err(Error::from)?;
+                Ok::<_, Error>(cleanup)
             });
             runtime.shutdown_timeout(Duration::from_secs(1));
-            if let exchange::Cleanup::Incomplete = result? {
-                let _ = writeln!(
-                    io::stderr().lock(),
-                    "north: warning: result delivered but RAEP cleanup incomplete; do not resubmit"
-                );
-            }
+            warn_cleanup(&result?);
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn warn_cleanup(cleanup: &exchange::Cleanup) {
+    for (phase, cause) in [
+        ("ACK", cleanup.ack),
+        ("Close", cleanup.close),
+        ("shutdown", cleanup.shutdown),
+    ] {
+        if let Some(cause) = cause {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "north: warning: result delivered but RAEP {phase} failed ({cause}); do not resubmit"
+            );
+        }
+    }
 }
 
 fn main() -> ExitCode {

@@ -1,47 +1,177 @@
-//! Finish the one-shot session without changing the command's result.
-use super::{Cleanup, Error, Exchange, fresh, invoke, send, timestamp};
-use raep_client::{Carrier, Client};
-use raep_types::{CloseRequest, InvocationId, Request, Response};
+//! Finish one proven disposable session without changing the command's outcome.
+use super::{Error, Exchange, invoke, send, timestamp};
+use raep_client::{Carrier, Client, NextError, SendError};
+use raep_types::{
+    Attachment, AttachmentId, CloseRequest, InvocationId, Request, Response, SessionId,
+};
+use std::fmt;
 use tokio::time::{Instant, timeout_at};
 
-impl<C: Carrier> Exchange<C> {
-    // Cleanup shares the original deadline, but cannot change a known outcome.
-    pub(crate) async fn finish(mut self, deadline: Instant) -> Result<Cleanup, Error<C::Error>> {
-        let cleanup = timeout_at(deadline, async {
-            let closed = close(&mut self.client).await;
-            let shutdown = self.client.shutdown().await;
-            closed.is_ok() && shutdown.is_ok()
-        })
-        .await;
-        self.result?;
-        Ok(match cleanup {
-            Ok(true) => Cleanup::Complete,
-            Ok(false) | Err(_) => Cleanup::Incomplete,
+pub(super) struct OwnedSession {
+    session: SessionId,
+    attachment: AttachmentId,
+}
+
+impl OwnedSession {
+    pub(super) fn created(binding: &Attachment) -> Self {
+        Self {
+            session: binding.session.clone(),
+            attachment: binding.attachment.clone(),
+        }
+    }
+
+    pub(super) fn matches(&self, binding: &Attachment) -> bool {
+        self.session == binding.session && self.attachment == binding.attachment
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cause {
+    Deadline,
+    Transport,
+    Protocol,
+    Rejected,
+    Local,
+}
+
+impl fmt::Display for Cause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Deadline => "deadline",
+            Self::Transport => "transport",
+            Self::Protocol => "protocol",
+            Self::Rejected => "rejected",
+            Self::Local => "local preparation",
         })
     }
 }
 
-// This client only attaches to sessions it creates for one command.
-async fn close<C: Carrier>(client: &mut Client<C>) -> Result<(), Error<C::Error>> {
-    let Some(binding) = client
+#[derive(Default)]
+pub(crate) struct Cleanup {
+    pub(crate) ack: Option<Cause>,
+    pub(crate) close: Option<Cause>,
+    pub(crate) shutdown: Option<Cause>,
+}
+
+impl<C: Carrier> Exchange<C> {
+    pub(crate) async fn finish(
+        mut self,
+        deadline: Instant,
+    ) -> (Result<(), Error<C::Error>>, Cleanup) {
+        let report = self.finish_cleanup(deadline).await;
+        (self.result, report)
+    }
+
+    async fn finish_cleanup(&mut self, deadline: Instant) -> Cleanup {
+        let mut report = Cleanup::default();
+        if let Some(owned) = self.owned.as_ref() {
+            if current(&self.client, owned) {
+                report.ack = until(deadline, ack(&mut self.client)).await.err();
+                // Never send Close after a failed ACK. A carrier send failure
+                // disconnects the client; local failures are also left unretried.
+                if report.ack.is_none() && current(&self.client, owned) {
+                    match close(&mut self.client, owned, deadline).await {
+                        Err(CloseFailure::Ack(cause)) => report.ack = Some(cause),
+                        Err(CloseFailure::Close(cause)) => report.close = Some(cause),
+                        Ok(()) => {}
+                    }
+                }
+            } else {
+                report.close = Some(Cause::Protocol);
+            }
+        }
+        report.shutdown = until(deadline, async {
+            self.client.shutdown().await.map_err(|_| Cause::Transport)
+        })
+        .await
+        .err();
+        report
+    }
+}
+
+async fn until<T, E: From<Cause>>(
+    deadline: Instant,
+    work: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    if Instant::now() >= deadline {
+        return Err(Cause::Deadline.into());
+    }
+    timeout_at(deadline, work)
+        .await
+        .map_err(|_| E::from(Cause::Deadline))?
+}
+
+fn current<C: Carrier>(client: &Client<C>, owned: &OwnedSession) -> bool {
+    client
         .attachment()
-        .filter(|binding| fresh(binding))
-        .cloned()
-    else {
-        return Ok(());
-    };
-    // RAEP skips absent or already acknowledged cursors. Only confirmed events count.
-    let ack = client.acknowledge_confirmed(timestamp()?).await;
+        .is_some_and(|binding| owned.matches(binding))
+}
+
+async fn ack<C: Carrier>(client: &mut Client<C>) -> Result<(), Cause> {
+    let at = timestamp::<C::Error>().map_err(|_| Cause::Local)?;
+    client
+        .acknowledge_confirmed(at)
+        .await
+        .map(|_| ())
+        .map_err(|error| send_cause(&error))
+}
+
+fn send_cause<E: std::error::Error>(error: &SendError<E>) -> Cause {
+    match error {
+        SendError::Carrier(_) => Cause::Transport,
+        SendError::Client(_) => Cause::Protocol,
+    }
+}
+
+enum CloseFailure {
+    Ack(Cause),
+    Close(Cause),
+}
+
+impl From<Cause> for CloseFailure {
+    fn from(cause: Cause) -> Self {
+        Self::Close(cause)
+    }
+}
+
+async fn close<C: Carrier>(
+    client: &mut Client<C>,
+    owned: &OwnedSession,
+    deadline: Instant,
+) -> Result<(), CloseFailure> {
     let request = Request::Close(CloseRequest {
-        attachment: binding.attachment,
+        attachment: owned.attachment.clone(),
         invocation: InvocationId::generate(),
     });
-    let id = send(client, request).await?;
-    match invoke::answer(client, &id).await? {
-        Response::Closed(session) if session == binding.session => {
-            ack.map(|_| ()).map_err(Error::from)
+    let id = until(deadline, async {
+        send(client, request).await.map_err(close_cause)
+    })
+    .await?;
+    let mut phase = invoke::AnswerPhase::Receive;
+    let response = until(deadline, async {
+        invoke::answer(client, &id, |current| phase = current)
+            .await
+            .map_err(close_cause)
+    })
+    .await;
+    match response {
+        Ok(Response::Closed(session)) if session == owned.session => Ok(()),
+        Ok(_) => Err(Cause::Protocol.into()),
+        Err(CloseFailure::Close(cause)) if matches!(phase, invoke::AnswerPhase::Acknowledge) => {
+            Err(CloseFailure::Ack(cause))
         }
-        _ => Err(Error::Protocol),
+        Err(error) => Err(error),
+    }
+}
+
+fn close_cause<E: std::error::Error + 'static>(error: Error<E>) -> CloseFailure {
+    match error {
+        Error::Acknowledge(error) => CloseFailure::Ack(send_cause(&error)),
+        Error::Send(error) => send_cause(&error).into(),
+        Error::Receive(NextError::Carrier(_)) | Error::EndOfStream => Cause::Transport.into(),
+        Error::Rejected(_) | Error::ExtensionRejected => Cause::Rejected.into(),
+        Error::Clock => Cause::Local.into(),
+        _ => Cause::Protocol.into(),
     }
 }
 
