@@ -37,8 +37,8 @@ identity nor any restart, multi-process ownership, or fencing guarantee
 not explicitly asserted by the shared oracle.
 
 The Linux secure SQLite profile also requires the exact bundled build flags
-listed in the workflow. They set both the native blob/row limit and the SQL
-text limit; changing an external dependency alias does not create a second
-native SQLite library. Use the [secure SQLite profile notes](../crates/north-store-sql/SQLITE-SECURE.md)
-for the explicit provisioning and compatibility rules. Tests of that profile
-do not change which adapter the daemon selects.
+set in the [workspace Cargo configuration](../.cargo/config.toml). They
+limit native blob/row size and SQL text length. See the
+[secure SQLite profile notes](../crates/north-store-sql/SQLITE-SECURE.md)
+for provisioning and format rejection. PostgreSQL and MySQL conformance
+does not make either engine a daemon fallback.

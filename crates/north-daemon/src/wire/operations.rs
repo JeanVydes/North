@@ -243,8 +243,7 @@ async fn exercise(endpoint: Endpoint, allowed: Arc<AtomicBool>, calls: Arc<Atomi
 async fn heterogeneous_reads_use_the_daemon_registry() -> Check {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let endpoint = Endpoint::new(&format!("http://{}", listener.local_addr()?), TOKEN)?;
-    let temp = tempfile::tempdir()?;
-    let store = crate::SqliteStore::open(&temp.path().join("state"))?;
+    let store = north_store_memory::Memory::new();
     let owner = Owner::new(PrincipalId::new("owner")?, ScopeId::new("local")?);
     let model = ModelRef::new(ProviderId::new("fixture")?, ModelId::new("idle")?);
     let stop = CancellationToken::new();

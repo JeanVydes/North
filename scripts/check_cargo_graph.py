@@ -12,7 +12,8 @@ RAEP_REV = "b086a9bd4074fc854b6373781d1b818ea224f4bb"
 ICR_REV = "5d4c7980015c3b5730c408bcea0feebfc9ebddf2"
 RAEP_SOURCE = f"git+https://github.com/JeanVydes/RAEP?rev={RAEP_REV}#{RAEP_REV}"
 ICR_SOURCE = f"git+https://github.com/JeanVydes/ICR?rev={ICR_REV}#{ICR_REV}"
-REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon"}
+REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon", "north-store-memory", "north-store-sql"}
+LINUX = 'cfg(target_os = "linux")'
 
 
 def storage_implementation(name):
@@ -56,18 +57,45 @@ def check(graph):
         if missing := sorted(required - linked):
             errors.append(f"{member}: missing normal production dependencies: {', '.join(missing)}")
 
-    def closure(start):
+    def closure(start, *, include_dev=True, stop_at=None):
         visited = set()
         todo = [start] if start else []
         while todo:
             current = todo.pop()
-            if current in visited:
+            if current in visited or current == stop_at:
                 continue
             visited.add(current)
             todo.extend(edge["pkg"] for edge in nodes[current]["deps"]
-                        if any(kind["kind"] != "dev" or current == start
+                        if any(kind["kind"] != "dev" or (include_dev and current == start)
                                for kind in edge["dep_kinds"]))
         return [packages[key]["name"] for key in visited]
+
+    # Inspect the declaration too: --all-features can conceal a missing
+    # production feature or an optional dependency in a normal build.
+    daemon = members.get("north-daemon")
+    sql = members.get("north-store-sql")
+    declared_sql = [d for d in packages.get(daemon, {}).get("dependencies", [])
+                    if d["name"] == "north-store-sql"]
+    if len(declared_sql) != 1 or any(
+        d["kind"] is not None or d["target"] != LINUX or d["optional"]
+        or set(d["features"]) != {"sqlite-secure"} for d in declared_sql
+    ):
+        errors.append("Daemon requires the non-optional Linux sqlite-secure adapter")
+    linked_sql = [kind for edge in nodes.get(daemon, {}).get("deps", [])
+                  if edge["pkg"] == sql for kind in edge["dep_kinds"]]
+    if not sql or linked_sql != [{"kind": None, "target": LINUX}]:
+        errors.append("Daemon must link the workspace SQL adapter only on Linux")
+    for edge in nodes.get(daemon, {}).get("deps", []):
+        name = packages[edge["pkg"]]["name"]
+        if storage_implementation(name) and edge["pkg"] not in {sql, members.get("north-store-memory")}:
+            errors.append(f"Unexpected direct daemon storage dependency: {name}")
+    # Stop only at the approved package identity, not at similarly named
+    # dependencies. Memory is permitted in daemon tests, never as fallback.
+    for name in sorted(set(closure(daemon, include_dev=False, stop_at=sql))):
+        if storage_implementation(name):
+            errors.append(f"Daemon bypasses its storage adapter: {name}")
+    for name in sorted(set(closure(sql)) & {"north-cli", "north-daemon", "north-store-memory", "rusqlite"}):
+        errors.append(f"Forbidden dependency reached SQL adapter: {name}")
 
     families = collections.Counter()
     for package in packages.values():

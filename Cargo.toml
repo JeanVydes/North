@@ -20,7 +20,6 @@ raep-server = { git = "https://github.com/JeanVydes/RAEP", rev = "b086a9bd4074fc
 raep-types = { git = "https://github.com/JeanVydes/RAEP", rev = "b086a9bd4074fc854b6373781d1b818ea224f4bb", version = "=0.2.0" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-rusqlite = { version = "0.43", features = ["bundled", "limits"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

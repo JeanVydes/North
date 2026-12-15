@@ -2,14 +2,13 @@ name: Verify binary slice
 on:
   push:
     branches: [main]
-    paths: ['Cargo.*', 'crates/**', 'tests/**', 'scripts/**', 'deny.toml', 'clippy.toml', '.github/workflows/verify.yml']
+    paths: ['Cargo.*', '.cargo/config.toml', 'crates/**', 'tests/**', 'scripts/**', 'deny.toml', 'clippy.toml', '.github/workflows/verify.yml']
   pull_request:
 permissions:
   contents: read
 env:
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_INCREMENTAL: 0
-  LIBSQLITE3_FLAGS: "SQLITE_MAX_LENGTH=131072 SQLITE_MAX_SQL_LENGTH=131072"
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -63,18 +62,7 @@ jobs:
           for engine in sqlite postgres mysql; do
             grep -Fxq -- "test conformance::${engine}_shared_public_store_contract ... ok" "$report"
           done
-          grep -Fxq -- 'test store::tests::compatibility::native_payloads_survive_independent_reopen ... ok' "$report"
-          for witness in settled_history_drives_typed_scratch_reopen preflight_rejects_busy_dirty_or_inconsistent_source rejects_damaged_history_without_repair incompatible_depth_fails_without_changing_source; do
-            grep -Fxq -- "test store::tests::compatibility::preflight::${witness} ... ok" "$report"
-          done
+          grep -Fxq -- 'test sqlite_open::tests::receipts::process_lease_and_crash_recovery ... ok' "$report"
           for witness in refuses_legacy_and_runs_sealed_fresh_store hot_journal_recovers_committed_bytes; do
             grep -Fxq -- "test sqlite_open::tests::secure_profile_${witness} ... ok" "$report"
           done
-
-      - name: Verify the opt-in SeaORM SQLite daemon and CLI
-        run: |
-          cargo build --locked -p north-daemon -p north-cli --features north-daemon/seaorm-sqlite
-          python3 tests/first_inference.py --seaorm-sqlite
-          python3 tests/first_inference.py --seaorm-sqlite --usage-recovery
-          python3 tests/first_inference.py --seaorm-sqlite --ready-shutdown
-          python3 tests/first_inference.py

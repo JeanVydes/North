@@ -1,0 +1,4 @@
+# Build the bundled SQLite used by the daemon with the limits it attests.
+# External builds must supply equivalent flags; do not override caller policy.
+[env]
+LIBSQLITE3_FLAGS = "SQLITE_MAX_LENGTH=131072 SQLITE_MAX_SQL_LENGTH=131072"

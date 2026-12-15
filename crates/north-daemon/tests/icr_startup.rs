@@ -1,6 +1,8 @@
 //! Real daemon admission before any provider request. The model service is a
 //! nonblocking sentinel: no startup variant should establish a connection.
 
+#![cfg(target_os = "linux")]
+
 use std::{
     error::Error,
     fs,
@@ -172,13 +174,11 @@ impl Profile<'_> {
 
 #[test]
 fn locked_registry_controls_real_daemon_before_serving() -> Result<(), Box<dyn Error>> {
-    let temp = tempfile::tempdir()?;
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::var_os("HOME").ok_or("private home required")?)?;
     let directory = temp.path().canonicalize()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
-    }
     let upstream = TcpListener::bind("127.0.0.1:0")?;
     upstream.set_nonblocking(true)?;
     let registry = registry_path()?;
@@ -197,6 +197,12 @@ fn locked_registry_controls_real_daemon_before_serving() -> Result<(), Box<dyn E
     profile.refused("gpt-6.3-astra", "digest or schema")?;
     profile.digest = verified;
     profile.refused("different-model", "binding identity mismatch")?;
+    let provisioned = Command::new(env!("CARGO_BIN_EXE_northd"))
+        .env_clear()
+        .arg("--provision-sqlite")
+        .arg(directory.join("north.sqlite"))
+        .status()?;
+    assert!(provisioned.success());
     let (mut daemon, first) = profile.start("127.0.0.1:0".parse()?, "gpt-6.3-astra")?;
     let address: SocketAddr = first
         .trim()
