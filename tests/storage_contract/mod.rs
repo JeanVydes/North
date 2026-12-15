@@ -1,6 +1,7 @@
 //! Shared storage behavioral oracle, compiled against only public contracts.
 //! Mount this module in each adapter test with its published Norte SDK crate
 //! in scope as `scenario_sdk`. Do not fork backend expectations.
+mod cancellation;
 mod identity;
 
 use std::num::NonZeroUsize;
@@ -76,6 +77,7 @@ pub async fn assert_store_contract<S: Store>(store: &S) -> Check {
         Err(StoreError::Conflict)
     ));
     reconcile(store, &alice, &bob).await?;
+    cancellation::assert_contract(store, &alice, &bob).await?;
     identity::assert_exact_identity(store).await
 }
 
@@ -163,9 +165,7 @@ async fn race_and_settle<S: Store>(store: &S, owner: &Owner, id: &ExecutionId) -
             Change::Observe(Box::new(delta.clone())),
         )
         .await?;
-    let cancelling = store
-        .change(owner, id, progress.revision(), Change::Cancel)
-        .await?;
+    let cancelling = store.request_cancel(owner, id).await?;
     assert_eq!(cancelling.state(), State::Cancelling);
     assert_eq!(cancelling.cursor(), progress.cursor());
     let mut usage = Usage::default();

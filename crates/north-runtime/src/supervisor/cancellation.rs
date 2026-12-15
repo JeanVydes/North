@@ -8,7 +8,7 @@ use std::{
 use tokio::{sync::Semaphore, task::JoinHandle};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
-use crate::{Change, ExecutionId, Owner, State, Store, StoreError};
+use crate::{ExecutionId, Owner, State, Store};
 
 use super::{Supervised, SupervisionError, Supervisor, store_error};
 
@@ -71,41 +71,21 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         self.shared
             .cancellations
             .spawn(async move {
-                commit_cancel(&shared.store, &caller, &target)
+                let committed = shared
+                    .store
+                    .request_cancel(&caller, &target)
                     .await
                     .map_err(store_error)?;
-                let signal = shared.token(&target).map(|token| {
-                    if let Some(token) = token {
-                        token.cancel();
-                    }
-                });
                 shared.changed.notify_waiters();
-                signal
+                if committed.state() == State::Cancelling
+                    && let Some(token) = shared.token(&target)?
+                {
+                    token.cancel();
+                }
+                Ok(())
             })?
             .await?
     }
-}
-
-async fn commit_cancel<S: Store>(
-    store: &S,
-    owner: &Owner,
-    id: &ExecutionId,
-) -> Result<(), StoreError<S::Error>> {
-    for _ in 0..3 {
-        let current = store.snapshot(owner, id).await?;
-        if matches!(current.state(), State::Terminal(_) | State::Cancelling) {
-            return Ok(());
-        }
-        match store
-            .change(owner, id, current.revision(), Change::Cancel)
-            .await
-        {
-            Ok(_) => return Ok(()),
-            Err(StoreError::Conflict) => (),
-            Err(error) => return Err(error),
-        }
-    }
-    Err(StoreError::Conflict)
 }
 
 #[tokio::test]

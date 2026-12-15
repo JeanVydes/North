@@ -72,5 +72,19 @@ async fn sequence(db: &DatabaseConnection) -> Result<RelationalStore, Box<dyn St
         fresh.admit(&owner, &request).await?,
         north_runtime::Admission::Fresh(_)
     ));
+    assert!(matches!(
+        stale.request_cancel(&owner, request.execution()).await,
+        Err(StoreError::Backend(Error::Ownership))
+    ));
+    assert_eq!(
+        fresh.snapshot(&owner, request.execution()).await?,
+        north_runtime::Snapshot::admitted()
+    );
+    let closed = fresh.request_cancel(&owner, request.execution()).await?;
+    assert!(matches!(
+        stale.request_cancel(&owner, request.execution()).await,
+        Err(StoreError::Backend(Error::Ownership))
+    ));
+    assert_eq!(fresh.snapshot(&owner, request.execution()).await?, closed);
     Ok(fresh)
 }
