@@ -66,3 +66,7 @@ jobs:
           for witness in refuses_legacy_and_runs_sealed_fresh_store hot_journal_recovers_committed_bytes; do
             grep -Fxq -- "test sqlite_open::tests::secure_profile_${witness} ... ok" "$report"
           done
+
+      - name: Verify Norte HTTP metric privacy and request parity
+        timeout-minutes: 5
+        run: python3 -B tests/first_inference.py --experimental-http-metrics
