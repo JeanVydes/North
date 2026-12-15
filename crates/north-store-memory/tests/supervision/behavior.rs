@@ -281,3 +281,6 @@ async fn full_table() -> Check {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     Ok(())
 }
+
+#[path = "remote.rs"]
+mod remote;

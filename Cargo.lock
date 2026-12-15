@@ -1506,9 +1506,18 @@ name = "north-store-memory"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "futures-util",
  "norte-core",
  "north-runtime",
+ "raep-client",
+ "raep-conformance",
+ "raep-http",
+ "raep-net",
+ "raep-ports",
+ "raep-server",
+ "raep-types",
+ "schemars",
  "serde",
  "serde_json",
  "tokio",
@@ -1872,6 +1881,21 @@ version = "0.2.0"
 source = "git+https://github.com/JeanVydes/RAEP?rev=666c7e07b2dfebaeeb3f2cefde3b19824d89a81e#666c7e07b2dfebaeeb3f2cefde3b19824d89a81e"
 dependencies = [
  "raep-types",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
+name = "raep-conformance"
+version = "0.2.0"
+source = "git+https://github.com/JeanVydes/RAEP?rev=666c7e07b2dfebaeeb3f2cefde3b19824d89a81e#666c7e07b2dfebaeeb3f2cefde3b19824d89a81e"
+dependencies = [
+ "raep-core",
+ "raep-ports",
+ "raep-server",
+ "raep-types",
+ "schemars",
+ "serde",
  "serde_json",
  "thiserror",
 ]

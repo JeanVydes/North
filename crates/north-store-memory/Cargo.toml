@@ -12,6 +12,15 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]
+axum.workspace = true
+raep-client.workspace = true
+raep-conformance.workspace = true
+raep-http.workspace = true
+raep-net.workspace = true
+raep-ports.workspace = true
+raep-server.workspace = true
+raep-types.workspace = true
+schemars = "1"
 async-trait = "0.1"
 futures-util.workspace = true
 tokio.workspace = true
