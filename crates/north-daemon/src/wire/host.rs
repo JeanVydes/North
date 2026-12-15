@@ -4,8 +4,8 @@ mod keys;
 
 use super::{OperationGate, WireError};
 use keys::identity;
-use norte::{ModelRef, ModelRequest, StreamLimits};
-use north_runtime::supervisor::{SupervisionError, Supervisor};
+use norte::{Model, ModelRequest, StreamLimits};
+use north_runtime::supervisor::{BoundModel, SupervisionError, Supervisor};
 use north_runtime::{self as domain, Owner, Store, Submission};
 use raep_ports::{
     AgentDiscovery, ExecutionControl, InteractionAccess, InvocationContext, ResourceAccess,
@@ -24,7 +24,7 @@ pub(crate) struct Host<S: Store> {
     pub(super) agent: AgentId,
     owner: Owner,
     supervisor: Supervisor<S>,
-    model: ModelRef,
+    model: BoundModel,
     pub(super) gate: Arc<OperationGate>,
     binding_fingerprint: [u8; 32],
 }
@@ -33,7 +33,7 @@ impl<S: Store> Host<S> {
     pub(crate) fn new(
         owner: Owner,
         supervisor: Supervisor<S>,
-        model: ModelRef,
+        model: Arc<dyn Model>,
         binding_fingerprint: [u8; 32],
         gate: Arc<OperationGate>,
     ) -> Result<Self, WireError> {
@@ -46,7 +46,7 @@ impl<S: Store> Host<S> {
             agent: AgentId::new("north").map_err(|_| WireError::InvalidEndpoint)?,
             owner,
             supervisor,
-            model,
+            model: BoundModel::new(model, binding_fingerprint),
             gate,
             binding_fingerprint,
         })
@@ -227,7 +227,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
                 execution_id(&ExecutionId::generate())?,
             );
             let mut generation = ModelRequest::new(
-                self.model.clone(),
+                self.model.reference().clone(),
                 vec![norte::Message::user(text.as_str())],
             );
             generation.limits = StreamLimits {
@@ -238,7 +238,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
             };
             let id = self
                 .supervisor
-                .submit(&self.owner, proposal, generation)
+                .submit(&self.owner, proposal, self.model.clone(), generation)
                 .await
                 .map_err(|error| failure(&error))?;
             ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)

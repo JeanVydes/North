@@ -56,10 +56,15 @@ async fn exercise(suffix: Vec<StreamEvent>, rejected: Vec<StreamEvent>, outcome:
     model.events = accepted.iter().cloned().chain(rejected).collect();
     let stop = CancellationToken::new();
     let cap = NonZeroUsize::MIN;
-    let (runtime, worker) =
-        Supervisor::start(db.clone(), model, &user, cap, cap, stop.clone()).await?;
+    let binding = north_runtime::supervisor::BoundModel::new(Arc::new(model), [1; 32]);
+    let (runtime, worker) = Supervisor::start(db.clone(), &user, cap, cap, stop.clone()).await?;
     tokio::time::timeout(DEADLINE, async {
-        assert_eq!(runtime.submit(&user, initial, generation()?).await?, id);
+        assert_eq!(
+            runtime
+                .submit(&user, initial, binding.clone(), generation()?)
+                .await?,
+            id
+        );
         control.release.notify_one();
         let events = accepted
             .into_iter()
@@ -86,7 +91,12 @@ async fn exercise(suffix: Vec<StreamEvent>, rejected: Vec<StreamEvent>, outcome:
         assert_eq!(runtime.observations().next(&user, &id, cursor).await?, None);
         assert_eq!(
             runtime
-                .submit(&user, request("key", "exact", "retry")?, generation()?)
+                .submit(
+                    &user,
+                    request("key", "exact", "retry")?,
+                    binding.clone(),
+                    generation()?
+                )
                 .await?,
             id
         );
@@ -116,10 +126,15 @@ async fn cancellation_after_model_open_is_polled_is_indeterminate() -> Check {
     let control = Arc::clone(&model.control);
     let stop = CancellationToken::new();
     let cap = NonZeroUsize::MIN;
-    let (runtime, worker) =
-        Supervisor::start(db.clone(), model, &user, cap, cap, stop.clone()).await?;
+    let binding = north_runtime::supervisor::BoundModel::new(Arc::new(model), [1; 32]);
+    let (runtime, worker) = Supervisor::start(db.clone(), &user, cap, cap, stop.clone()).await?;
     tokio::time::timeout(DEADLINE, async {
-        assert_eq!(runtime.submit(&user, initial, generation()?).await?, id);
+        assert_eq!(
+            runtime
+                .submit(&user, initial, binding.clone(), generation()?)
+                .await?,
+            id
+        );
         // The model's open future signals from inside its body and waits for
         // release. Never release it: it may already have issued external I/O.
         control.entered.notified().await;
@@ -146,7 +161,12 @@ async fn cancellation_after_model_open_is_polled_is_indeterminate() -> Check {
         );
         assert_eq!(
             runtime
-                .submit(&user, request("key", "exact", "retry")?, generation()?)
+                .submit(
+                    &user,
+                    request("key", "exact", "retry")?,
+                    binding.clone(),
+                    generation()?
+                )
                 .await?,
             id
         );

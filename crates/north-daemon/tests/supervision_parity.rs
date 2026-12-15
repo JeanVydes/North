@@ -4,7 +4,7 @@
 use north_runtime::{
     Cursor, ExecutionId, Fingerprint, Observation, Outcome, Owner, PrincipalId, RequestKey,
     ScopeId, Store, Submission,
-    supervisor::{SupervisionError, Supervisor},
+    supervisor::{BoundModel, SupervisionError, Supervisor},
 };
 use std::{
     num::NonZeroUsize,
@@ -44,9 +44,15 @@ pub(crate) async fn assert_supervision_contract<S: Store + Send + Sync + 'static
     let control = Arc::clone(&provider.control);
     let stop = CancellationToken::new();
     let cap = NonZeroUsize::MIN;
-    let (runtime, worker) = Supervisor::start(db, provider, &user, cap, cap, stop.clone()).await?;
+    let binding = BoundModel::new(Arc::new(provider), [1; 32]);
+    let (runtime, worker) = Supervisor::start(db, &user, cap, cap, stop.clone()).await?;
     let result = tokio::time::timeout(DEADLINE, async {
-        assert_eq!(runtime.submit(&user, initial, generation()?).await?, id);
+        assert_eq!(
+            runtime
+                .submit(&user, initial, binding.clone(), generation()?)
+                .await?,
+            id
+        );
         control.entered.notified().await;
         let (started, first) = runtime
             .observations()
@@ -54,7 +60,7 @@ pub(crate) async fn assert_supervision_contract<S: Store + Send + Sync + 'static
             .await?
             .ok_or("missing start while the model is held")?;
         assert_eq!(first, Observation::Started);
-        saturated(&runtime, &user, &id).await?;
+        saturated(&runtime, &user, &id, &binding).await?;
         control.release.notify_one();
         trace(&runtime, &user, &id, started).await?;
         assert_eq!(control.calls.load(Ordering::SeqCst), 1);
@@ -70,23 +76,39 @@ async fn saturated<S: Store + Send + Sync + 'static>(
     runtime: &Supervisor<S>,
     user: &Owner,
     id: &ExecutionId,
+    binding: &BoundModel,
 ) -> Check {
     let prompt = generation()?;
     assert_eq!(
         &runtime
-            .submit(user, request("key", "exact", "other-id")?, prompt.clone())
+            .submit(
+                user,
+                request("key", "exact", "other-id")?,
+                binding.clone(),
+                prompt.clone()
+            )
             .await?,
         id
     );
     assert!(matches!(
         runtime
-            .submit(user, request("key", "changed", "other-id")?, prompt.clone())
+            .submit(
+                user,
+                request("key", "changed", "other-id")?,
+                binding.clone(),
+                prompt.clone()
+            )
             .await,
         Err(SupervisionError::Conflict)
     ));
     assert!(matches!(
         runtime
-            .submit(user, request("new", "exact", "other-id")?, prompt.clone())
+            .submit(
+                user,
+                request("new", "exact", "other-id")?,
+                binding.clone(),
+                prompt.clone()
+            )
             .await,
         Err(SupervisionError::Limit)
     ));
@@ -94,7 +116,12 @@ async fn saturated<S: Store + Send + Sync + 'static>(
     wrong.model = model("different")?;
     assert!(matches!(
         runtime
-            .submit(user, request("key", "exact", "other-id")?, wrong)
+            .submit(
+                user,
+                request("key", "exact", "other-id")?,
+                binding.clone(),
+                wrong
+            )
             .await,
         Err(SupervisionError::Binding)
     ));
@@ -102,14 +129,24 @@ async fn saturated<S: Store + Send + Sync + 'static>(
     input.limits.max_parts = usize::MAX;
     assert!(matches!(
         runtime
-            .submit(user, request("key", "exact", "other-id")?, input)
+            .submit(
+                user,
+                request("key", "exact", "other-id")?,
+                binding.clone(),
+                input
+            )
             .await,
         Err(SupervisionError::Limits)
     ));
     let outside = owner("different-scope")?;
     assert!(matches!(
         runtime
-            .submit(&outside, request("key", "exact", "foreign")?, prompt)
+            .submit(
+                &outside,
+                request("key", "exact", "foreign")?,
+                binding.clone(),
+                prompt
+            )
             .await,
         Err(SupervisionError::Missing)
     ));
@@ -156,9 +193,15 @@ pub(crate) async fn assert_open_cancellation<S: Store + Send + Sync + 'static>(d
     let control = Arc::clone(&model.control);
     let stop = CancellationToken::new();
     let cap = NonZeroUsize::MIN;
-    let (runtime, worker) = Supervisor::start(db, model, &user, cap, cap, stop.clone()).await?;
+    let binding = BoundModel::new(Arc::new(model), [1; 32]);
+    let (runtime, worker) = Supervisor::start(db, &user, cap, cap, stop.clone()).await?;
     let result = tokio::time::timeout(DEADLINE, async {
-        assert_eq!(runtime.submit(&user, initial, generation()?).await?, id);
+        assert_eq!(
+            runtime
+                .submit(&user, initial, binding.clone(), generation()?)
+                .await?,
+            id
+        );
         // The model's open future signals from inside its body and waits for
         // release. Never release it: it may already have issued external I/O.
         control.entered.notified().await;
@@ -181,7 +224,12 @@ pub(crate) async fn assert_open_cancellation<S: Store + Send + Sync + 'static>(d
         );
         assert_eq!(
             runtime
-                .submit(&user, request("key", "exact", "retry")?, generation()?)
+                .submit(
+                    &user,
+                    request("key", "exact", "retry")?,
+                    binding.clone(),
+                    generation()?
+                )
                 .await?,
             id
         );

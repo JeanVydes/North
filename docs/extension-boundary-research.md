@@ -57,14 +57,9 @@ drops the worker's capacity permit. A new submission may still encounter
 backpressure. The continuation test uses two slots; it does not prove
 immediate readmission with one slot.
 
-**Next decision, still open:** Which externally defined behaviors can North
-compose, supervise and expose remotely without changing its core?
-`Supervisor::start` accepts a Norte model and a store; `submit` admits
-model requests, not arbitrary consumer code. The [daemon](../crates/north-daemon/src/wire.rs)
-composes RAEP handlers privately and ships an empty registry. The read
-fixture proves dispatch, not general job supervision or a public remote
-composition point. Resolve this boundary separately before selecting any
-extension API.
+**Subsequent decision:** [Host composition and supervised child inference](extensibility-signatures.md#first-consumer-child-inference)
+replace the original single-model startup constraint. The daemon's empty
+operation registry is a composition choice, not a restriction on consumers.
 
 ## Experimental operation checkpoint
 

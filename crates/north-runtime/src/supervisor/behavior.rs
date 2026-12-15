@@ -1,6 +1,6 @@
 //! Typed embedded work. Type erasure ends at the existing dispatch queue.
 
-use super::{Supervised, SupervisionError, Supervisor, Work};
+use super::{ParentScope, Supervised, SupervisionError, Supervisor, Work};
 use crate::{Admission, ExecutionId, Outcome, Owner, Store, Submission};
 use futures_util::{FutureExt, future::BoxFuture};
 use std::{future::Future, panic::AssertUnwindSafe};
@@ -25,7 +25,7 @@ pub(super) type Body = Box<
 ///
 /// Only a fresh admission that reserves Start invokes `bind`. This synchronous,
 /// bounded host step must not perform effects. It receives the assigned ID and
-/// a read-only cancellation signal. Bind only the capabilities needed by the
+/// a read-only cancellation signal and a borrowed parent scope. Bind only the capabilities needed by the
 /// returned future, checking current grants at each use. A binding error settles
 /// Failed without running a body. Revoking a grant does not cancel the parent.
 ///
@@ -35,8 +35,8 @@ pub(super) type Body = Box<
 /// return completes the computation, not necessarily an external effect.
 ///
 /// Only the fresh caller receives a process-local channel for one inline
-/// result of at most 256 bytes. Use self-contained values without indirect
-/// resources. This is not a heap bound. The value is sent only after successful
+/// result of at most 256 bytes. The trusted host must bound all indirect
+/// resources, including errors. This is not a heap bound. The value is sent only after successful
 /// settlement. Dropping the receiver does not cancel work. Disconnect, replay
 /// or restart cannot recover this value. A closed channel is not a status;
 /// read the committed observations independently.
@@ -52,28 +52,14 @@ pub async fn admit_behavior<S, B, F, E, R>(
 ) -> Supervised<(Admission, Option<oneshot::Receiver<R>>), S::Error>
 where
     S: Store + Send + Sync + 'static,
-    B: FnOnce(ExecutionId, WaitForCancellationFutureOwned) -> Result<F, E> + Send + 'static,
-    F: Future<Output = R> + Send + 'static,
-    R: Copy + Send + 'static,
-{
-    admit(supervisor, owner, request, move |id, stop| {
-        bind(id, stop.cancelled_owned())
-    })
-    .await
-}
-
-pub(super) async fn admit<S, B, F, E, R>(
-    supervisor: &Supervisor<S>,
-    owner: &Owner,
-    request: Submission,
-    bind: B,
-) -> Supervised<(Admission, Option<oneshot::Receiver<R>>), S::Error>
-where
-    S: Store + Send + Sync + 'static,
-    B: FnOnce(ExecutionId, CancellationToken) -> Result<F, E> + Send + 'static,
+    B: FnOnce(ExecutionId, WaitForCancellationFutureOwned, ParentScope<'_, S>) -> Result<F, E>
+        + Send
+        + 'static,
     F: Future<Output = R> + Send + 'static,
     R: Send + 'static,
 {
+    let source = supervisor.clone();
+    let session = request.session().cloned();
     supervisor.shared.authorize(owner)?;
     if size_of::<R>() > 256 {
         return Err(SupervisionError::Limits);
@@ -81,7 +67,14 @@ where
     let (sender, receiver) = oneshot::channel();
     let body: Body = Box::new(move |id, token| {
         Box::pin(async move {
-            let Ok(future) = bind(id, token.clone()) else {
+            let children = token.child_token();
+            let _lifetime = children.clone().drop_guard();
+            let scope = ParentScope {
+                supervisor: &source,
+                session: session.as_ref(),
+                stop: &children,
+            };
+            let Ok(future) = bind(id, token.clone().cancelled_owned(), scope) else {
                 return (Outcome::Failed, None);
             };
             if token.is_cancelled() {

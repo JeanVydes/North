@@ -12,9 +12,8 @@ use super::{Shared, Supervised, SupervisionError, Work, store_error};
 const MAX_EVENTS: usize = 16_384;
 const MAX_GENERATION_TIME: Duration = Duration::from_secs(120);
 
-pub(super) async fn run<S: Store + Send + Sync + 'static, M: Model>(
+pub(super) async fn run<S: Store + Send + Sync + 'static>(
     shared: &Arc<Shared<S>>,
-    model: &M,
     owner: &Owner,
     id: &ExecutionId,
     work: Work,
@@ -29,9 +28,11 @@ pub(super) async fn run<S: Store + Send + Sync + 'static, M: Model>(
         return Ok(None);
     }
     let completion = match work {
-        Work::Generation(request, _) => generation(shared, model, owner, id, *request, stop)
-            .await
-            .map(|(outcome, output)| (outcome, None, output)),
+        Work::Generation(binding, request, _) => {
+            generation(shared, binding.port.as_ref(), owner, id, *request, stop)
+                .await
+                .map(|(outcome, output)| (outcome, None, output))
+        }
         Work::Behavior(body) => {
             let (outcome, deliver) = super::behavior::execute(body, id.clone(), stop).await;
             Ok((outcome, deliver, None))
@@ -54,14 +55,17 @@ pub(super) async fn run<S: Store + Send + Sync + 'static, M: Model>(
     }
 }
 
-async fn generation<S: Store + Send + Sync + 'static, M: Model>(
+async fn generation<S: Store + Send + Sync + 'static>(
     shared: &Arc<Shared<S>>,
-    model: &M,
+    model: &dyn Model,
     owner: &Owner,
     id: &ExecutionId,
     request: ModelRequest,
     stop: &CancellationToken,
 ) -> Supervised<(Outcome, Option<Accumulated>), S::Error> {
+    if model.reference() != &request.model {
+        return Ok((Outcome::Failed, None));
+    }
     let deadline = Instant::now()
         .checked_add(MAX_GENERATION_TIME)
         .ok_or(SupervisionError::IncompleteInference)?;
@@ -114,7 +118,7 @@ fn translate<T, E>(
 
 fn accept<E>(
     fold: &mut StreamAccumulator,
-    model: &impl Model,
+    model: &dyn Model,
     event: &StreamEvent,
     finished: &mut bool,
 ) -> Supervised<(), E> {

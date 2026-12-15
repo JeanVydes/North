@@ -49,12 +49,19 @@ async fn embedded_memory_inference_orders_effects_and_replays_under_saturation()
     let control = Arc::clone(&provider.control);
     let stop = CancellationToken::new();
     let cap = NonZeroUsize::MIN;
-    let (runtime, worker) =
-        Supervisor::start(db.clone(), provider, &user, cap, cap, stop.clone()).await?;
+    let binding = north_runtime::supervisor::BoundModel::new(Arc::new(provider), [1; 32]);
+    let (runtime, worker) = Supervisor::start(db.clone(), &user, cap, cap, stop.clone()).await?;
     tokio::time::timeout(DEADLINE, async {
-        assert_eq!(runtime.submit(&user, initial, generation()?).await?, id);
+        assert_eq!(
+            runtime
+                .submit(&user, initial, binding.clone(), generation()?)
+                .await?,
+            id
+        );
         control.entered.notified().await;
-        saturated(&runtime, &user, &id).await?;
+        let receipt = binding.commitment(&request("key", "exact", "alternate-id")?)?;
+        assert_eq!(db.receipt(&user, &receipt).await?, Some(id.clone()));
+        saturated(&runtime, &user, &id, &binding).await?;
         control.release.notify_one();
         trace(&runtime, &user, &id).await?;
         assert_eq!(db.snapshot(&user, &id).await?.usage(), &final_usage());
@@ -66,23 +73,43 @@ async fn embedded_memory_inference_orders_effects_and_replays_under_saturation()
     .await?
 }
 
-async fn saturated(runtime: &Supervisor<Memory>, user: &Owner, id: &ExecutionId) -> Check {
+async fn saturated(
+    runtime: &Supervisor<Memory>,
+    user: &Owner,
+    id: &ExecutionId,
+    binding: &north_runtime::supervisor::BoundModel,
+) -> Check {
     let prompt = generation()?;
     assert_eq!(
         &runtime
-            .submit(user, request("key", "exact", "other-id")?, prompt.clone())
+            .submit(
+                user,
+                request("key", "exact", "other-id")?,
+                binding.clone(),
+                prompt.clone()
+            )
             .await?,
         id
     );
     assert!(matches!(
         runtime
-            .submit(user, request("key", "changed", "other-id")?, prompt.clone())
+            .submit(
+                user,
+                request("key", "changed", "other-id")?,
+                binding.clone(),
+                prompt.clone()
+            )
             .await,
         Err(SupervisionError::Conflict)
     ));
     assert!(matches!(
         runtime
-            .submit(user, request("new", "exact", "other-id")?, prompt.clone())
+            .submit(
+                user,
+                request("new", "exact", "other-id")?,
+                binding.clone(),
+                prompt.clone()
+            )
             .await,
         Err(SupervisionError::Limit)
     ));
@@ -90,7 +117,12 @@ async fn saturated(runtime: &Supervisor<Memory>, user: &Owner, id: &ExecutionId)
     wrong.model = model("different")?;
     assert!(matches!(
         runtime
-            .submit(user, request("key", "exact", "other-id")?, wrong)
+            .submit(
+                user,
+                request("key", "exact", "other-id")?,
+                binding.clone(),
+                wrong
+            )
             .await,
         Err(SupervisionError::Binding)
     ));
@@ -98,14 +130,24 @@ async fn saturated(runtime: &Supervisor<Memory>, user: &Owner, id: &ExecutionId)
     input.limits.max_parts = usize::MAX;
     assert!(matches!(
         runtime
-            .submit(user, request("key", "exact", "other-id")?, input)
+            .submit(
+                user,
+                request("key", "exact", "other-id")?,
+                binding.clone(),
+                input
+            )
             .await,
         Err(SupervisionError::Limits)
     ));
     let outside = owner("different-scope")?;
     assert!(matches!(
         runtime
-            .submit(&outside, request("key", "exact", "foreign")?, prompt)
+            .submit(
+                &outside,
+                request("key", "exact", "foreign")?,
+                binding.clone(),
+                prompt
+            )
             .await,
         Err(SupervisionError::Missing)
     ));
@@ -151,8 +193,8 @@ async fn rejected_start_and_orphan_do_not_issue_or_wait_for_inference() -> Check
     let control = Arc::clone(&provider.control);
     let stop = CancellationToken::new();
     let cap = NonZeroUsize::MIN;
-    let (runtime, worker) =
-        Supervisor::start(db.clone(), provider, &user, cap, cap, stop.clone()).await?;
+    let binding = north_runtime::supervisor::BoundModel::new(Arc::new(provider), [1; 32]);
+    let (runtime, worker) = Supervisor::start(db.clone(), &user, cap, cap, stop.clone()).await?;
     tokio::time::timeout(DEADLINE, async {
         let orphan = request("new", "exact", "orphan")?;
         assert_eq!(
@@ -166,7 +208,12 @@ async fn rejected_start_and_orphan_do_not_issue_or_wait_for_inference() -> Check
                 .await,
             Err(SupervisionError::Unknown)
         ));
-        assert_eq!(runtime.submit(&user, initial, generation()?).await?, id);
+        assert_eq!(
+            runtime
+                .submit(&user, initial, binding.clone(), generation()?)
+                .await?,
+            id
+        );
         assert!(matches!(
             runtime
                 .observations()
@@ -198,12 +245,16 @@ async fn shutdown_between_admission_and_start_cancels_without_send() -> Check {
     let control = Arc::clone(&provider.control);
     let stop = CancellationToken::new();
     let cap = NonZeroUsize::MIN;
-    let (runtime, worker) =
-        Supervisor::start(db.clone(), provider, &user, cap, cap, stop.clone()).await?;
+    let binding = north_runtime::supervisor::BoundModel::new(Arc::new(provider), [1; 32]);
+    let (runtime, worker) = Supervisor::start(db.clone(), &user, cap, cap, stop.clone()).await?;
     let submitter = runtime.clone();
     let caller = user.clone();
     let prompt = generation()?;
-    let submit = tokio::spawn(async move { submitter.submit(&caller, initial, prompt).await });
+    let submit = tokio::spawn(async move {
+        submitter
+            .submit(&caller, initial, binding.clone(), prompt)
+            .await
+    });
     tokio::time::timeout(DEADLINE, async {
         barrier.waiting.notified().await;
         assert_eq!(db.snapshot(&user, &id).await?.state(), State::Admitted);
