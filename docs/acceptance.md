@@ -85,17 +85,24 @@ and live-provider validation are not verified here.
 
 ## Open protocol and operation evidence
 
-At RAEP `b086a9bd4074fc854b6373781d1b818ea224f4bb`,
-`OperationSpec::descriptor` requires an
-`OperationDescriptor` with JSON value schema fields. Typed
-`OperationRegistry::register` generates and overwrites both, but North
-cannot supply a typed metadata object that omits those placeholders. Keep
-the gate open pending a compatible RAEP construction API. Do not add
-North placeholders, dynamic registration or another registry. Then test
-two heterogeneous synthetic typed handlers in one bounded RAEP registry
-through the production binding path: filtered discovery, exact-version
-dispatch, and denial before dispatch for invalid input, wrong resource,
-missing authority and revocation after discovery.
+W12 and W21 remain open. At `c273f506`, reproduce the
+[operation boundary decision](extension-boundary-research.md#experimental-operation-checkpoint)
+on Linux with the [workspace prerequisites](../README.md):
+
+```sh
+cargo test --locked -p north-daemon --bin northd wire::operations::heterogeneous_reads_use_the_daemon_registry -- --exact
+cargo build --locked -p north-daemon -p north-cli
+python3 tests/first_inference.py
+```
+
+Require exactly one matching Rust test to pass. It runs three synthetic
+reads over WebSocket with Memory and fixture grants. Malformed input and
+revocation leave the handler count at three. The real CLI instead discovers
+an empty operation list on the sealed SQLite daemon without opening a session
+or calling the provider. Discovery is not generic CLI invocation. The
+[#34 verification](https://github.com/JeanVydes/North/actions/runs/49429314975)
+passed on `2a46d5b`; it is not a substitute for exact-revision CI and
+independent review of a combined candidate.
 
 North's current volatile RAEP journal, one-shot CLI and storage recovery
 without another provider send do not establish a durable RAEP resume.
