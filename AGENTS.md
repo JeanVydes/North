@@ -4,6 +4,21 @@ Use English for all engineering material: source identifiers, comments and Rustd
 
 Read the [architecture](ARCHITECTURE.md) and the applicable [traceability](docs/traceability.md) row. The English engineering documents state the current contracts; consult the historical sources for provenance and check a conflict against the original source and its later addenda. Document the decision, owner, consumers, rejected alternatives, and evidence. Do not change a shared contract without the orchestrator and an independent reviewer. First identify the existing symbols, owner, consumers, behavioral difference, alternatives, proposed contract, invariants, and cross-cutting impact. Give each delegated agent the relevant sources, this English-only policy, and an explicit ownership boundary. Do not change the Git identity or delegate Git writes. Norte, RAEP, ICR, and Norte Code are read-only references; do not write to those checkouts.
 
+## Reuse existing implementations
+
+Before adding or changing a contract, mechanism, or adapter, inspect existing
+implementations in Norte SDK (native types, tools, and adapters), RAEP
+(identities, lifecycle, protocol, and recovery), ICR (provider knowledge),
+North (supervision, authority, and storage), NorthExtensions (composable
+behavior), and frozen Norte Code #39 at `5d6fb79a` (algorithms, security
+invariants, tests, and known limitations).
+
+In the PR, cite each applicable source by path or symbol and exact revision
+or released version. Record whether you reused, adapted, or rejected it and
+why. Briefly explain which sources do not apply. Reuse implementations by
+dependency when their semantics fit; fix missing guarantees at the owning
+boundary. Never modify a frozen reference.
+
 ## Design and scope
 
 - Search before adding a type, trait, module, feature, crate, utility, command, layer, or dependency. Reuse equivalent semantics, not accidental similarities. Avoid proxies and re-exports that merely hide a boundary.
@@ -30,4 +45,4 @@ Use discriminating tests with independent oracles. Unit tests may use `cfg(test)
 
 Work only in North. Use the configured human Git identity, without overrides or aliases, and the correct GitHub account. Do not add generated `Co-authored-by` trailers or attribute commits to Dot, bots, or invented identities. Preserve legitimate attribution and licensing. Subagents do not commit, push, or merge. Verify the full commit message and identity before committing and the whole range before pushing. Keep future commit messages, pull request titles and bodies, and review text in English. Never rewrite history to change its language.
 
-Use small pull requests, each scoped to a decision or executable increment. Independently review and verify the exact head before merging. No force push, direct writes to `main` except the original bootstrap, permanent dev branch, release, tag, or package publication. Delete branches or worktrees only after verifying their contents are integrated or otherwise preserved.
+Use small pull requests, each scoped to a decision or executable increment. Independently review and verify the exact head before merging. The repository owner must personally review and explicitly approve that exact commit before merge. A new commit requires renewed approval. Record the reviewed revision and the owner's decision; agent review and CI are required evidence, not substitutes for human approval. No force push, direct writes to `main` except the original bootstrap, permanent dev branch, release, tag, or package publication. Delete branches or worktrees only after verifying their contents are integrated or otherwise preserved.
