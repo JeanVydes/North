@@ -225,6 +225,7 @@ async fn assert_observations<S: Store>(
                 .ok_or("expected observation")?,
             observed
         );
+        assert_eq!(observed.0.get().checked_sub(1), Some(after.get()));
         assert_eq!(observed.1, event);
         after = observed.0;
     }

@@ -2,7 +2,7 @@
 
 use std::{
     fs::File,
-    io::{ErrorKind, Read},
+    os::unix::fs::FileExt as _,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -21,7 +21,6 @@ use super::{
 const DDL: &str = include_str!("../schema/sqlite.sql");
 const APP: u32 = 0x4e52_5448;
 const VERSION: u32 = 4;
-const HOT_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 
 fn pool(path: Option<&Path>, readonly: bool) -> DatabaseConnection {
     let opts = SqliteConnectOptions::new()
@@ -91,10 +90,9 @@ async fn attest() -> Result<(), OpenError> {
     .await
 }
 
-fn preflight(path: &Path) -> Result<bool, OpenError> {
+fn check_header(file: &File) -> Result<(), OpenError> {
     let mut header = [0; 100];
-    File::open(path)
-        .and_then(|mut file| file.read_exact(&mut header))
+    file.read_exact_at(&mut header, 0)
         .map_err(|_| OpenError::Format)?;
     if header.get(..16) != Some(b"SQLite format 3\x00")
         || header.get(16..20) != Some(&[16, 0, 1, 1])
@@ -103,25 +101,7 @@ fn preflight(path: &Path) -> Result<bool, OpenError> {
     {
         return Err(OpenError::Format);
     }
-    let mut suffix = path.as_os_str().to_owned();
-    suffix.push("-journal");
-    match File::open(suffix) {
-        Ok(mut journal) => {
-            if journal.metadata().map_err(|_| OpenError::Format)?.len() <= 512 {
-                return Err(OpenError::Format);
-            }
-            let mut magic = [0; 8];
-            journal
-                .read_exact(&mut magic)
-                .map_err(|_| OpenError::Format)?;
-            if magic != HOT_MAGIC {
-                return Err(OpenError::Format);
-            }
-            Ok(true)
-        }
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-        Err(_) => Err(OpenError::Format),
-    }
+    Ok(())
 }
 
 async fn scalar(db: &impl ConnectionTrait, sql: &'static str) -> Result<i64, OpenError> {
@@ -199,9 +179,7 @@ pub(super) async fn provision(path: PathBuf) -> Result<(), OpenError> {
     })
     .await?;
     tokio::task::spawn_blocking(move || {
-        if preflight(&path)? {
-            return Err(OpenError::Format);
-        }
+        check_header(fresh.verify_clean(path.file_name().ok_or(OpenError::Path)?)?)?;
         drop(fresh.seal_after_verified_provision()?);
         Ok(())
     })
@@ -213,9 +191,15 @@ pub(super) async fn open(path: PathBuf) -> Result<(DatabaseConnection, Lease), O
     attest().await?;
     let source = path.clone();
     let (held, hot) = tokio::task::spawn_blocking(move || {
-        let held = lease::claim(&source)?;
+        let (held, journal) = lease::claim(&source)?;
         held.require_seal()?;
-        Ok::<_, OpenError>((held, preflight(&source)?))
+        check_header(held.file())?;
+        let hot = journal
+            .as_ref()
+            .map(|journal| super::rollback::is_hot(held.file(), journal))
+            .transpose()?
+            .unwrap_or(false);
+        Ok::<_, OpenError>((held, hot))
     })
     .await
     .map_err(|_| OpenError::Task)??;

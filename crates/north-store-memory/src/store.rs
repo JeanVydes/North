@@ -194,7 +194,16 @@ impl Store for Memory {
                 if after > e.value.cursor() {
                     return Err(StoreError::Conflict);
                 }
-                Ok(e.events.iter().find(|(cursor, _)| *cursor > after).cloned())
+                if after == e.value.cursor() {
+                    return Ok(None);
+                }
+                // Memory retains every observation, starting at cursor one.
+                let index = usize::try_from(after.get()).map_err(|_| StoreError::Corrupt)?;
+                let event = e.events.get(index).ok_or(StoreError::Corrupt)?;
+                if event.0.get().checked_sub(1) != Some(after.get()) {
+                    return Err(StoreError::Corrupt);
+                }
+                Ok(Some(event.clone()))
             })
         })
     }

@@ -34,30 +34,7 @@ pub(super) async fn durable_capacity(path: std::path::PathBuf) -> Test {
             .recover(id.as_str(), 1, 4096, 1, lease.fencing_token)
             .await?;
         assert_eq!(state.high_water, 0);
-        let reservation = reserve_close(&id)?;
-        assert!(matches!(
-            journal
-                .reserve_operation(&reservation, lease.fencing_token)
-                .await?,
-            raep_ports::DurableAdmission::Fresh
-        ));
-        assert!(
-            journal
-                .remove(id.as_str(), lease.fencing_token)
-                .await
-                .is_err()
-        );
-        store.close(&owner, &id).await?;
-        journal
-            .settle_operation(
-                &reservation.session,
-                &reservation.key,
-                &reservation.fingerprint,
-                &raep_types::Response::Closed(reservation.session.clone()),
-                2,
-                lease.fencing_token,
-            )
-            .await?;
+        close_and_settle(&store, &journal, &owner, &id, lease.fencing_token).await?;
         // Close keeps the original fence until its receipt can settle, but
         // does not permit a fresh attach for the retired session.
         assert!(journal.acquire(id.as_str(), "host", 120_000).await.is_err());
@@ -130,6 +107,33 @@ async fn fill(
             .await,
         Err(StoreError::Limit)
     ));
+    Ok(())
+}
+
+async fn close_and_settle(
+    store: &crate::RelationalStore,
+    journal: &dyn raep_ports::DurableSessionJournal,
+    owner: &Owner,
+    id: &SessionId,
+    token: u64,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let reservation = reserve_close(id)?;
+    assert!(matches!(
+        journal.reserve_operation(&reservation, token).await?,
+        raep_ports::DurableAdmission::Fresh
+    ));
+    assert!(journal.remove(id.as_str(), token).await.is_err());
+    store.close(owner, id).await?;
+    journal
+        .settle_operation(
+            &reservation.session,
+            &reservation.key,
+            &reservation.fingerprint,
+            &raep_types::Response::Closed(reservation.session.clone()),
+            2,
+            token,
+        )
+        .await?;
     Ok(())
 }
 

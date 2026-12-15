@@ -21,10 +21,15 @@ async fn dropped_cancellation_caller_does_not_strand_committed_request() -> Chec
     let control = Arc::clone(&provider.control);
     let stop = CancellationToken::new();
     let cap = NonZeroUsize::MIN;
-    let (runtime, worker) =
-        Supervisor::start(db.clone(), provider, &user, cap, cap, stop.clone()).await?;
+    let binding = north_runtime::supervisor::BoundModel::new(Arc::new(provider), [1; 32]);
+    let (runtime, worker) = Supervisor::start(db.clone(), &user, cap, cap, stop.clone()).await?;
     let result = tokio::time::timeout(DEADLINE, async {
-        assert_eq!(runtime.submit(&user, initial, generation()?).await?, id);
+        assert_eq!(
+            runtime
+                .submit(&user, initial, binding.clone(), generation()?)
+                .await?,
+            id
+        );
         control.entered.notified().await;
         let (caller, target, cancelling) = (user.clone(), id.clone(), runtime.clone());
         let waiter = tokio::spawn(async move { cancelling.cancel(&caller, &target).await });
@@ -73,19 +78,27 @@ async fn cancellation_progresses_during_an_unrelated_admission() -> Check {
     let control = Arc::clone(&provider.control);
     let stop = CancellationToken::new();
     let cap = NonZeroUsize::new(2).ok_or("invalid test capacity")?;
-    let (runtime, worker) =
-        Supervisor::start(db.clone(), provider, &user, cap, cap, stop.clone()).await?;
+    let binding = north_runtime::supervisor::BoundModel::new(Arc::new(provider), [1; 32]);
+    let (runtime, worker) = Supervisor::start(db.clone(), &user, cap, cap, stop.clone()).await?;
 
     let result = tokio::time::timeout(DEADLINE, async {
         // Only the subsequent admission stays paused.
         release.send(())?;
-        assert_eq!(runtime.submit(&user, initial, generation()?).await?, id);
+        assert_eq!(
+            runtime
+                .submit(&user, initial, binding.clone(), generation()?)
+                .await?,
+            id
+        );
         barrier.waiting.notified().await;
         control.entered.notified().await;
         let other = request("other", "exact", "other")?;
         let (second, owner) = (runtime.clone(), user.clone());
         let prompt = generation()?;
-        let waiter = tokio::spawn(async move { second.submit(&owner, other, prompt).await });
+        let waiter =
+            tokio::spawn(
+                async move { second.submit(&owner, other, binding.clone(), prompt).await },
+            );
         barrier.waiting.notified().await;
         let evidence = tokio::time::timeout(Duration::from_secs(2), async {
             runtime.cancel(&user, &id).await?;

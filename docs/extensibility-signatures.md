@@ -163,8 +163,8 @@ A fresh admission can deliver one result through a process-local
 `oneshot` channel after settlement. That channel is not a retention
 store: it supports neither later queries by execution ID, reattachment
 or replay of the value, nor recovery through RAEP or after restart.
-`Copy` and the 256-byte inline limit are provisional implementation
-constraints, not eventual contracts for extension results. Receipts and
+The former `Copy` restriction has been removed. The 256-byte inline limit
+is provisional, not an eventual contract for extension results. Receipts and
 canonical lifecycle observations remain independent of result delivery.
 
 Revoking a capability governs its next protected use. It does not by
@@ -175,10 +175,38 @@ itself cancel an execution; cancellation is a separate lifecycle request.
 An external loop needs the SDK's complete response to execute a tool and
 continue. Giving it a supervisor would also expose unrelated sessions,
 cancellation and observations. Instead, the trusted host uses
-`admit_behavior_with_inference` to bind a non-cloneable `Inference` to one
-parent, owner and optional session. The host validates each effective
-`ModelRequest` and commits to it with a distinct scoped `Submission`.
+the single `admit_behavior` callback. Its borrowed `ParentScope` binds zero
+or more independent, non-cloneable `Inference` grants to one parent, owner
+and optional session. Each grant is sequential; two grants can run concurrently
+within the same inference limit. Only the host sees the binding callback.
+Other capabilities are ordinary typed captures, not new admission variants.
 The consumer neither assigns North identities nor selects records to read.
+
+`Supervisor::start` needs no model. On every inference the host checks
+authority, commits to the exact effective request and scope in `Submission`,
+and supplies a `BoundModel`: the actual SDK port with a non-secret deployment
+digest. This is not a router. The SDK port exposes its native reference but
+not the HTTP profile, so the host must distinguish providers, endpoints,
+wires and policy versions, and check history provenance across deployments.
+A shared model name is not permission to reuse continuity. North rejects
+native tokens unless the selected SDK adapter permits replay unchanged.
+On one sequential grant, a changed deployment also rejects all native
+continuity tokens, even if it presents the same SDK model identity.
+For the first request, independently composed grants, or imported history,
+the trusted host must establish deployment provenance. As in the official
+agent host, bind each current turn to one actual deployment. Never infer
+provenance from the stamped receipt or from an SDK model name.
+Transform or remove incompatible material before fingerprinting, never after.
+
+For receipt matching, `BoundModel::commitment` computes SHA-256 over
+`north:inference:v1`, the fixed 32-byte deployment digest, then the native
+provider ID, model ID and original host fingerprint, each prefixed by its
+two-byte big-endian byte length. A changed binding conflicts on the original
+key, including during saturation. Older unstamped fingerprints do not match.
+Pass an unstamped proposal to submit; reproduce the commitment only for
+receipt lookup, never dispatch to reconstruct an uncertain result.
+[Public consumer coverage](../crates/north-store-memory/tests/supervision/multimodel.rs)
+exercises two simultaneous providers and a model-free behavior.
 
 The ordinary admission queue checks the host's revocation signal before
 entering store admission. Revoking later does not withdraw authorized work
@@ -188,7 +216,7 @@ authority check. Replay never grants read access. Cancellation or exit of
 the parent signals outstanding child work. The supervisor drains it; a
 parent's terminal observation does not prove an external effect stopped.
 
-The new entry point accepts owned results without requiring `Copy`; the
+The single entry point accepts owned results without requiring `Copy`; the
 existing 256-byte inline check cannot bound indirect memory. The trusted
 host and consumer must bound all content, item counts and error payloads.
 A returned computation can contain a typed failure. Check it separately

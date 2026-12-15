@@ -189,16 +189,9 @@ async fn serve_bound<
     let listener = TcpListener::bind(listen).await?;
     let address = listener.local_addr()?;
     let stop = CancellationToken::new();
-    let model = provider.reference().clone();
-    let (supervisor, mut worker) = Supervisor::start(
-        store,
-        provider,
-        &owner,
-        parallelism,
-        recovery_bound,
-        stop.clone(),
-    )
-    .await?;
+    let model = Arc::new(provider);
+    let (supervisor, mut worker) =
+        Supervisor::start(store, &owner, parallelism, recovery_bound, stop.clone()).await?;
     let composition = compose(&supervisor).ok();
     let Some((operations, permits)) = composition else {
         stop.cancel();

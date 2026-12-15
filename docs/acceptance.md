@@ -116,3 +116,41 @@ controller admission primitive is not in North's pin and would order
 only local admission against authority turnover; host authorization,
 effect ownership and durable deduplication remain separate. Do not
 change the pin or extend the wire to unblock this evidence.
+
+## Durable RAEP review candidate
+
+This candidate is for review, not approval to activate durable recovery.
+The daemon's proposed opt-in is tested only on freshly sealed SQLite
+databases. It is off by default. North does not migrate databases or
+switch protocol mode after sessions exist.
+
+The Linux verifier runs the real daemon and official RAEP client with a
+local provider fixture. A prepared submission lacking a host receipt stays
+indeterminate and cannot dispatch. The tested active and completed process
+kill boundaries preserve the stream, exact retained event and execution
+identity without another provider request. These witnesses do not establish
+recovery at every possible process-kill boundary.
+
+Under the sealed SQLite profile, a native hot rollback journal can recover
+through SQLite. A complete pre-sync cold journal is accepted only after its
+records and checksums match the unchanged committed database. SQLite, not
+North, owns any subsequent journal replacement. An empty, torn, malformed
+or unexplained sidecar fails closed without deletion. Abrupt death can
+legitimately leave an incomplete cold file; the current profile cannot
+distinguish that state from an untrusted sidecar. Preserve the database and
+all sidecars for operator investigation. Do not infer that an external effect
+did not occur from an unavailable database.
+
+A committed Close makes the session unavailable for new attachments or work.
+If the daemon dies before recording the RAEP Close response, the positive
+acknowledgment is not recoverable through the current wire path. A later
+attachment refusal does not establish the exact outcome of the original
+invocation. No membership is reopened to recover a response.
+
+The durable adapter allows 32 open and 64 total session resources per
+database. Closed resources retain their journal slot for at least 24 hours
+and are reclaimed on subsequent allocation, not evicted early to create
+room. At the aggregate cap, new sessions can be refused even if no sessions
+are open. An open session is not evicted to make room. Replay is bounded to
+128 events and 4 MiB per session; an unavailable range is not silently
+advanced. PostgreSQL and MySQL conformance are separate hosted gates.

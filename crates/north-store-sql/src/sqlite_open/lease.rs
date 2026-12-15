@@ -30,6 +30,22 @@ pub(super) struct FreshLease {
     parent: File,
 }
 impl FreshLease {
+    pub(super) fn verify_clean(&self, name: &std::ffi::OsStr) -> Result<&File, Denied> {
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let mut sidecar = name.to_owned();
+            sidecar.push(suffix);
+            match rustix::fs::statat(
+                &self.parent,
+                &sidecar,
+                rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+            ) {
+                Err(rustix::io::Errno::NOENT) => (),
+                _ => return Err(Denied::Path),
+            }
+        }
+        Ok(self.lease.file())
+    }
+
     pub(super) fn seal_after_verified_provision(self) -> Result<Lease, Denied> {
         rustix::fs::fsetxattr(
             &self.lease.0,
@@ -44,6 +60,9 @@ impl FreshLease {
     }
 }
 impl Lease {
+    pub(super) fn file(&self) -> &File {
+        &self.0
+    }
     pub(super) fn require_seal(&self) -> Result<(), Denied> {
         let mut actual = [0; 128];
         let n =
@@ -60,17 +79,17 @@ impl Drop for Lease {
     }
 }
 
-pub(super) fn claim(path: &Path) -> Result<Lease, Denied> {
-    let (lease, _) = claim_file(path, false)?;
-    Ok(lease)
+pub(super) fn claim(path: &Path) -> Result<(Lease, Option<File>), Denied> {
+    let (lease, _, journal) = claim_file(path, false)?;
+    Ok((lease, journal))
 }
 
 pub(super) fn provision_exclusive(path: &Path) -> Result<FreshLease, Denied> {
-    let (lease, parent) = claim_file(path, true)?;
+    let (lease, parent, _) = claim_file(path, true)?;
     Ok(FreshLease { lease, parent })
 }
 
-fn claim_file(path: &Path, provision: bool) -> Result<(Lease, File), Denied> {
+fn claim_file(path: &Path, provision: bool) -> Result<(Lease, File, Option<File>), Denied> {
     let leaf = path.file_name().ok_or(Denied::Path)?;
     let parent = path.parent().ok_or(Denied::Path)?;
     let mut ancestors = parent.components();
@@ -140,6 +159,7 @@ fn claim_file(path: &Path, provision: bool) -> Result<(Lease, File), Denied> {
         }
         Err(_) => Err(Denied::Io),
     }?;
+    let mut journal = None;
     for suffix in ["-journal", "-wal", "-shm"] {
         let mut name = leaf.to_os_string();
         name.push(suffix);
@@ -163,6 +183,7 @@ fn claim_file(path: &Path, provision: bool) -> Result<(Lease, File), Denied> {
         {
             return Err(Denied::Path);
         }
+        journal = Some(fd);
     }
-    Ok((lease, dir))
+    Ok((lease, dir, journal))
 }

@@ -6,6 +6,7 @@
 
 mod bootstrap;
 mod lease;
+mod rollback;
 #[cfg(test)]
 mod tests;
 

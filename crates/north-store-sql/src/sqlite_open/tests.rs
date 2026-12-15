@@ -72,7 +72,7 @@ async fn secure_profile_refuses_legacy_and_runs_sealed_fresh_store() -> Test {
             store.verify_journal_mode(true).await,
             Err(StoreError::Conflict)
         ));
-        Ok::<_, StoreError>(id)
+        Ok::<_, StoreError<crate::Error>>(id)
     })
     .await??;
     assert_eq!(result, expected);
@@ -214,11 +214,20 @@ async fn secure_profile_crash_child() -> Test {
     };
     let ready = std::env::var_os("NORTH_SQL_TEST_READY").ok_or("missing child test barrier")?;
     let (db, held) = super::bootstrap::open(path.into()).await?;
-    db.execute_unprepared("PRAGMA cache_size=4; PRAGMA cache_spill=ON")
-        .await?;
+    let cold = std::env::var_os("NORTH_SQL_TEST_COLD").is_some();
+    db.execute_unprepared(if cold {
+        "PRAGMA cache_spill=OFF"
+    } else {
+        "PRAGMA cache_size=4; PRAGMA cache_spill=ON"
+    })
+    .await?;
     let tx = db.begin().await?;
-    tx.execute_unprepared("UPDATE sessions SET closed=1")
-        .await?;
+    tx.execute_unprepared(if cold {
+        "UPDATE raep_capacity SET durable=1 WHERE singleton=1"
+    } else {
+        "UPDATE sessions SET closed=1"
+    })
+    .await?;
     std::fs::write(ready, "spill barrier")?;
     std::future::pending::<()>().await;
     tx.rollback().await?;
@@ -227,4 +236,5 @@ async fn secure_profile_crash_child() -> Test {
     Ok(())
 }
 
+mod cold;
 mod durable;

@@ -1,9 +1,9 @@
 //! A host-bound, non-cloneable generation capability for one admitted behavior.
-use super::{Supervised, SupervisionError, Supervisor, behavior};
+use super::{BoundModel, Supervised, SupervisionError, Supervisor};
 use crate::{Admission, ExecutionId, SessionId, Store, Submission};
 use norte_core::{Accumulated, ModelRequest};
 use tokio::sync::oneshot;
-use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
+use tokio_util::sync::CancellationToken;
 
 pub(super) struct Link {
     pub(super) stop: CancellationToken,
@@ -17,7 +17,8 @@ impl Link {
     }
 }
 
-type BindRequest<E> = Box<dyn FnMut(&ModelRequest) -> Supervised<Submission, E> + Send>;
+type BindRequest<E> =
+    Box<dyn FnMut(&ModelRequest) -> Supervised<(Submission, BoundModel), E> + Send>;
 
 /// Experimental authority to issue sequential calls in the parent's scope.
 /// The consumer cannot supply an execution identifier or read existing work.
@@ -27,6 +28,7 @@ pub struct Inference<S: Store> {
     stop: CancellationToken,
     revoked: CancellationToken,
     request: BindRequest<S::Error>,
+    prior_deployment: Option<[u8; 32]>,
 }
 
 impl<S: Store + Send + Sync + 'static> Inference<S> {
@@ -50,7 +52,7 @@ impl<S: Store + Send + Sync + 'static> Inference<S> {
         generation: ModelRequest,
     ) -> Supervised<(ExecutionId, Accumulated), S::Error> {
         self.check()?;
-        let request = (self.request)(&generation)?;
+        let (request, binding) = (self.request)(&generation)?;
         if request.session() != self.session.as_ref() {
             return Err(SupervisionError::Missing);
         }
@@ -62,69 +64,59 @@ impl<S: Store + Send + Sync + 'static> Inference<S> {
             revoked: self.revoked.clone(),
             output,
         };
+        let deployment = binding.deployment();
         let owner = &self.supervisor.shared.owner;
         let Admission::Fresh(id) = self
             .supervisor
-            .generate(owner, request, generation, Some(link))
+            .generate(
+                owner,
+                request,
+                binding,
+                generation,
+                Some(link),
+                self.prior_deployment,
+            )
             .await?
         else {
             return Err(SupervisionError::Conflict);
         };
+        self.prior_deployment = Some(deployment);
         let value = received.await.map_err(|_| SupervisionError::Unknown)?;
         self.check()?;
         Ok((id, value))
     }
 }
 
-/// Experimental variant of [`super::admit_behavior`] with host-bound inference.
-/// The trusted host must authorize the parent and commit its full identity
-/// as for ordinary behavior admission. For each child, `bind_request` checks
-/// the allowed request, model and limits, binds a distinct request key and
-/// exact effective input fingerprint, and supplies a candidate execution ID.
-/// Both binding callbacks are bounded and effect-free.
-///
-/// Cancelling `revoked` denies future admissions and disclosures, not work
-/// already authorized. Cancelling or exiting the parent stops its children.
-/// The same supervisor drains child tasks; parent settlement is not a join.
-/// The host must bound all owned allocations in the output (including error
-/// payloads). The 256-byte inline limit does not measure indirect storage.
-/// Only a fresh caller gets the single process-local, post-settlement result.
-///
-/// # Errors
-/// Reports the same admission and persistence failures as [`super::admit_behavior`].
-pub async fn admit_behavior_with_inference<S, B, F, E, R>(
-    supervisor: &Supervisor<S>,
-    owner: &crate::Owner,
-    request: Submission,
-    revoked: CancellationToken,
-    bind_request: impl FnMut(&ModelRequest) -> Supervised<Submission, S::Error> + Send + 'static,
-    bind: B,
-) -> Supervised<(Admission, Option<oneshot::Receiver<R>>), S::Error>
-where
-    S: Store + Send + Sync + 'static,
-    B: FnOnce(ExecutionId, WaitForCancellationFutureOwned, Inference<S>) -> Result<F, E>
+/// Borrowed only during fresh binding. Carries the parent's scope and
+/// lifetime, not a model, registry, or administrative access. The trusted
+/// host supplies policy and passes only the resulting narrow grant onward.
+pub struct ParentScope<'a, S: Store> {
+    pub(super) supervisor: &'a Supervisor<S>,
+    pub(super) session: Option<&'a SessionId>,
+    pub(super) stop: &'a CancellationToken,
+}
+
+impl<S: Store> ParentScope<'_, S> {
+    /// Bind one independent sequential grant. Separate grants may run
+    /// concurrently under the same parent and inference capacity. Each call
+    /// must be authorized by the host callback, which commits its exact
+    /// native request and selects a deployment compatible with its history.
+    /// Revocation denies new admissions and disclosures without cancelling
+    /// the behavior. Parent exit cancels children but does not join them.
+    pub fn inference(
+        &self,
+        revoked: CancellationToken,
+        request: impl FnMut(&ModelRequest) -> Supervised<(Submission, BoundModel), S::Error>
         + Send
         + 'static,
-    F: Future<Output = R> + Send + 'static,
-    R: Send + 'static,
-{
-    let session = request.session().cloned();
-    let source = supervisor.clone();
-    behavior::admit(supervisor, owner, request, move |id, token| {
-        let stop = token.child_token();
-        let lifetime = stop.clone().drop_guard();
-        let inference = Inference {
-            supervisor: source,
-            session,
-            stop,
+    ) -> Inference<S> {
+        Inference {
+            supervisor: self.supervisor.clone(),
+            session: self.session.cloned(),
+            stop: self.stop.clone(),
             revoked,
-            request: Box::new(bind_request),
-        };
-        let future = bind(id, token.cancelled_owned(), inference)?;
-        Ok::<_, E>(async move {
-            let _guard = lifetime;
-            future.await
-        })
-    })
-    .await
+            request: Box::new(request),
+            prior_deployment: None,
+        }
+    }
 }

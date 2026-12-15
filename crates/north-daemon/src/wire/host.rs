@@ -1,11 +1,13 @@
 //! Adapt validated protocol requests to the one authenticated runtime owner.
 
 mod keys;
+#[cfg(test)]
+mod tests;
 
 use super::{OperationGate, WireError};
 use keys::{identity, submission};
-use norte::{ModelRef, ModelRequest, StreamLimits};
-use north_runtime::supervisor::{SupervisionError, Supervisor};
+use norte::{Model, ModelRequest, StreamLimits};
+use north_runtime::supervisor::{BoundModel, SupervisionError, Supervisor};
 use north_runtime::{self as domain, Owner, Store};
 use raep_ports::{
     AgentDiscovery, ExecutionControl, InteractionAccess, InvocationContext, ResourceAccess,
@@ -24,7 +26,7 @@ pub(crate) struct Host<S: Store> {
     pub(super) agent: AgentId,
     owner: Owner,
     supervisor: Supervisor<S>,
-    model: ModelRef,
+    model: BoundModel,
     pub(super) gate: Arc<OperationGate>,
     binding_fingerprint: [u8; 32],
 }
@@ -33,7 +35,7 @@ impl<S: Store> Host<S> {
     pub(crate) fn new(
         owner: Owner,
         supervisor: Supervisor<S>,
-        model: ModelRef,
+        model: Arc<dyn Model>,
         binding_fingerprint: [u8; 32],
         gate: Arc<OperationGate>,
     ) -> Result<Self, WireError> {
@@ -46,12 +48,11 @@ impl<S: Store> Host<S> {
             agent: AgentId::new("north").map_err(|_| WireError::InvalidEndpoint)?,
             owner,
             supervisor,
-            model,
+            model: BoundModel::new(model, binding_fingerprint),
             gate,
             binding_fingerprint,
         })
     }
-
     fn enter(&self, principal: &Principal) -> Result<TaskTrackerToken, RuntimeError> {
         if principal != &self.principal {
             return Err(RuntimeError::NotFound);
@@ -90,15 +91,12 @@ pub(super) fn failure<E>(error: &SupervisionError<E>) -> RuntimeError {
         },
     }
 }
-
 fn session_id(id: &SessionId) -> Result<domain::SessionId, RuntimeError> {
     domain::SessionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
 }
-
 pub(super) fn execution_id(id: &ExecutionId) -> Result<domain::ExecutionId, RuntimeError> {
     domain::ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
 }
-
 impl<S: Store + Send + Sync + 'static> AgentDiscovery for Host<S> {
     fn discover<'a>(&'a self, principal: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
         Box::pin(async move {
@@ -221,7 +219,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
             }
             let proposal = submission(ctx, session, &self.binding_fingerprint)?;
             let mut generation = ModelRequest::new(
-                self.model.clone(),
+                self.model.reference().clone(),
                 vec![norte::Message::user(text.as_str())],
             );
             generation.limits = StreamLimits {
@@ -232,7 +230,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
             };
             let id = self
                 .supervisor
-                .submit(&self.owner, proposal, generation)
+                .submit(&self.owner, proposal, self.model.clone(), generation)
                 .await
                 .map_err(|error| failure(&error))?;
             ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
@@ -249,16 +247,24 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
             if ctx.key().resource() != &ResourceRef::Session(session.clone()) {
                 return Err(RuntimeError::NotFound);
             }
-            let request = submission(ctx, session, &self.binding_fingerprint)?;
-            let id = self
+            let proposal = submission(ctx, session, &self.binding_fingerprint)?;
+            let request =
+                self.model
+                    .commitment(&proposal)
+                    .map_err(|_| RuntimeError::OutcomeUnknown {
+                        message: "receipt unavailable".into(),
+                    })?;
+            let Some(id) = self
                 .supervisor
                 .observations()
                 .receipt(&self.owner, &request)
                 .await
                 .map_err(|error| failure(&error))?
-                .ok_or_else(|| RuntimeError::OutcomeUnknown {
+            else {
+                return Err(RuntimeError::OutcomeUnknown {
                     message: "receipt unavailable".into(),
-                })?;
+                });
+            };
             ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
         })
     }

@@ -4,8 +4,6 @@ mod access;
 mod gate;
 mod host;
 mod observe;
-#[cfg(test)]
-mod operations;
 
 use access::Access;
 use axum::{

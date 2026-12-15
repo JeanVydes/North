@@ -6,7 +6,7 @@ use norte_core::{
 use north_runtime::{
     Cursor, ExecutionId, Fingerprint, Observation, Outcome, Owner, PrincipalId, RequestKey,
     ScopeId, Submission,
-    supervisor::{ObservationReader, SupervisionError, Supervisor},
+    supervisor::{BoundModel, ObservationReader, SupervisionError, Supervisor},
 };
 use north_store_memory::Memory;
 use std::{
@@ -102,18 +102,23 @@ async fn production_memory_runs_the_native_supervisor_without_redispatch() -> Ch
     let generation = ModelRequest::new(provider.model.clone(), messages());
     let stop = CancellationToken::new();
     let cap = NonZeroUsize::MIN;
-    let (runtime, worker) =
-        Supervisor::start(Memory::new(), provider, &who, cap, cap, stop.clone()).await?;
+    let binding = BoundModel::new(Arc::new(provider), [1; 32]);
+    let (runtime, worker) = Supervisor::start(Memory::new(), &who, cap, cap, stop.clone()).await?;
 
     let result = tokio::time::timeout(Duration::from_secs(5), async {
         let id = runtime
-            .submit(&who, request("original")?, generation.clone())
+            .submit(
+                &who,
+                request("original")?,
+                binding.clone(),
+                generation.clone(),
+            )
             .await?;
         assert_eq!(id, ExecutionId::new("original")?);
         assert_trace(&runtime.observations(), &who, &id).await?;
         assert_eq!(
             runtime
-                .submit(&who, request("duplicate")?, generation)
+                .submit(&who, request("duplicate")?, binding.clone(), generation)
                 .await?,
             id
         );
@@ -148,9 +153,9 @@ async fn consumer_can_choose_one_follow_up_without_an_implicit_loop() -> Check {
     let stop = CancellationToken::new();
     // Observing a terminal does not imply the worker released its admission slot.
     let capacity = NonZeroUsize::new(2).ok_or("invalid fixture capacity")?;
+    let binding = BoundModel::new(Arc::new(provider), [1; 32]);
     let (runtime, worker) = Supervisor::start(
         Memory::new(),
-        provider,
         &who,
         capacity,
         NonZeroUsize::MIN,
@@ -159,7 +164,7 @@ async fn consumer_can_choose_one_follow_up_without_an_implicit_loop() -> Check {
     .await?;
     let result = tokio::time::timeout(
         Duration::from_secs(5),
-        follow_up(&runtime, &who, model, &calls),
+        follow_up(&runtime, &who, model, &calls, &binding),
     )
     .await;
     stop.cancel();
@@ -174,12 +179,14 @@ async fn follow_up(
     who: &Owner,
     model: ModelRef,
     calls: &AtomicUsize,
+    binding: &BoundModel,
 ) -> Check {
     let reader = runtime.observations();
     let first = runtime
         .submit(
             who,
             request("original")?,
+            binding.clone(),
             ModelRequest::new(model.clone(), messages()),
         )
         .await?;
@@ -193,7 +200,9 @@ async fn follow_up(
             ExecutionId::new("second")?,
         );
         let generation = ModelRequest::new(model, vec![Message::user("follow up after length")]);
-        let second = runtime.submit(who, next, generation).await?;
+        let second = runtime
+            .submit(who, next, binding.clone(), generation)
+            .await?;
         assert_ne!(first, second);
         assert_eq!(
             assert_trace(&reader, who, &second).await?,
@@ -237,3 +246,6 @@ mod behavior;
 
 #[path = "supervision/inference.rs"]
 mod inference;
+
+#[path = "supervision/multimodel.rs"]
+mod multimodel;
