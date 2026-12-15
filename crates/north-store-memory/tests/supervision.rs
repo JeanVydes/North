@@ -38,8 +38,16 @@ impl Model for Provider {
     }
     async fn stream(&self, request: ModelRequest) -> norte_core::Result<ModelStream> {
         assert_eq!(request.model, self.model);
-        assert_eq!(request.messages, messages());
-        self.calls.fetch_add(1, Ordering::SeqCst);
+        let index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if index == 0 {
+            assert_eq!(request.messages, messages());
+        } else {
+            assert_eq!(index, 1);
+            assert_eq!(
+                request.messages,
+                vec![Message::user("follow up after length")]
+            );
+        }
         Ok(Box::pin(futures_util::stream::iter(
             events().into_iter().map(Ok),
         )))
@@ -76,17 +84,22 @@ fn request(id: &str) -> Check<Submission> {
     ))
 }
 
-#[tokio::test]
-async fn production_memory_runs_the_native_supervisor_without_redispatch() -> Check {
+fn fixture() -> Check<(Owner, Provider, Arc<AtomicUsize>)> {
     let who = Owner::new(PrincipalId::new("consumer")?, ScopeId::new("local")?);
     let model = ModelRef::new(ProviderId::new("fixture")?, ModelId::new("native")?);
-    let generation = ModelRequest::new(model.clone(), messages());
     let calls = Arc::new(AtomicUsize::new(0));
     let provider = Provider {
         model,
         calls: Arc::clone(&calls),
         capabilities: GenerationCapabilities::default(),
     };
+    Ok((who, provider, calls))
+}
+
+#[tokio::test]
+async fn production_memory_runs_the_native_supervisor_without_redispatch() -> Check {
+    let (who, provider, calls) = fixture()?;
+    let generation = ModelRequest::new(provider.model.clone(), messages());
     let stop = CancellationToken::new();
     let cap = NonZeroUsize::MIN;
     let (runtime, worker) =
@@ -126,7 +139,76 @@ async fn production_memory_runs_the_native_supervisor_without_redispatch() -> Ch
     Ok(())
 }
 
-async fn assert_trace(reader: &ObservationReader<Memory>, who: &Owner, id: &ExecutionId) -> Check {
+// Same start, model, and finish reason as the one-call case. The consumer
+// alone decides whether to submit one *new* request after settlement.
+#[tokio::test]
+async fn consumer_can_choose_one_follow_up_without_an_implicit_loop() -> Check {
+    let (who, provider, calls) = fixture()?;
+    let model = provider.model.clone();
+    let stop = CancellationToken::new();
+    // Observing a terminal does not imply the worker released its admission slot.
+    let capacity = NonZeroUsize::new(2).ok_or("invalid fixture capacity")?;
+    let (runtime, worker) = Supervisor::start(
+        Memory::new(),
+        provider,
+        &who,
+        capacity,
+        NonZeroUsize::MIN,
+        stop.clone(),
+    )
+    .await?;
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        follow_up(&runtime, &who, model, &calls),
+    )
+    .await;
+    stop.cancel();
+    tokio::time::timeout(Duration::from_secs(5), worker).await???;
+    result??;
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    Ok(())
+}
+
+async fn follow_up(
+    runtime: &Supervisor<Memory>,
+    who: &Owner,
+    model: ModelRef,
+    calls: &AtomicUsize,
+) -> Check {
+    let reader = runtime.observations();
+    let first = runtime
+        .submit(
+            who,
+            request("original")?,
+            ModelRequest::new(model.clone(), messages()),
+        )
+        .await?;
+    let finish = assert_trace(&reader, who, &first).await?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    if finish == FinishReason::Length {
+        let next = Submission::new(
+            None,
+            RequestKey::new("continuation")?,
+            Fingerprint::new("follow-up-after-length")?,
+            ExecutionId::new("second")?,
+        );
+        let generation = ModelRequest::new(model, vec![Message::user("follow up after length")]);
+        let second = runtime.submit(who, next, generation).await?;
+        assert_ne!(first, second);
+        assert_eq!(
+            assert_trace(&reader, who, &second).await?,
+            FinishReason::Length
+        );
+    }
+    Ok(())
+}
+
+async fn assert_trace(
+    reader: &ObservationReader<Memory>,
+    who: &Owner,
+    id: &ExecutionId,
+) -> Check<FinishReason> {
+    let mut finish = None;
     let mut cursor = Cursor::new(0);
     for expected in [Observation::Started]
         .into_iter()
@@ -139,8 +221,13 @@ async fn assert_trace(reader: &ObservationReader<Memory>, who: &Owner, id: &Exec
             .ok_or("missing observation")?;
         assert!(next > cursor);
         assert_eq!(actual, expected);
+        if let Observation::Inference(event) = actual
+            && let StreamEvent::Finish(reason) = *event
+        {
+            finish = Some(reason);
+        }
         cursor = next;
     }
     assert_eq!(reader.next(who, id, cursor).await?, None);
-    Ok(())
+    finish.ok_or_else(|| "missing finish reason".into())
 }
