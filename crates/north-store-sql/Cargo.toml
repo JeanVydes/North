@@ -13,7 +13,7 @@ mysql = ["sea-orm/sqlx-mysql", "sqlx/tls-rustls-ring-native-roots"]
 
 [dependencies]
 north-runtime.workspace = true
-norte-core = { version = "=0.1.0", default-features = false }
+norte-core.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 sea-orm = { version = "=2.0.4", default-features = false, features = ["runtime-tokio"] }

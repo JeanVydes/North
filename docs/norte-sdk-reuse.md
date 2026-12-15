@@ -3,14 +3,14 @@
 **Baseline:** North portable supervisor `7a8326c`, integrated at
 `1f9aa94`; historical North checkpoint `ad068e5`. SDK source:
 [crates.io release 0.1.0, commit 5303862](https://github.com/JeanVydes/Norte/tree/5303862eed36aa4bc142e9e96d5c0244d1ddc1fb).
-Registry package VCS metadata associates the inspected packages with that
+This table records the original source audit; [current SDK source policy](references.md#current-norte-sdk-source) supersedes the original registry requirement. Registry package VCS metadata associates the inspected packages with that
 exact commit. This is an inventory and ownership decision, not permission
 to add dependencies. The [supervision audit](decision-0008-supervision-boundary.md)
 governs where the integration belongs.
 
 | Area | Classification | Decision |
 | --- | --- | --- |
-| [Model, request, and stream](https://github.com/JeanVydes/Norte/tree/5303862/norte-core/src/model) | Reused | Depend on registry `norte-core` without default features. Keep the concrete wire in composition. Use the upstream request, stream, events, and limits directly. |
+| [Model, request, and stream](https://github.com/JeanVydes/Norte/tree/5303862/norte-core/src/model) | Reused | Depend on `norte-core` without default features under the current SDK source policy. Keep the concrete wire in composition. Use the upstream request, stream, events, and limits directly. |
 | [Stream accumulator and accumulated result](https://github.com/JeanVydes/Norte/blob/5303862/norte-core/src/stream/fold/assemble.rs) | Reused for live folding; partial materialization pending | In the pending materialization cut, replay committed native events and use `StreamAccumulator::recover()` for partial output with typed assembly issues. No alternate parser. Recovery does not authorize sending another request, running tools, or claiming settlement. |
 | [Messages, parts, origins, status, finish, and usage](https://github.com/JeanVydes/Norte/tree/5303862/norte-core/src/domain) | Reused in the native path; complete projection pending | Preserve SDK semantics. Inference finish and North execution outcome are distinct. The wire text view is a projection, not the internal model. Persist committed usage; do not reconstruct it from metrics. |
 | [Continuity adapter, tokens, fragments, and replay decisions](https://github.com/JeanVydes/Norte/blob/5303862/norte-core/src/domain/continuity.rs) | Reused for accumulation; persisted binding-aware reconstruction pending | The adapter interprets its opaque state. Check the original effective binding and authority, and do not turn a valid replay decision into permission to dispatch. |
