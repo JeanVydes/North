@@ -120,12 +120,14 @@ impl Profile<'_> {
         &self,
         listener: SocketAddr,
         model: &str,
+        mode: &str,
     ) -> Result<(Running, String), Box<dyn Error>> {
         let config = self.directory.join("northd.json");
         let database = serde_json::to_string(&self.directory.join("north.sqlite"))?;
         let registry = serde_json::to_string(self.registry)?;
         let digest = serde_json::to_string(&self.digest)?;
         let model = serde_json::to_string(model)?;
+        let mode = serde_json::to_string(mode)?;
         let endpoint = self.endpoint;
         // Deliberately author the user's configuration independently of daemon DTOs.
         fs::write(
@@ -139,7 +141,7 @@ impl Profile<'_> {
               "route":"chat/completions","credential_env":"OPENAI_API_KEY",
               "selection":{{"mode":"icr","registry":{registry},"digest":{digest},
                  "request":{{"offering":"openai/gpt-6.3-astra","surface":"openai/chat-completions",
-                   "operation":"generation","conditions":{{"execution":[{{"mode":"stream"}}]}},
+                   "operation":"generation","conditions":{{"execution":[{{"mode":{mode}}}]}},
                    "as_of":"2026-12-14T09:00:00Z"}}
               }}
            }}
@@ -149,10 +151,10 @@ impl Profile<'_> {
         launch(&config)
     }
 
-    fn refused(&self, model: &str, reason: &str) -> Result<(), Box<dyn Error>> {
+    fn refused(&self, model: &str, mode: &str, reason: &str) -> Result<(), Box<dyn Error>> {
         // A premature bind would fail with address-in-use, not the ICR category.
         let occupied = TcpListener::bind("127.0.0.1:0")?;
-        let (mut daemon, first) = self.start(occupied.local_addr()?, model)?;
+        let (mut daemon, first) = self.start(occupied.local_addr()?, model, mode)?;
         assert!(
             first.contains("registry binding rejected") && first.contains(reason),
             "{first}"
@@ -194,16 +196,22 @@ fn locked_registry_controls_real_daemon_before_serving() -> Result<(), Box<dyn E
         digest: Digest::of(b"untrusted revision"),
         endpoint: upstream.local_addr()?,
     };
-    profile.refused("gpt-6.3-astra", "digest or schema")?;
+    profile.refused("gpt-6.3-astra", "stream", "digest or schema")?;
     profile.digest = verified;
-    profile.refused("different-model", "binding identity mismatch")?;
+    profile.refused("different-model", "stream", "binding identity mismatch")?;
+    profile.refused(
+        "gpt-6.3-astra",
+        "unary",
+        "required capability is unsupported",
+    )?;
+    assert!(matches!(upstream.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     let provisioned = Command::new(env!("CARGO_BIN_EXE_northd"))
         .env_clear()
         .arg("--provision-sqlite")
         .arg(directory.join("north.sqlite"))
         .status()?;
     assert!(provisioned.success());
-    let (mut daemon, first) = profile.start("127.0.0.1:0".parse()?, "gpt-6.3-astra")?;
+    let (mut daemon, first) = profile.start("127.0.0.1:0".parse()?, "gpt-6.3-astra", "stream")?;
     let address: SocketAddr = first
         .trim()
         .strip_prefix("northd: ready http://")
