@@ -1,22 +1,51 @@
 //! Typed embedded work. Type erasure ends at the existing dispatch queue.
 
 use super::{ParentScope, Supervised, SupervisionError, Supervisor, Work};
-use crate::{Admission, ExecutionId, Outcome, Owner, Store, Submission};
+use crate::{
+    Admission, Change, EncodedResult, ExecutionId, Outcome, Owner, Snapshot, State, Store,
+    Submission,
+};
 use futures_util::{FutureExt, future::BoxFuture};
-use std::{future::Future, panic::AssertUnwindSafe};
+use std::{cell::OnceCell, future::Future, panic::AssertUnwindSafe};
 use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
+pub(super) enum Terminal {
+    Outcome(Outcome),
+    Retained(EncodedResult),
+}
+
+impl Terminal {
+    pub(super) fn change(&self, prior: &Snapshot) -> Change {
+        match self {
+            Self::Outcome(outcome) => Change::Settle(*outcome),
+            Self::Retained(_) if prior.state() == State::Cancelling => {
+                Change::Settle(Outcome::Indeterminate)
+            }
+            Self::Retained(result) => {
+                if super::retained_result::now_unix_millis()
+                    .is_some_and(|now| now < result.expires_at_unix_millis().get())
+                {
+                    Change::CompleteWithResult(result.clone())
+                } else {
+                    Change::Settle(Outcome::Failed)
+                }
+            }
+        }
+    }
+}
+
 pub(super) type Deliver = Box<dyn FnOnce() + Send>;
 pub(super) type Body = Box<
-    dyn FnOnce(ExecutionId, CancellationToken) -> BoxFuture<'static, (Outcome, Option<Deliver>)>
+    dyn FnOnce(ExecutionId, CancellationToken) -> BoxFuture<'static, (Terminal, Option<Deliver>)>
         + Send,
 >;
 
 /// Admit a trusted host's typed behavior under the existing execution lifecycle.
 ///
 /// **Experimental:** this embedding interface is not stable. The daemon
-/// does not expose it. No public extension ABI or durable result is implied.
+/// does not expose it. A result persists only when the trusted host opts in
+/// during binding and the backend supports atomic retained settlement.
 ///
 /// The host authorizes admission first. As for [`Supervisor::submit`], the host
 /// must commit to the exact request in its fingerprint, including execution
@@ -38,7 +67,7 @@ pub(super) type Body = Box<
 /// result of at most 256 bytes. The trusted host must bound all indirect
 /// resources, including errors. This is not a heap bound. The value is sent only after successful
 /// settlement. Dropping the receiver does not cancel work. Disconnect, replay
-/// or restart cannot recover this value. A closed channel is not a status;
+/// or restart cannot recover this channel value. A closed channel is not a status;
 /// read the committed observations independently.
 ///
 /// # Errors
@@ -69,31 +98,36 @@ where
         Box::pin(async move {
             let children = token.child_token();
             let _lifetime = children.clone().drop_guard();
+            let retention = OnceCell::new();
             let scope = ParentScope {
                 supervisor: &source,
                 session: session.as_ref(),
                 stop: &children,
+                retention: &retention,
             };
             let Ok(future) = bind(id, token.clone().cancelled_owned(), scope) else {
-                return (Outcome::Failed, None);
+                return (Terminal::Outcome(Outcome::Failed), None);
             };
             if token.is_cancelled() {
-                return (Outcome::Cancelled, None);
+                return (Terminal::Outcome(Outcome::Cancelled), None);
             }
             // Cancelling a parent can wake a child and make the body ready in
             // the same poll. Never turn that interruption into a success.
             let value = tokio::select! {
                 biased;
-                () = token.cancelled() => return (Outcome::Indeterminate, None),
+                () = token.cancelled() => return (Terminal::Outcome(Outcome::Indeterminate), None),
                 result = future => result,
             };
             if token.is_cancelled() {
-                return (Outcome::Indeterminate, None);
+                return (Terminal::Outcome(Outcome::Indeterminate), None);
             }
+            let Some(change) = completion(retention.into_inner()) else {
+                return (Terminal::Outcome(Outcome::Failed), None);
+            };
             let send: Deliver = Box::new(move || {
                 let _ = sender.send(value);
             });
-            (Outcome::Completed, Some(send))
+            (change, Some(send))
         })
     });
     let admission = supervisor
@@ -107,9 +141,17 @@ pub(super) async fn execute(
     body: Body,
     id: ExecutionId,
     stop: &CancellationToken,
-) -> (Outcome, Option<Deliver>) {
+) -> (Terminal, Option<Deliver>) {
     AssertUnwindSafe(async { body(id, stop.clone()).await })
         .catch_unwind()
         .await
-        .unwrap_or((Outcome::Indeterminate, None))
+        .unwrap_or((Terminal::Outcome(Outcome::Indeterminate), None))
+}
+
+fn completion(slot: Option<oneshot::Receiver<EncodedResult>>) -> Option<Terminal> {
+    let Some(mut slot) = slot else {
+        return Some(Terminal::Outcome(Outcome::Completed));
+    };
+    let result = slot.try_recv().ok()?;
+    Some(Terminal::Retained(result))
 }

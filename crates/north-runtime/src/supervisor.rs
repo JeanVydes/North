@@ -7,10 +7,12 @@ mod dispatcher;
 mod execution;
 mod inference;
 mod observe;
+mod retained_result;
 pub use behavior::admit_behavior;
 pub use binding::BoundModel;
 pub use inference::{Inference, ParentScope};
 pub use observe::ObservationReader;
+pub use retained_result::{ResultSender, RetainedReader, StageError};
 
 use crate::{
     Admission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store, StoreError,

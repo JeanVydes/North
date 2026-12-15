@@ -186,6 +186,9 @@ pub trait Store {
 
     /// Check scope and expected revision, apply [`Snapshot::advance`], and
     /// commit state and observation atomically before returning success.
+    /// Accept a completion with a result only from Active and commit its payload
+    /// in that same mutation or reject the entire change. Apply the ordinary Completed transition to
+    /// the snapshot only when committing the extracted payload atomically.
     ///
     /// # Errors
     /// Reject stale or illegal changes; never dispatch on backend error.

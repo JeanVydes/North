@@ -6,8 +6,8 @@ const MAX_SESSIONS: usize = 128;
 const MAX_EXECUTIONS: usize = 128;
 
 use north_runtime::{
-    Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, SessionId, Snapshot,
-    StoreError, Stored, Submission,
+    Cursor, EncodedResult, ExecutionId, Fingerprint, Observation, Owner, RequestKey, SessionId,
+    Snapshot, StoreError, Stored, Submission,
 };
 use std::{
     convert::Infallible,
@@ -63,6 +63,7 @@ struct Record {
     events: Vec<(Cursor, Observation)>,
     native_bytes: usize,
     native_count: usize,
+    result: Option<EncodedResult>,
 }
 
 fn lock<T>(value: &Mutex<T>) -> ResultOf<MutexGuard<'_, T>> {

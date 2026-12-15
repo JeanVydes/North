@@ -2,8 +2,9 @@
 use std::{convert::Infallible, num::NonZeroUsize};
 
 use north_runtime::{
-    Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
-    SessionId, Snapshot, State, Store, StoreError, Submission,
+    Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Outcome, Owner, RequestKey,
+    RetainedResultStore, RetainedStatus, Revision, SessionId, Snapshot, State, Store, StoreError,
+    Submission,
 };
 
 use super::{MAX_EXECUTIONS, MAX_SESSIONS, Memory, Record, ResultOf, Session, codec, lock};
@@ -144,6 +145,7 @@ impl Store for Memory {
                 events: Vec::new(),
                 native_bytes: 0,
                 native_count: 0,
+                result: None,
             });
             Ok(Admission::Fresh(request.execution().clone()))
         })
@@ -172,6 +174,15 @@ impl Store for Memory {
             if e.value.revision() != expected {
                 return Err(StoreError::Conflict);
             }
+            let (change, result) = match change {
+                Change::CompleteWithResult(value) => {
+                    if e.value.state() != State::Active {
+                        return Err(StoreError::Conflict);
+                    }
+                    (Change::Settle(Outcome::Completed), Some(value))
+                }
+                other => (other, None),
+            };
             let (change, bytes, count) = codec::prepare(e, change)?;
             let (next, event) = e.value.advance(change).map_err(|_| StoreError::Conflict)?;
             if let Some(event) = event {
@@ -180,6 +191,7 @@ impl Store for Memory {
             e.value = next.clone();
             e.native_bytes = bytes;
             e.native_count = count;
+            e.result = result;
             Ok(next)
         })
     }
@@ -225,6 +237,42 @@ impl Store for Memory {
                 pending.push((e.id.clone(), e.value.clone()));
             }
             Ok(pending)
+        })
+    }
+}
+
+impl RetainedResultStore for Memory {
+    type Error = Infallible;
+
+    fn read_retained(
+        &self,
+        owner: &Owner,
+        session: Option<&SessionId>,
+        id: &ExecutionId,
+        as_of_unix_millis: u64,
+    ) -> impl std::future::Future<Output = ResultOf<RetainedStatus>> + Send {
+        on_poll(move || {
+            let state = lock(&self.state)?;
+            if session.is_some_and(|session| !state.contains(owner, session)) {
+                return Err(StoreError::Missing);
+            }
+            let record = state
+                .executions
+                .iter()
+                .find(|e| &e.owner == owner && e.session.as_ref() == session && &e.id == id)
+                .ok_or(StoreError::Missing)?;
+            match (&record.result, record.value.state()) {
+                (None, State::Terminal(_)) => Ok(RetainedStatus::Absent),
+                (None, _) => Ok(RetainedStatus::Pending),
+                (Some(value), State::Terminal(Outcome::Completed)) => {
+                    if as_of_unix_millis >= value.expires_at_unix_millis().get() {
+                        Ok(RetainedStatus::Expired)
+                    } else {
+                        Ok(RetainedStatus::Ready(value.clone()))
+                    }
+                }
+                (Some(_), _) => Err(StoreError::Corrupt),
+            }
         })
     }
 }

@@ -11,6 +11,9 @@ pub enum InvalidInput {
     /// The persisted revision, observation cursor and lifecycle disagree.
     #[error("incoherent execution snapshot")]
     Snapshot,
+    /// Encoded result exceeds the retention ceiling.
+    #[error("encoded result exceeds retention limit")]
+    ResultSize,
 }
 
 fn identity(value: &str) -> Result<(), InvalidInput> {
@@ -86,6 +89,11 @@ bounded!(
 bounded!(
     Fingerprint,
     "Host-computed commitment to the exact request semantics.",
+    identity
+);
+bounded!(
+    ResultContract,
+    "Versioned encoding identity of an application result.",
     identity
 );
 /// Identity of a storage partition, not a grant or a bearer credential.

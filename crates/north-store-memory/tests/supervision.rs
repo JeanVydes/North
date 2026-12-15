@@ -246,6 +246,8 @@ mod behavior;
 
 #[path = "supervision/inference.rs"]
 mod inference;
+#[path = "supervision/retained_completion.rs"]
+mod retained_completion;
 
 #[path = "supervision/multimodel.rs"]
 mod multimodel;

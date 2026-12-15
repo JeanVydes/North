@@ -94,6 +94,7 @@ pub struct ParentScope<'a, S: Store> {
     pub(super) supervisor: &'a Supervisor<S>,
     pub(super) session: Option<&'a SessionId>,
     pub(super) stop: &'a CancellationToken,
+    pub(super) retention: &'a std::cell::OnceCell<oneshot::Receiver<crate::EncodedResult>>,
 }
 
 impl<S: Store> ParentScope<'_, S> {
@@ -118,5 +119,29 @@ impl<S: Store> ParentScope<'_, S> {
             request: Box::new(request),
             prior_deployment: None,
         }
+    }
+}
+
+impl<S: Store + crate::RetainedResultStore> ParentScope<'_, S> {
+    /// Opt in once during fresh trusted binding. Stage the encoded value in the
+    /// body before returning. Missing or already expired data fails completion.
+    /// Staging does not settle, disclose, or grant permission to read.
+    ///
+    /// # Errors
+    /// Rejects a second retention request for the same behavior.
+    pub fn retain_result(
+        &self,
+        contract: crate::ResultContract,
+        expires_at: std::num::NonZeroU64,
+    ) -> Supervised<super::ResultSender, <S as Store>::Error> {
+        let (sender, receiver) = oneshot::channel();
+        self.retention
+            .set(receiver)
+            .map_err(|_| SupervisionError::Conflict)?;
+        Ok(super::ResultSender {
+            sender,
+            contract,
+            expires_at,
+        })
     }
 }

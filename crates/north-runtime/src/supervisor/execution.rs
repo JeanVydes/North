@@ -1,13 +1,13 @@
 //! Reserve one attempt, run its authorized body and commit the outcome.
 
-use crate::{Change, ExecutionId, Outcome, Owner, State, Store, StoreError};
+use crate::{Change, ExecutionId, Outcome, Owner, Snapshot, State, Store, StoreError};
 use futures_util::StreamExt;
 use norte_core::{Accumulated, FinishReason, Model, ModelRequest, StreamAccumulator, StreamEvent};
 use std::{sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
-use super::{Shared, Supervised, SupervisionError, Work, store_error};
+use super::{Shared, Supervised, SupervisionError, Work, behavior::Terminal, store_error};
 
 const MAX_EVENTS: usize = 16_384;
 const MAX_GENERATION_TIME: Duration = Duration::from_secs(120);
@@ -31,17 +31,19 @@ pub(super) async fn run<S: Store + Send + Sync + 'static>(
         Work::Generation(binding, request, _) => {
             generation(shared, binding.port.as_ref(), owner, id, *request, stop)
                 .await
-                .map(|(outcome, output)| (outcome, None, output))
+                .map(|(outcome, output)| (Terminal::Outcome(outcome), None, output))
         }
         Work::Behavior(body) => {
-            let (outcome, deliver) = super::behavior::execute(body, id.clone(), stop).await;
-            Ok((outcome, deliver, None))
+            let (change, deliver) = super::behavior::execute(body, id.clone(), stop).await;
+            Ok((change, deliver, None))
         }
     };
     match completion {
-        Ok((outcome, deliver, output)) => {
-            settle(shared, owner, id, outcome).await?;
-            if let Some(send) = deliver {
+        Ok((terminal, deliver, output)) => {
+            let committed = change(shared, owner, id, move |prior| terminal.change(prior)).await?;
+            if committed.state() == State::Terminal(Outcome::Completed)
+                && let Some(send) = deliver
+            {
                 send();
             }
             Ok(output)
@@ -182,10 +184,11 @@ async fn record<S: Store + Send + Sync + 'static>(
     id: &ExecutionId,
     event: StreamEvent,
 ) -> Supervised<(), S::Error> {
-    change(shared, owner, id, move || {
+    change(shared, owner, id, move |_| {
         Change::Observe(Box::new(event.clone()))
     })
     .await
+    .map(drop)
 }
 
 async fn settle<S: Store + Send + Sync + 'static>(
@@ -194,15 +197,17 @@ async fn settle<S: Store + Send + Sync + 'static>(
     id: &ExecutionId,
     outcome: Outcome,
 ) -> Supervised<(), S::Error> {
-    change(shared, owner, id, move || Change::Settle(outcome)).await
+    change(shared, owner, id, move |_| Change::Settle(outcome))
+        .await
+        .map(drop)
 }
 
 async fn change<S: Store + Send + Sync + 'static>(
     shared: &Arc<Shared<S>>,
     owner: &Owner,
     id: &ExecutionId,
-    make: impl Fn() -> Change + Send + 'static,
-) -> Supervised<(), S::Error> {
+    make: impl Fn(&Snapshot) -> Change + Send + 'static,
+) -> Supervised<Snapshot, S::Error> {
     for _ in 0..3 {
         let current = shared
             .store
@@ -211,12 +216,12 @@ async fn change<S: Store + Send + Sync + 'static>(
             .map_err(store_error)?;
         match shared
             .store
-            .change(owner, id, current.revision(), make())
+            .change(owner, id, current.revision(), make(&current))
             .await
         {
-            Ok(_) => {
+            Ok(committed) => {
                 shared.changed.notify_waiters();
-                return Ok(());
+                return Ok(committed);
             }
             Err(StoreError::Conflict) => (),
             Err(error) => return Err(store_error(error)),
