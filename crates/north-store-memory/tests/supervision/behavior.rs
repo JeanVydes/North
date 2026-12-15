@@ -284,3 +284,9 @@ async fn full_table() -> Check {
 
 #[path = "remote.rs"]
 mod remote;
+
+#[path = "capability.rs"]
+mod capability;
+
+#[path = "continuation.rs"]
+mod continuation;

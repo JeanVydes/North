@@ -12,6 +12,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]
+norte-testing = { version = "=0.1.0", default-features = false }
 axum.workspace = true
 raep-client.workspace = true
 raep-conformance.workspace = true

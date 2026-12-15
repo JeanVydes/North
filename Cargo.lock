@@ -1431,6 +1431,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "norte-testing"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cdbafc701a92a896ab4db74eeeffd5a0d109d05321860bae24e3c0b29f08382e"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "norte-core",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "norte-types"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1509,6 +1523,7 @@ dependencies = [
  "axum",
  "futures-util",
  "norte-core",
+ "norte-testing",
  "north-runtime",
  "raep-client",
  "raep-conformance",
