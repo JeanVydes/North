@@ -8,7 +8,7 @@ import tomllib
 
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 NORTE_REV = "0.1.0"
-RAEP_REV = "b086a9bd4074fc854b6373781d1b818ea224f4bb"
+RAEP_REV = "666c7e07b2dfebaeeb3f2cefde3b19824d89a81e"
 ICR_REV = "5d4c7980015c3b5730c408bcea0feebfc9ebddf2"
 RAEP_SOURCE = f"git+https://github.com/JeanVydes/RAEP?rev={RAEP_REV}#{RAEP_REV}"
 ICR_SOURCE = f"git+https://github.com/JeanVydes/ICR?rev={ICR_REV}#{ICR_REV}"
