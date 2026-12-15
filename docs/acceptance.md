@@ -22,7 +22,7 @@ Tie each result to an exact commit, a reproducible command, the platform, versio
 | W16 | Full integration: build, streaming, ICR, operations, security, recovery, shutdown, and installation. | Complete matrix and independent review at the exact SHA; a dynamic runner does not replace the composition root. |
 | W17 | Reproducible performance measurements: separate authentication, admission, storage, projection, and delivery from provider latency. | Cold and warm runs; p50/p95/p99, rates, bytes, memory, and active work under saturation; record fixtures, platform, and limits. Do not present a microbenchmark as an end-to-end improvement. |
 | W18 | Public documentation and verifiable examples; configuration, schemas, and help derived from contracts. | Executed Rustdoc examples, clean regeneration, valid links, and a clear distinction between requirements and implementation. |
-| W19 | Git, identity, and merge hygiene: complete messages and unmodified human identity. | Verify author and committer, staged message, and all commits; exact-SHA review and CI, merge and post-merge CI, and safe cleanup within North only. |
+| W19 | Git, identity, and merge hygiene: complete messages and unmodified human identity. | Verify author, committer, staged message and full range. Follow the [mandatory procedure](#w19-review-and-integration) within North only. |
 | W20 | Single verification and CI entry point; Cargo lints, versions, lockfile, licenses, sources, and distribution. | Formatting, Clippy, tests, docs, no-default-features, MSRV, cargo-deny, cargo-machete, clean installation, and graph checks; exact-SHA CI and negative fixtures. |
 | W21 | Generic-first without North-owned dynamic JSON or round-trips for known types. | Positive: consumer without Serde and a third operation without core or CLI changes. Compile-fail for incompatible IDs or input types; lints catch macros, aliases, and inferred JSON. Invalid DTOs or oversize payloads fail before effects. Rustdoc and review of the exact adapter allowlists. |
 | W22 | Async ownership and effective limits. | Tests for bytes, items, traversal, time, concurrency, backpressure, and scope isolation; task joins and monotonic deadlines. |
@@ -116,3 +116,82 @@ controller admission primitive is not in North's pin and would order
 only local admission against authority turnover; host authorization,
 effect ownership and durable deduplication remain separate. Do not
 change the pin or extend the wire to unblock this evidence.
+
+## W19 review and integration
+
+Apply permanent mandate §§19, 21 and 27 and annex N, P, Q and T. Jean's
+15 December 2026 directives (UTC−05:00) assign global acceptance to both
+reviewers at 09:00 and delegate merge decisions to both at 09:02. The latter
+supersedes **only** the personal review and approval requirement at steps
+8–9 of §21 (including N05 and Q). The original sequence remains mandatory.
+Neither delegation authorizes publication, releases, tags, history rewrites,
+deletion or other irreversible actions outside the approved merge. Those
+require Jean's explicit authorization. Never bypass repository protections,
+push directly to main, or infer permission from silence, ambiguous replies,
+permission to start, urgency, small scope, documentation changes or green CI.
+
+### Required sequence
+
+1. Investigate existing implementations under the [reuse policy](../AGENTS.md#reuse-existing-implementations).
+   Audit main, relevant branches and PRs, shared contracts and real consumers.
+2. Settle the design before implementation. A GPT-6.3 Astra decision-maker
+   determines ownership, contracts, alternatives and invariants. A separate
+   GPT-6.3 Astra lead auditor independently challenges those decisions.
+   Resolve disagreements with evidence before proceeding.
+3. A different GPT-6.3 Astra specialist implements. Manager coordinates and
+   does not implement. Neither reviewer may be an implementer.
+4. Obtain independent technical review from both reviewers for every exact
+   commit introduced by the PR and separately for the complete final PR
+   head against its effective base. Verify actual composition, including
+   dependent changes; isolated checks do not prove integration.
+5. Correct findings and repeat the affected steps until both reviewers
+   explicitly approve each commit and the final composition. Record separate
+   verdicts with reviewer, scope, evidence and full SHA. Changed commits need
+   fresh approvals; unchanged ancestors retain theirs. A changed head or
+   effective base invalidates composition approvals, CI evidence and merge votes.
+6. Manager audits the corrected candidate, integrated behavior, dependencies
+   and outstanding findings. Return defects to the responsible specialist.
+7. Require passing CI for the exact final head and verify the tested
+   composition against the current base. Never weaken checks.
+8. Present the PR for review with the exact head and base, approvals, CI,
+   evidence and limitations. Under the delegation, submit this packet to
+   both reviewers instead of waiting for Jean's personal review.
+9. Obtain two independent explicit **merge** votes for the same PR, exact
+   head and reviewed base in place of Jean's former individual approval.
+   Technical approval is not a merge vote. If either reviewer is unavailable
+   or withholds approval, report and block this integration. Neither Manager,
+   another model, the author nor CI may supply a missing decision.
+10. Manager executes the approved merge only after rechecking both votes,
+    exact revisions, CI and repository controls. Stop on drift.
+11. Verify CI on the exact resulting main SHA and verify the integrated
+    guarantees through their consumers. Investigate regressions before closure.
+12. Update the inventory with evidence and account for residual work. Clean
+    up only authorized, verified North artifacts. Preserve branches, worktrees
+    and unique evidence unless preservation is proven and removal authorized.
+
+### Cumulative audit and closure
+
+Track previous findings, fixes, regressions, shared contracts, dependencies,
+pending integrations, unverified guarantees, architecture decisions and debt.
+Recheck existing findings rather than reporting them as new. Distinguish
+defects, risks, proposals and insufficient evidence. Assign each finding one
+of seven statuses, separate from the six gate states above: **resolved and
+verified**, **partially resolved**, **pending**, **blocked**, **regression**,
+**insufficient evidence**, or **not applicable with justification**.
+Reports, documentation, a merge or passing CI alone never resolve a finding.
+
+For each stable obligation ID record source, scope, status, causal dependencies,
+responsible agent, implementation or decision, verifiable evidence, findings,
+acceptance criteria, applicable exact SHA, independent reviews and outstanding
+authorization. Add IDs without repurposing old ones. Prove equivalence for
+duplicates, cite revocations, justify exclusions and demonstrate blockers.
+Keep independent work moving during reviews, reporting and local blocks.
+Recover interrupted assignments and reassign available specialists to real
+independent work; distinguish assigned from running. Do not manufacture work.
+Both reviewers must independently assess every ID and explicitly approve
+global completion. Neither a PR approval nor Manager can close the mandate.
+
+Report functional parity (excluding the TUI), architecture maturity, code
+quality, security, performance, integration and guarantee coverage separately.
+Prerequisites are not delivered functionality. Any percentage requires a
+verifiable inventory, denominator, weights, acceptance criteria and evidence.
