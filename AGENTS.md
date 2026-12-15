@@ -45,4 +45,24 @@ Use discriminating tests with independent oracles. Unit tests may use `cfg(test)
 
 Work only in North. Use the configured human Git identity, without overrides or aliases, and the correct GitHub account. Do not add generated `Co-authored-by` trailers or attribute commits to Dot, bots, or invented identities. Preserve legitimate attribution and licensing. Subagents do not commit, push, or merge. Verify the full commit message and identity before committing and the whole range before pushing. Keep future commit messages, pull request titles and bodies, and review text in English. Never rewrite history to change its language.
 
-Use small pull requests, each scoped to a decision or executable increment. Independently review and verify the exact head before merging. The repository owner must personally review and explicitly approve that exact commit before merge. A new commit requires renewed approval. Record the reviewed revision and the owner's decision; agent review and CI are required evidence, not substitutes for human approval. No force push, direct writes to `main` except the original bootstrap, permanent dev branch, release, tag, or package publication. Delete branches or worktrees only after verifying their contents are integrated or otherwise preserved.
+Use small pull requests, each scoped to a decision or executable increment.
+Do not force push, write directly to `main`, create a permanent dev branch,
+or publish releases, tags, or packages. Delete branches or worktrees only
+after verifying their contents are integrated or otherwise preserved.
+
+For every exact commit introduced by a pull request, record two separate
+explicit technical approvals: one from a GPT-6.3 Astra architecture
+decision-maker and one from an independent GPT-6.3 Astra lead auditor. The
+implementer cannot fill either role, and the reviewers must be distinct.
+If either is unavailable, stop and report the blocker; another model, CI,
+or the author's assessment cannot substitute. A changed commit needs both
+approvals again; unchanged ancestors retain their recorded approvals.
+
+Both reviewers must also explicitly review the complete change at the exact
+final PR head, including how its commits compose. Present that head, the
+technical approvals, and passing CI for that head to Jean. Only Jean may
+approve the PR and merge it, after explicitly approving that exact head.
+Any new head requires renewed review of the complete change, passing CI,
+and renewed human approval. Technical approval and CI are not PR approval
+or merge authority. Record every decision against the exact reviewed SHA.
+Never infer approval from silence, prior authorization, or passing checks.
