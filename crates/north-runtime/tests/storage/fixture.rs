@@ -1,8 +1,8 @@
 //! Public Store implementation for deterministic runtime fault injection.
 use super::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Infallible, Memory, NonZeroUsize,
-    Observation, Ordering, Owner, Record, RequestKey, ResultOf, Revision, Session, SessionId,
-    Snapshot, State, Store, StoreError, Submission, lock,
+    Observation, Ordering, Owner, Record, RequestKey, ResultOf, ResultRejection, Revision, Session,
+    SessionId, Snapshot, State, Store, StoreError, Submission, lock,
 };
 fn on_poll<T, F>(operation: F) -> impl std::future::Future<Output = ResultOf<T>> + Send
 where
@@ -155,6 +155,14 @@ impl Store for Memory {
             && let Some(wait) = &self.before_result
         {
             wait.pause().await?;
+        }
+        if matches!(&change, Change::CompleteWithResult(_))
+            && let Some(rejection) = self.result_rejection
+        {
+            return Err(match rejection {
+                ResultRejection::Capacity => StoreError::ResultCapacity,
+                ResultRejection::OtherLimit => StoreError::Limit,
+            });
         }
         let (next, cancelling) = {
             let mut state = lock(&self.state)?;

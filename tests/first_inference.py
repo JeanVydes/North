@@ -161,7 +161,7 @@ def usage_row(db):
         rows = audit.execute(query).fetchall()
         if rows:
             assert audit.execute("PRAGMA application_id").fetchone() == (0x4E525448,)
-            assert audit.execute("PRAGMA user_version").fetchone() == (3,)
+            assert audit.execute("PRAGMA user_version").fetchone() == (4,)
             assert isinstance(rows[0][0], bytes)
             assert rows[0][4] is None or isinstance(rows[0][4], bytes)
     if rows:
@@ -500,7 +500,7 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
             with sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True) as audit:
                 assert audit.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                 assert audit.execute("PRAGMA application_id").fetchone() == (0x4E525448,)
-                assert audit.execute("PRAGMA user_version").fetchone() == (3,)
+                assert audit.execute("PRAGMA user_version").fetchone() == (4,)
                 assert audit.execute("""
                     SELECT principal,scope,typeof(session),state,typeof(usage_payload)
                     FROM executions WHERE state='completed'

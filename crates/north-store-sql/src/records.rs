@@ -134,6 +134,13 @@ pub(super) async fn change(
     if prior.revision() != expected {
         return Err(StoreError::Conflict);
     }
+    let (operation, result) = match operation {
+        Change::CompleteWithResult(result) if prior.state() == State::Active => {
+            (Change::Settle(Outcome::Completed), Some(result))
+        }
+        Change::CompleteWithResult(_) => return Err(StoreError::Conflict),
+        other => (other, None),
+    };
     let encoded = match &operation {
         Change::Observe(event) => {
             if !matches!(prior.state(), State::Active | State::Cancelling) {
@@ -145,6 +152,17 @@ pub(super) async fn change(
     };
     let (updated, event) = prior.advance(operation).map_err(|_| StoreError::Conflict)?;
     compare_and_swap(&tx, owner, id, expected, &updated).await?;
+    if let Some(result) = result.as_ref() {
+        match crate::retained::commit(&tx, owner, id, result).await {
+            Err(StoreError::ResultCapacity) => {
+                // A terminal fallback is safe only after the earlier CAS,
+                // expiry cleanup and attempted retention all rolled back.
+                tx.rollback().await.map_err(database)?;
+                return Err(StoreError::ResultCapacity);
+            }
+            outcome => outcome?,
+        }
+    }
     if let Some(event) = event.as_ref() {
         crate::observe::append(&tx, owner, id, updated.cursor(), event, encoded).await?;
     }

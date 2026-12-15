@@ -81,6 +81,10 @@ pub enum StoreError<E> {
     /// The operation would exceed the work or storage envelope.
     #[error("capacity exceeded")]
     Limit,
+    /// A retained-result CAS was rejected for capacity before any mutation
+    /// committed. Never report this for unrelated limits or uncertain writes.
+    #[error("retained result capacity exceeded")]
+    ResultCapacity,
     /// Untrustworthy stored data. Do not replay or silently repair it.
     #[error("incoherent stored record")]
     Corrupt,

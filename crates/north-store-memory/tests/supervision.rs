@@ -39,6 +39,15 @@ impl Model for Provider {
     async fn stream(&self, request: ModelRequest) -> norte_core::Result<ModelStream> {
         assert_eq!(request.model, self.model);
         let index = self.calls.fetch_add(1, Ordering::SeqCst);
+        if request.messages == [Message::user("fragmented")] {
+            let stream = std::iter::once(StreamEvent::TextStart { index: 0 })
+                .chain((0..256).map(|_| StreamEvent::TextDelta {
+                    index: 0,
+                    text: "a".into(),
+                }))
+                .chain(std::iter::once(StreamEvent::Finish(FinishReason::Stop)));
+            return Ok(Box::pin(futures_util::stream::iter(stream.map(Ok))));
+        }
         if index == 0 {
             assert_eq!(request.messages, messages());
         } else {
@@ -251,3 +260,6 @@ mod retained_completion;
 
 #[path = "supervision/multimodel.rs"]
 mod multimodel;
+
+#[path = "supervision/quota.rs"]
+mod quota;

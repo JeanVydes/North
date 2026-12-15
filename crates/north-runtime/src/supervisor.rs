@@ -51,6 +51,10 @@ pub enum SupervisionError<E> {
     /// Admission or persistence capacity is exhausted.
     #[error("admission capacity exhausted")]
     Limit,
+    /// A native observation exceeded storage bounds. The worker reports
+    /// this only after the indeterminate terminal transition commits.
+    #[error("inference observation capacity exhausted")]
+    ObservationLimit,
     /// Stored state failed integrity checks.
     #[error("state failed integrity checks")]
     Corrupt,
@@ -103,7 +107,7 @@ fn store_error<E: std::error::Error + Send + Sync + 'static>(
         StoreError::Missing => SupervisionError::Missing,
         StoreError::Conflict => SupervisionError::Conflict,
         StoreError::Limit => SupervisionError::Limit,
-        StoreError::Corrupt => SupervisionError::Corrupt,
+        StoreError::Corrupt | StoreError::ResultCapacity => SupervisionError::Corrupt,
         StoreError::Backend(source) => SupervisionError::Store(source),
     }
 }

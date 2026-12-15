@@ -21,6 +21,8 @@ const DEADLINE: Duration = Duration::from_secs(5);
 mod incomplete;
 #[path = "embedded/model.rs"]
 mod model;
+#[path = "embedded/retained_capacity.rs"]
+mod retained_capacity;
 use model::{events, final_usage, generation, model, probe};
 
 fn owner(scope: &str) -> Check<Owner> {

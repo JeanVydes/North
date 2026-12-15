@@ -85,6 +85,7 @@ pub(super) fn failure<E>(error: &SupervisionError<E>) -> RuntimeError {
         | E::Store(_)
         | E::Task(_)
         | E::Inference(_)
+        | E::ObservationLimit
         | E::IncompleteInference => RuntimeError::OutcomeUnknown {
             message: "state could not be confirmed".into(),
         },

@@ -4,6 +4,7 @@ mod contract;
 mod races;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod remote_owner;
+mod retained;
 
 use crate::RelationalStore;
 use norte_core as scenario_sdk;
@@ -20,6 +21,7 @@ async fn sqlite_shared_public_store_contract() -> Test {
     };
     contract::assert_store_contract(&store).await?;
     races::verify(&store).await?;
+    retained::verify(&store).await?;
     db.close().await?;
     Ok(())
 }
@@ -71,6 +73,7 @@ async fn remote_contract(
     let store = remote_owner::verify(&db).await?;
     contract::assert_store_contract(&store).await?;
     races::verify(&store).await?;
+    retained::verify(&store).await?;
     let epoch = store.epoch.as_ref().ok_or("missing remote owner")?;
     crate::owner::release(&db, epoch).await?;
     remote_owner::verify_crash(&db).await?;

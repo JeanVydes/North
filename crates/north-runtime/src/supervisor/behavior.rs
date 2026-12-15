@@ -68,7 +68,9 @@ pub(super) type Body = Box<
 /// resources, including errors. This is not a heap bound. The value is sent only after successful
 /// settlement. Dropping the receiver does not cancel work. Disconnect, replay
 /// or restart cannot recover this channel value. A closed channel is not a status;
-/// read the committed observations independently.
+/// read the committed observations independently. A definite retained-result
+/// capacity rejection settles Indeterminate without delivering a value or
+/// retrying the behavior; it does not establish the outcome of an effect.
 ///
 /// # Errors
 /// Reports incompatible result size, scope, capacity, admission or storage

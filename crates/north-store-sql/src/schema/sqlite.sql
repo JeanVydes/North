@@ -20,11 +20,29 @@ CREATE TABLE executions(
     observation_cursor INTEGER NOT NULL CHECK(observation_cursor >= 0),
     state TEXT NOT NULL CHECK(state IN ('admitted','active','cancelling','completed','failed','cancelled','indeterminate')),
     usage_payload BLOB CHECK(octet_length(usage_payload) BETWEEN 1 AND 98304),
+    result_expiry BLOB CHECK(octet_length(result_expiry) = 8),
+    CHECK(result_expiry IS NULL OR state='completed'),
     CHECK((state = 'admitted') = (usage_payload IS NULL)),
     CHECK(receipt_scope = coalesce(session, x'')),
     PRIMARY KEY(principal,scope,execution),
     UNIQUE(principal,scope,receipt_scope,request),
     FOREIGN KEY(principal,scope,session) REFERENCES sessions(principal,scope,session)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE retained_result_quota(
+    singleton INTEGER NOT NULL PRIMARY KEY CHECK(singleton=1)
+) STRICT, WITHOUT ROWID;
+INSERT INTO retained_result_quota(singleton) VALUES (1);
+CREATE TABLE retained_results(
+    slot INTEGER NOT NULL CHECK(slot BETWEEN 1 AND 128),
+    principal BLOB NOT NULL CHECK(octet_length(principal) BETWEEN 1 AND 256),
+    scope BLOB NOT NULL CHECK(octet_length(scope) BETWEEN 1 AND 256),
+    execution BLOB NOT NULL CHECK(octet_length(execution) BETWEEN 1 AND 256),
+    expires_at BLOB NOT NULL CHECK(octet_length(expires_at) = 8),
+    contract BLOB NOT NULL CHECK(octet_length(contract) BETWEEN 1 AND 256),
+    body BLOB NOT NULL CHECK(octet_length(body) <= 16384),
+    PRIMARY KEY(slot),
+    UNIQUE(principal,scope,execution),
+    FOREIGN KEY(principal,scope,execution) REFERENCES executions(principal,scope,execution)
 ) STRICT, WITHOUT ROWID;
 CREATE TABLE observations(
     principal BLOB NOT NULL CHECK(octet_length(principal) BETWEEN 1 AND 256),

@@ -47,6 +47,8 @@ async fn secure_profile_refuses_legacy_and_runs_sealed_fresh_store() -> Test {
     ));
     assert_eq!(before, std::fs::read(&legacy)?);
 
+    reject_v3_seal(&legacy, &before).await?;
+
     let journal = sandbox.path().join("fresh.db-journal");
     symlink(&legacy, &journal)?;
     assert!(matches!(
@@ -70,6 +72,24 @@ async fn secure_profile_refuses_legacy_and_runs_sealed_fresh_store() -> Test {
     .await??;
     assert_eq!(result, expected);
     abandoned_waiter_keeps_lease(fresh).await
+}
+
+async fn reject_v3_seal(path: &std::path::Path, before: &[u8]) -> Test {
+    // The old authenticated format must be rejected even if the database
+    // header and schema would pass the new reader; the check is nonmutating.
+    let old = b"north-sql/sqlite-v3/sha256:d1d2824676c4cab0a1aa3a85053078cb08fa87be07d3e9f58b97a0a93b066d15";
+    let name = "user.north_sql_format";
+    let file = std::fs::File::open(path)?;
+    rustix::fs::fsetxattr(&file, name, old, rustix::fs::XattrFlags::CREATE)?;
+    assert!(matches!(
+        run(path.to_owned(), |_| async {}).await,
+        Err(OpenError::Path)
+    ));
+    assert_eq!(std::fs::read(path)?, before);
+    let mut actual = [0; 128];
+    let bytes = rustix::fs::fgetxattr(&file, name, &mut actual)?;
+    assert_eq!(actual.get(..bytes), Some(old.as_slice()));
+    Ok(())
 }
 
 async fn truncated_sidecar_is_rejected(

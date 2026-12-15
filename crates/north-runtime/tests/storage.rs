@@ -30,6 +30,13 @@ pub(crate) struct Memory {
     after_commit: Option<Arc<ReceiptBarrier>>,
     after_cancel: Option<Arc<ReceiptBarrier>>,
     before_result: Option<Arc<ReceiptBarrier>>,
+    result_rejection: Option<ResultRejection>,
+}
+
+#[derive(Clone, Copy)]
+enum ResultRejection {
+    Capacity,
+    OtherLimit,
 }
 
 #[derive(Default)]
@@ -82,6 +89,13 @@ impl Memory {
     pub(crate) fn pause_result(before_result: Arc<ReceiptBarrier>) -> Self {
         Self {
             before_result: Some(before_result),
+            ..Self::default()
+        }
+    }
+
+    fn reject_retained_result(result_rejection: ResultRejection) -> Self {
+        Self {
+            result_rejection: Some(result_rejection),
             ..Self::default()
         }
     }

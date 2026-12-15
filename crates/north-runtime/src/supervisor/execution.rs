@@ -40,7 +40,17 @@ pub(super) async fn run<S: Store + Send + Sync + 'static>(
     };
     match completion {
         Ok((terminal, deliver, output)) => {
-            let committed = change(shared, owner, id, move |prior| terminal.change(prior)).await?;
+            let committed =
+                match change(shared, owner, id, move |prior| terminal.change(prior)).await {
+                    Ok(committed) => committed,
+                    Err(MutationError::ResultCapacity) => {
+                        // The payload CAS definitely did not commit; the external effect
+                        // may have run. Settle without a result or another attempt.
+                        settle(shared, owner, id, Outcome::Indeterminate).await?;
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error.into_runtime()),
+                };
             if committed.state() == State::Terminal(Outcome::Completed)
                 && let Some(send) = deliver
             {
@@ -189,6 +199,7 @@ async fn record<S: Store + Send + Sync + 'static>(
     })
     .await
     .map(drop)
+    .map_err(MutationError::into_runtime)
 }
 
 async fn settle<S: Store + Send + Sync + 'static>(
@@ -200,6 +211,21 @@ async fn settle<S: Store + Send + Sync + 'static>(
     change(shared, owner, id, move |_| Change::Settle(outcome))
         .await
         .map(drop)
+        .map_err(MutationError::into_runtime)
+}
+
+enum MutationError<E> {
+    ResultCapacity,
+    Runtime(SupervisionError<E>),
+}
+
+impl<E> MutationError<E> {
+    fn into_runtime(self) -> SupervisionError<E> {
+        match self {
+            Self::ResultCapacity => SupervisionError::Corrupt,
+            Self::Runtime(error) => error,
+        }
+    }
 }
 
 async fn change<S: Store + Send + Sync + 'static>(
@@ -207,16 +233,19 @@ async fn change<S: Store + Send + Sync + 'static>(
     owner: &Owner,
     id: &ExecutionId,
     make: impl Fn(&Snapshot) -> Change + Send + 'static,
-) -> Supervised<Snapshot, S::Error> {
+) -> Result<Snapshot, MutationError<S::Error>> {
     for _ in 0..3 {
         let current = shared
             .store
             .snapshot(owner, id)
             .await
-            .map_err(store_error)?;
+            .map_err(|error| MutationError::Runtime(store_error(error)))?;
+        let action = make(&current);
+        let observes = matches!(&action, Change::Observe(_));
+        let retains_result = matches!(&action, Change::CompleteWithResult(_));
         match shared
             .store
-            .change(owner, id, current.revision(), make(&current))
+            .change(owner, id, current.revision(), action)
             .await
         {
             Ok(committed) => {
@@ -224,8 +253,14 @@ async fn change<S: Store + Send + Sync + 'static>(
                 return Ok(committed);
             }
             Err(StoreError::Conflict) => (),
-            Err(error) => return Err(store_error(error)),
+            Err(StoreError::Limit) if observes => {
+                return Err(MutationError::Runtime(SupervisionError::ObservationLimit));
+            }
+            Err(StoreError::ResultCapacity) if retains_result => {
+                return Err(MutationError::ResultCapacity);
+            }
+            Err(error) => return Err(MutationError::Runtime(store_error(error))),
         }
     }
-    Err(SupervisionError::Conflict)
+    Err(MutationError::Runtime(SupervisionError::Conflict))
 }
