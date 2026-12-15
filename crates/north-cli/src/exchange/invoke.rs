@@ -1,6 +1,6 @@
 //! Immediate session operations only. The carrier bounds frames; only the
 //! official RAEP invocation fields own JSON, never the application domain.
-use super::{Error, MAX_EVENTS, MAX_OUTPUT_BYTES, close, create, next, reply, send, timestamp};
+use super::{Error, MAX_EVENTS, MAX_OUTPUT_BYTES, create, next, reply, send, timestamp};
 use raep_client::{Carrier, Client};
 use raep_types::{
     DiscoveryResult, Frame, FrameId, InvocationId, InvocationMode, InvocationOutcome,
@@ -26,23 +26,12 @@ pub(super) async fn call<C: Carrier>(
     let input = serde_json::from_str(body).map_err(|_| Error::Input)?;
     let binding = create(client, catalog).await?;
     let request = InvokeRequest {
-        attachment: binding.attachment.clone(),
+        attachment: binding.attachment,
         invocation: InvocationId::generate(),
         contract,
-        resource: ResourceRef::Session(binding.session.clone()),
+        resource: ResourceRef::Session(binding.session),
         input,
     };
-    let result = exchange(client, request, output).await;
-    let cleanup = close(client, binding).await;
-    result?;
-    cleanup
-}
-
-async fn exchange<C: Carrier>(
-    client: &mut Client<C>,
-    request: InvokeRequest,
-    output: &mut (impl AsyncWrite + Unpin),
-) -> Result<(), Error<C::Error>> {
     let id = send(client, Request::Invoke(request)).await?;
     let Response::Invoked(InvocationOutcome::Returned(value)) = answer(client, &id).await? else {
         return Err(Error::Protocol);

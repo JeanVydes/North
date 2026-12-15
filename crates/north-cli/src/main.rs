@@ -11,6 +11,7 @@ use std::{
     time::Duration,
 };
 use thiserror::Error;
+use tokio::time::{Instant, timeout_at};
 
 const USAGE: &str = "Usage: north discover --endpoint <http[s]://host:port> --token-env <NAME>\n       north prompt --endpoint <http[s]://host:port> --token-env <NAME> <text>\n       north invoke --endpoint <http[s]://host:port> --token-env <NAME> <name> <version> <json>\n       north service run --config <path>";
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
@@ -146,15 +147,26 @@ fn run(action: Action) -> Result<ExitCode, Error> {
                 .enable_all()
                 .build()?;
             let result = runtime.block_on(async {
-                tokio::time::timeout(DEADLINE, async {
+                let deadline = Instant::now()
+                    .checked_add(DEADLINE)
+                    .ok_or(Error::Deadline)?;
+                let exchange = timeout_at(deadline, async {
                     let carrier = endpoint.websocket().await?;
-                    exchange::execute(carrier, command, &mut tokio::io::stdout()).await?;
-                    Ok::<(), Error>(())
+                    exchange::execute(carrier, command, &mut tokio::io::stdout())
+                        .await
+                        .map_err(Error::from)
                 })
                 .await
+                .map_err(|_| Error::Deadline)??;
+                exchange.finish(deadline).await.map_err(Error::from)
             });
             runtime.shutdown_timeout(Duration::from_secs(1));
-            result.map_err(|_| Error::Deadline)??;
+            if let exchange::Cleanup::Incomplete = result? {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "north: warning: result delivered but RAEP cleanup incomplete; do not resubmit"
+                );
+            }
         }
     }
     Ok(ExitCode::SUCCESS)
