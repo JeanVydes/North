@@ -146,23 +146,21 @@ pub(super) async fn begin<S: Store + Send + Sync + 'static>(
     id: &ExecutionId,
     stop: &CancellationToken,
 ) -> Supervised<bool, S::Error> {
-    let permit = claim_start(&shared.store, owner, id, stop)
-        .await
-        .map_err(store_error);
-    shared.changed.notify_waiters();
+    let permit = claim_start(shared, owner, id, stop).await;
     match permit {
         Err(SupervisionError::Conflict) => Ok(false),
         result => result,
     }
 }
 
-async fn claim_start<S: Store>(
-    store: &S,
+async fn claim_start<S: Store + Send + Sync + 'static>(
+    shared: &Shared<S>,
     owner: &Owner,
     id: &ExecutionId,
     stop: &CancellationToken,
-) -> Result<bool, StoreError<S::Error>> {
-    let current = store.snapshot(owner, id).await?;
+) -> Supervised<bool, S::Error> {
+    let store = &shared.store;
+    let current = store.snapshot(owner, id).await.map_err(store_error)?;
     if current.state() != State::Admitted {
         return Ok(false);
     }
@@ -172,7 +170,11 @@ async fn claim_start<S: Store>(
     } else {
         Change::Start
     };
-    store.change(owner, id, current.revision(), action).await?;
+    store
+        .change(owner, id, current.revision(), action)
+        .await
+        .map_err(store_error)?;
+    shared.notify(id)?;
     Ok(!cancelled)
 }
 
@@ -216,10 +218,7 @@ async fn change<S: Store + Send + Sync + 'static>(
             .change(owner, id, current.revision(), action)
             .await
         {
-            Ok(_) => {
-                shared.changed.notify_waiters();
-                return Ok(());
-            }
+            Ok(_) => return shared.notify(id),
             Err(StoreError::Conflict) => (),
             Err(StoreError::Limit) if observing => return Err(SupervisionError::ObservationLimit),
             Err(error) => return Err(store_error(error)),
