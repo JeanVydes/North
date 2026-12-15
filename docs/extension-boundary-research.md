@@ -32,8 +32,39 @@ consumer to exercise an unanticipated contribution, heterogeneous
 operations, read/export scope, revocation, controller turnover,
 cancellation and no duplicate sends, without changes to North, RAEP or
 the CLI. Compare an empty distribution and equivalent official/external
-composition. Keep topology and agent-loop decisions separate; no real
-extensions or definitive loop before the applicable approval.
+composition. The ownership decision below does not authorize a particular loop,
+distribution topology or product extension.
+
+## Accepted: the consumer owns the flow
+
+| Responsibility | Consumer | North |
+| --- | --- | --- |
+| Logical workflow | Decide whether to stop, branch or request another step. Choose context, tool strategy and orchestration. | Admit each request independently. Enforce the exact authority, scope and limits required by its effects. Never infer permission from a prior step. |
+| Admitted execution | Observe progress and request cancellation. | Supervise, persist, settle and recover work within the selected store's guarantees. Enforce scoped observation and cancellation. |
+| Recovery | Restore the logical plan and reconcile prior receipts before deciding what to do next. | Preserve execution identity and report uncertainty. Do not rerun an indeterminate effect or reconstruct the consumer's plan. |
+
+These are ownership rules, not claims of complete implementation. North does
+not provide a built-in `AgentLoop` or `WorkflowEngine`. In the [embedded
+consumer test](../crates/north-store-memory/tests/supervision.rs), the same
+model reports `Length` in both cases. Reusing the original receipt causes
+no second inference. Only an explicit new submission after settlement
+starts a second execution. Its own `Length` does not trigger a third call.
+
+A terminal observation is not a reservation for the next request.
+[Settlement](../crates/north-runtime/src/supervisor/execution.rs) commits
+and notifies readers before the [dispatcher](../crates/north-runtime/src/supervisor/dispatcher.rs)
+drops the worker's capacity permit. A new submission may still encounter
+backpressure. The continuation test uses two slots; it does not prove
+immediate readmission with one slot.
+
+**Next decision, still open:** Which externally defined behaviors can North
+compose, supervise and expose remotely without changing its core?
+`Supervisor::start` accepts a Norte model and a store; `submit` admits
+model requests, not arbitrary consumer code. The [daemon](../crates/north-daemon/src/wire.rs)
+composes RAEP handlers privately and ships an empty registry. The read
+fixture proves dispatch, not general job supervision or a public remote
+composition point. Resolve this boundary separately before selecting any
+extension API.
 
 ## Experimental operation checkpoint
 
