@@ -1,19 +1,22 @@
 //! Static read-only fixtures. No extension is installed by the product.
-use super::{Host, Observations, OperationGate, OperationRegistry, serve};
+#![cfg(target_os = "linux")]
+
 use norte_core::{
     ContinuityAdapter, GenerationCapabilities, Model, ModelId, ModelRef, ModelRequest, ModelStream,
     ProviderId, no_continuity::NoContinuity,
 };
-use north_runtime::{Owner, PrincipalId, ScopeId, supervisor::Supervisor};
+use north_daemon::{RuntimeSettings, run};
+use north_runtime::{Owner, PrincipalId, ScopeId};
 use raep_client::Client;
 use raep_net::{Endpoint, NetworkCarrier};
 use raep_ports::{InvocationContext, OperationHandler, OperationSpec, RuntimeFuture, ScopeCheck};
+use raep_server::OperationRegistry;
 use raep_types::{
     AttachAccess, AttachRequest, Attachment, CapabilitySet, ClientId, ContractVersion,
     DiscoverRequest, Envelope, ErrorCode, ExtensionName, Frame, FrameId, Idempotency, InvocationId,
     InvocationMode, InvocationOutcome, InvokeRequest, Negotiate, OperationContractId,
-    OperationDescriptor, Request, ResourceKind, ResourceRef, Response, Scope, SessionTarget,
-    SideEffect, StandardErrorCode, StandardScope,
+    OperationDescriptor, Request, ResourceKind, ResourceRef, Response, Scope, SessionId,
+    SessionTarget, SideEffect, StandardErrorCode, StandardScope,
 };
 use schemars::{JsonSchema, generate::SchemaSettings};
 use std::{
@@ -65,7 +68,6 @@ impl<I: JsonSchema, O: JsonSchema> OperationSpec for Read<I, O> {
             title: "Fixture".into(),
             scope: Scope::Extension(self.name.clone()),
             description: None,
-            // The pinned upstream descriptor requires both fields even for typed registration.
             input_schema: SchemaSettings::draft2020_12()
                 .into_generator()
                 .into_root_schema_for::<I>()
@@ -144,14 +146,14 @@ async fn invoke<I: serde::Serialize>(
     client: &mut Client<NetworkCarrier>,
     binding: &Attachment,
     contract: &OperationContractId,
+    session: &SessionId,
     input: I,
 ) -> Check<Response> {
-    // Keep fixture data typed up to the upstream request codec.
     let wire = serde_json::to_vec(&Call {
         attachment: &binding.attachment,
         invocation: InvocationId::generate(),
         contract,
-        resource: ResourceRef::Session(binding.session.clone()),
+        resource: ResourceRef::Session(session.clone()),
         input,
     })?;
     let request: InvokeRequest = serde_json::from_slice(&wire)?;
@@ -179,79 +181,120 @@ async fn exercise(endpoint: Endpoint, allowed: Arc<AtomicBool>, calls: Arc<Atomi
     let [count, even, label] = catalog.operations.as_slice() else {
         return Err("expected three contracts".into());
     };
-    let attach = AttachRequest {
-        target: SessionTarget::Create(agent.id.clone()),
-        access: AttachAccess::AcquireController,
-        invocation: InvocationId::generate(),
-        after: None,
-    };
-    let Response::Attached(binding) = exchange(&mut client, Request::Attach(attach)).await? else {
-        return Err("expected session".into());
-    };
-    assert!(
-        matches!(invoke(&mut client,&binding,&count.id,"abc").await?,Response::Invoked(InvocationOutcome::Returned(n)) if n == 3)
-    );
-    assert!(
-        matches!(invoke(&mut client,&binding,&even.id,12_u16).await?,Response::Invoked(InvocationOutcome::Returned(flag)) if flag.as_bool() == Some(true))
-    );
-    assert!(
-        matches!(invoke(&mut client,&binding,&label.id,false).await?,Response::Invoked(InvocationOutcome::Returned(text)) if text == "false")
-    );
+    let binding = attach(&mut client, agent.id.clone()).await?;
+    let other = attach(&mut client, agent.id.clone()).await?;
+    successful_calls(&mut client, &binding, count, even, label).await?;
     assert!(matches!(
-        invoke(&mut client, &binding, &count.id, true).await?,
-        Response::Rejected(error) if error.code == ErrorCode::Standard(StandardErrorCode::MalformedRequest)
+        invoke(&mut client, &binding, &count.id, &other.session, "abc").await?,
+        Response::Rejected(error) if error.code == ErrorCode::Standard(StandardErrorCode::NotFound)
     ));
     allowed.store(false, Ordering::SeqCst);
-    assert!(
-        matches!(invoke(&mut client,&binding,&count.id,"abc").await?,Response::Rejected(error) if error.code==ErrorCode::Standard(StandardErrorCode::Forbidden))
-    );
+    assert!(matches!(
+        exchange(&mut client, Request::Discover(DiscoverRequest {})).await?,
+        Response::Discovery(catalog) if catalog.operations.is_empty() && catalog.agents.len() == 1
+    ));
+    assert!(matches!(
+        invoke(&mut client, &binding, &count.id, &binding.session, "abc").await?,
+        Response::Rejected(error) if error.code == ErrorCode::Standard(StandardErrorCode::Forbidden)
+    ));
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     client.shutdown().await?;
     Ok(())
 }
 
+async fn attach(
+    client: &mut Client<NetworkCarrier>,
+    agent: raep_types::AgentId,
+) -> Check<Attachment> {
+    let request = AttachRequest {
+        target: SessionTarget::Create(agent),
+        access: AttachAccess::AcquireController,
+        invocation: InvocationId::generate(),
+        after: None,
+    };
+    match exchange(client, Request::Attach(request)).await? {
+        Response::Attached(binding) => Ok(binding),
+        _ => Err("expected session".into()),
+    }
+}
+
+async fn successful_calls(
+    client: &mut Client<NetworkCarrier>,
+    binding: &Attachment,
+    count: &OperationDescriptor,
+    even: &OperationDescriptor,
+    label: &OperationDescriptor,
+) -> Check {
+    assert!(
+        matches!(invoke(client,binding,&count.id,&binding.session,"abc").await?,Response::Invoked(InvocationOutcome::Returned(n)) if n == 3)
+    );
+    assert!(
+        matches!(invoke(client,binding,&even.id,&binding.session,12_u16).await?,Response::Invoked(InvocationOutcome::Returned(flag)) if flag.as_bool() == Some(true))
+    );
+    assert!(
+        matches!(invoke(client,binding,&label.id,&binding.session,false).await?,Response::Invoked(InvocationOutcome::Returned(text)) if text == "false")
+    );
+    assert!(matches!(
+        invoke(client, binding, &count.id, &binding.session, true).await?,
+        Response::Rejected(error) if error.code == ErrorCode::Standard(StandardErrorCode::MalformedRequest)
+    ));
+    Ok(())
+}
+
 #[tokio::test]
-async fn heterogeneous_reads_use_the_daemon_registry() -> Check {
+async fn heterogeneous_reads_use_the_public_daemon_registry() -> Check {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let endpoint = Endpoint::new(&format!("http://{}", listener.local_addr()?), TOKEN)?;
-    let store = north_store_memory::Memory::new();
-    let owner = Owner::new(PrincipalId::new("owner")?, ScopeId::new("local")?);
+    let listen = listener.local_addr()?;
+    drop(listener);
+    let endpoint = Endpoint::new(&format!("http://{listen}"), TOKEN)?;
+    let settings = RuntimeSettings {
+        listen,
+        bearer: TOKEN.into(),
+        owner: Owner::new(PrincipalId::new("owner")?, ScopeId::new("local")?),
+        parallelism: NonZeroUsize::MIN,
+        recovery_bound: NonZeroUsize::MIN,
+    };
     let model = ModelRef::new(ProviderId::new("fixture")?, ModelId::new("idle")?);
     let stop = CancellationToken::new();
-    let cap = NonZeroUsize::MIN;
-    let (supervisor, worker) = Supervisor::start(
-        store,
-        Idle(model.clone(), GenerationCapabilities::default()),
-        &owner,
-        cap,
-        cap,
-        stop.clone(),
-    )
-    .await?;
-    let gate = Arc::new(OperationGate::default());
-    let observations = Observations::new(owner.clone(), supervisor.observations(), gate.clone());
-    let host = Arc::new(Host::new(owner, supervisor, model, [0; 32], gate.clone())?);
     let allowed = Arc::new(AtomicBool::new(true));
     let calls = Arc::new(AtomicUsize::new(0));
     let grants = allowed.clone();
-    let server = tokio::spawn(serve(
-        listener,
-        TOKEN.into(),
-        host,
-        observations,
-        registry(&calls)?,
-        move |check: &ScopeCheck| {
-            matches!(check.scope, Scope::Standard(StandardScope::Discover))
-                || grants.load(Ordering::SeqCst)
-        },
+    let operations = registry(&calls)?;
+    let (ready, start) = tokio::sync::oneshot::channel();
+    let server = run(
+        settings,
+        north_store_memory::Memory::new(),
+        Idle(model, GenerationCapabilities::default()),
+        [0; 32],
         stop.clone().cancelled_owned(),
-    ));
-    let result =
-        tokio::time::timeout(Duration::from_secs(10), exercise(endpoint, allowed, calls)).await;
-    let drain = gate.close();
-    stop.cancel();
-    server.await??;
-    worker.await??;
-    drain.wait().await;
-    result?
+        move |_| {
+            ready
+                .send(())
+                .map_err(|()| "client readiness receiver closed")?;
+            Ok((operations, move |check: &ScopeCheck| {
+                grants.load(Ordering::SeqCst)
+                    && matches!(
+                        check.scope,
+                        Scope::Standard(StandardScope::Discover) | Scope::Extension(_)
+                    )
+            }))
+        },
+    );
+    let client = async {
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            start.await?;
+            exercise(endpoint.clone(), allowed, calls).await
+        })
+        .await;
+        stop.cancel();
+        result
+    };
+    let (server, client) = tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::join!(server, client)
+    })
+    .await?;
+    server?;
+    client??;
+    assert!(endpoint.websocket().await.is_err());
+    Ok(())
 }
