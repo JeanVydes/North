@@ -29,6 +29,15 @@ pub(super) fn outcome(kind: &str) -> ResultOf<Outcome> {
     }
 }
 
+pub(super) fn state(kind: &str) -> ResultOf<State> {
+    match kind {
+        "admitted" => Ok(State::Admitted),
+        "active" => Ok(State::Active),
+        "cancelling" => Ok(State::Cancelling),
+        other => outcome(other).map(State::Terminal),
+    }
+}
+
 fn field<T: sea_orm::TryGetable>(row: &QueryResult, column: &str) -> ResultOf<T> {
     row.try_get("", column).map_err(|_| StoreError::Corrupt)
 }
@@ -87,12 +96,7 @@ fn decode_snapshot(row: &QueryResult) -> ResultOf<Snapshot> {
     let revision = unsigned(field(row, "revision")?)?;
     let cursor = unsigned(field(row, "observation_cursor")?)?;
     let tag = checked_tag(row, "state")?;
-    let state = match tag.as_str() {
-        "admitted" => State::Admitted,
-        "active" => State::Active,
-        "cancelling" => State::Cancelling,
-        other => State::Terminal(outcome(other)?),
-    };
+    let state = state(&tag)?;
     let expected_tail = match state {
         State::Admitted => None,
         State::Active | State::Cancelling if cursor == 1 => Some("started"),

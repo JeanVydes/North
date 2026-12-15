@@ -5,6 +5,7 @@
 pub struct ResultSender {
     pub(super) sender: tokio::sync::oneshot::Sender<crate::EncodedResult>,
     pub(super) contract: crate::ResultContract,
+    pub(super) max_encoded_bytes: std::num::NonZeroUsize,
 }
 
 /// Failure to stage a result in the parent's bounded completion slot.
@@ -19,13 +20,19 @@ pub enum StageError {
 }
 
 impl ResultSender {
+    /// Budget to enforce while encoding, before materializing encoded bytes.
+    #[must_use]
+    pub const fn max_encoded_bytes(&self) -> std::num::NonZeroUsize {
+        self.max_encoded_bytes
+    }
+
     /// Stage bytes encoded by the versioned contract selected by the host.
     /// They remain private until successful terminal commit.
     ///
     /// # Errors
     /// Rejects oversized data or a closed result channel.
     pub fn stage(self, bytes: Box<[u8]>) -> Result<(), StageError> {
-        let result = crate::EncodedResult::new(self.contract, bytes)?;
+        let result = crate::EncodedResult::new(self.contract, self.max_encoded_bytes, bytes)?;
         self.sender.send(result).map_err(|_| StageError::Closed)
     }
 }

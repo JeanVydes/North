@@ -81,12 +81,14 @@ fn policy() -> Result<RetentionPolicy, Box<dyn std::error::Error>> {
     Ok(RetentionPolicy::new(
         ResultContract::new(ENCODING, std::num::NonZeroU32::MIN)?,
         ResultTtl::new(120_000)?,
+        crate::retained::V5_MAX_BYTES,
     ))
 }
 
 fn body(policy: &RetentionPolicy) -> Result<EncodedResult, Box<dyn std::error::Error>> {
     Ok(EncodedResult::new(
         policy.contract().clone(),
+        crate::retained::V5_MAX_BYTES,
         Box::from(b"result\x00\xff".as_slice()),
     )?)
 }

@@ -1,9 +1,19 @@
 //! Public Store implementation for deterministic runtime fault injection.
+//! Its single retained slot exercises the runtime contract, not restart or clock-rollback conformance.
 use super::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Infallible, Memory, NonZeroUsize,
     Observation, Ordering, Owner, Record, RequestKey, ResultOf, Revision, Session, SessionId,
     Snapshot, State, Store, StoreError, Submission, lock,
 };
+use north_runtime::{Outcome, RetainedResultStore, RetainedStatus, RetainedValue, UtcMillis};
+
+pub(super) const RETAINED_BYTES: NonZeroUsize = NonZeroUsize::MIN.saturating_add(16_384);
+const RETAINED_TTL_MS: u64 = 60_000;
+
+fn now() -> ResultOf<UtcMillis> {
+    UtcMillis::try_from(std::time::SystemTime::now()).map_err(|_| StoreError::ClockUnavailable)
+}
+
 fn on_poll<T, F>(operation: F) -> impl std::future::Future<Output = ResultOf<T>> + Send
 where
     F: FnOnce() -> ResultOf<T> + Send,
@@ -114,6 +124,22 @@ impl Store for Memory {
                 return Ok(Admission::Replay(id));
             }
             let entries = &mut state.executions;
+            let retention = request.retention();
+            if let Some(policy) = retention {
+                if policy.max_encoded_bytes() > RETAINED_BYTES
+                    || policy.ttl().get() > RETAINED_TTL_MS
+                {
+                    return Err(StoreError::Limit);
+                }
+                policy
+                    .ttl()
+                    .expires_at(now()?)
+                    .map_err(|_| StoreError::ClockUnavailable)?;
+                // The fixture reserves one retained record for its entire lifetime.
+                if entries.iter().any(|entry| entry.retention.is_some()) {
+                    return Err(StoreError::ResultCapacity);
+                }
+            }
             if entries
                 .iter()
                 .any(|e| &e.owner == owner && &e.id == request.execution())
@@ -127,6 +153,8 @@ impl Store for Memory {
                 key: request.key().clone(),
                 fingerprint: request.fingerprint().clone(),
                 value: Snapshot::admitted(),
+                retention: retention.cloned(),
+                result: None,
                 events: Vec::new(),
             });
         }
@@ -168,7 +196,11 @@ impl Store for Memory {
                 return Err(StoreError::Conflict);
             }
             let cancelling = change == Change::Cancel;
+            let (change, result) = prepare_result(e, change)?;
             let (next, event) = e.value.advance(change).map_err(|_| StoreError::Conflict)?;
+            if let Some(result) = result {
+                e.result = Some(result);
+            }
             if let Some(event) = event {
                 e.events.push((next.cursor(), event));
             }
@@ -217,17 +249,60 @@ impl Store for Memory {
     }
 }
 
-// Only the cancelled-before-CAS path is modeled here. The fixture has no
-// result storage; exercising a successful retained write/read is a test fault.
-impl north_runtime::RetainedResultStore for Memory {
+fn prepare_result(record: &Record, change: Change) -> ResultOf<(Change, Option<RetainedValue>)> {
+    match change {
+        Change::CompleteWithResult(value) => {
+            let policy = record.retention.as_ref().ok_or(StoreError::Conflict)?;
+            if record.value.state() != State::Active || !policy.accepts(&value) {
+                return Err(StoreError::Conflict);
+            }
+            let expiry = policy
+                .ttl()
+                .expires_at(now()?)
+                .map_err(|_| StoreError::ClockUnavailable)?;
+            Ok((
+                Change::Settle(Outcome::Completed),
+                Some(RetainedValue::new(value, expiry)),
+            ))
+        }
+        Change::Settle(Outcome::Completed) if record.retention.is_some() => {
+            Err(StoreError::Conflict)
+        }
+        other => Ok((other, None)),
+    }
+}
+
+impl RetainedResultStore for Memory {
     type Error = Infallible;
 
     fn read_retained(
         &self,
-        _owner: &Owner,
-        _session: Option<&SessionId>,
-        _id: &ExecutionId,
-    ) -> impl std::future::Future<Output = ResultOf<north_runtime::RetainedStatus>> + Send {
-        std::future::ready(Err(StoreError::Corrupt))
+        owner: &Owner,
+        session: Option<&SessionId>,
+        id: &ExecutionId,
+    ) -> impl std::future::Future<Output = ResultOf<RetainedStatus>> + Send {
+        on_poll(move || {
+            let state = lock(&self.state)?;
+            if session.is_some_and(|id| !state.contains(owner, id)) {
+                return Err(StoreError::Missing);
+            }
+            let record = state
+                .executions
+                .iter()
+                .find(|entry| {
+                    (&entry.owner, entry.session.as_ref(), &entry.id) == (owner, session, id)
+                })
+                .ok_or(StoreError::Missing)?;
+            match &record.result {
+                Some(value) if now()? < value.expires_at() => {
+                    Ok(RetainedStatus::Ready(value.clone()))
+                }
+                Some(_) => Ok(RetainedStatus::Expired),
+                None if matches!(record.value.state(), State::Terminal(_)) => {
+                    Ok(RetainedStatus::Absent)
+                }
+                None => Ok(RetainedStatus::Pending),
+            }
+        })
     }
 }

@@ -13,6 +13,7 @@ async fn observed_expiry_is_irreversible_and_reclaim_preserves_the_receipt()
     let policy = RetentionPolicy::new(
         ResultContract::new("encoding", std::num::NonZeroU32::MIN)?,
         ResultTtl::new(60_000)?,
+        std::num::NonZeroUsize::MIN.saturating_add(16_383),
     );
     let request = Submission::new(
         None,
@@ -28,7 +29,11 @@ async fn observed_expiry_is_irreversible_and_reclaim_preserves_the_receipt()
     let active = store
         .change(&owner, &id, Revision::new(0), Change::Start)
         .await?;
-    let encoded = EncodedResult::new(policy.contract().clone(), Box::new([1]))?;
+    let encoded = EncodedResult::new(
+        policy.contract().clone(),
+        std::num::NonZeroUsize::MIN.saturating_add(16_383),
+        Box::new([1]),
+    )?;
     store
         .change(
             &owner,
@@ -40,18 +45,18 @@ async fn observed_expiry_is_irreversible_and_reclaim_preserves_the_receipt()
 
     {
         let mut table = lock(&store.state)?;
-        let RetainedStatus::Ready(value) = table.read_result(&owner, None, &id, sample)? else {
+        let RetainedStatus::Ready(value) = table.read_result(&owner, None, &id, read_clock)? else {
             return Err("missing active retention".into());
         };
         let before_floor = UtcMillis::from_unix_millis(0);
-        let try_rollback = |floor| valid_sample(before_floor, floor);
+        let try_rollback = || Ok(before_floor);
         assert!(matches!(
             table.read_result(&owner, None, &id, try_rollback),
             Err(StoreError::ClockRollback)
         ));
         let expiry = value.expires_at();
         assert_eq!(
-            table.read_result(&owner, None, &id, |floor| valid_sample(expiry, floor))?,
+            table.read_result(&owner, None, &id, || Ok(expiry))?,
             RetainedStatus::Expired
         );
         assert_eq!(
@@ -94,9 +99,17 @@ fn seeded(
         events: Vec::new(),
         native_bytes: 0,
         native_count: 0,
-        retention: Some(RetentionPolicy::new(contract.clone(), ttl)),
+        retention: Some(RetentionPolicy::new(
+            contract.clone(),
+            ttl,
+            std::num::NonZeroUsize::MIN.saturating_add(16_383),
+        )),
         result: Slot::Ready(RetainedValue::new(
-            EncodedResult::new(contract, Box::new([42]))?,
+            EncodedResult::new(
+                contract,
+                std::num::NonZeroUsize::MIN.saturating_add(16_383),
+                Box::new([42]),
+            )?,
             UtcMillis::from_unix_millis(deadline),
         )),
     })
@@ -124,13 +137,13 @@ fn one_expiry_observation_proves_older_deadlines_after_a_clock_rollback()
         result_floor: Some(UtcMillis::from_unix_millis(50)),
     };
     assert_scope_rejections_leave_floor(&mut table, &owner, &closed)?;
-    let read_at = |floor| valid_sample(UtcMillis::from_unix_millis(200), floor);
+    let read_at = || Ok(UtcMillis::from_unix_millis(200));
     assert_eq!(
         table.read_result(&owner, None, &ExecutionId::new("a")?, read_at)?,
         RetainedStatus::Expired
     );
     assert_eq!(table.result_floor, Some(UtcMillis::from_unix_millis(200)));
-    let rollback = |floor| valid_sample(UtcMillis::from_unix_millis(125), floor);
+    let rollback = || Ok(UtcMillis::from_unix_millis(125));
     assert_eq!(
         table.read_result(&owner, None, &ExecutionId::new("b")?, rollback)?,
         RetainedStatus::Expired
@@ -150,9 +163,9 @@ fn assert_scope_rejections_leave_floor(
     let outsider = Owner::new(PrincipalId::new("foreign")?, owner.scope().clone());
     let fake = SessionId::new("stale")?;
     let clock_calls = std::cell::Cell::new(0);
-    let clock = |floor| {
+    let clock = || {
         clock_calls.set(1);
-        valid_sample(UtcMillis::from_unix_millis(500), floor)
+        Ok(UtcMillis::from_unix_millis(500))
     };
     for (caller, session, id) in [
         (&outsider, None, ExecutionId::new("a")?),
@@ -189,19 +202,23 @@ fn invalid_record_shape_cannot_masquerade_as_absence_or_expiry()
     record.result = Slot::Empty;
     record.retention = None;
     assert_eq!(
-        table.read_result(&owner, None, &id, sample)?,
+        table.read_result(&owner, None, &id, read_clock)?,
         RetainedStatus::Absent
     );
 
     let record = table.executions.first_mut().ok_or("missing fixture")?;
     let contract = ResultContract::new("encoding", std::num::NonZeroU32::MIN)?;
-    record.retention = Some(RetentionPolicy::new(contract, ResultTtl::new(50)?));
+    record.retention = Some(RetentionPolicy::new(
+        contract,
+        ResultTtl::new(50)?,
+        std::num::NonZeroUsize::MIN.saturating_add(16_383),
+    ));
     record.value = north_runtime::Snapshot::admitted();
     assert_corrupt(&mut table, &owner, &id);
     let record = table.executions.first_mut().ok_or("missing fixture")?;
     record.result = Slot::Reserved;
     assert_eq!(
-        table.read_result(&owner, None, &id, sample)?,
+        table.read_result(&owner, None, &id, read_clock)?,
         RetainedStatus::Pending
     );
     let record = table.executions.first_mut().ok_or("missing fixture")?;
@@ -210,14 +227,14 @@ fn invalid_record_shape_cannot_masquerade_as_absence_or_expiry()
     let record = table.executions.first_mut().ok_or("missing fixture")?;
     record.result = Slot::Empty;
     assert_eq!(
-        table.read_result(&owner, None, &id, sample)?,
+        table.read_result(&owner, None, &id, read_clock)?,
         RetainedStatus::Absent
     );
     Ok(())
 }
 
 fn assert_corrupt(table: &mut Tables, owner: &Owner, id: &ExecutionId) {
-    let caller_clock = |_| Err(StoreError::ClockUnavailable);
+    let caller_clock = || Err(StoreError::ClockUnavailable);
     assert!(matches!(
         table.read_result(owner, None, id, caller_clock),
         Err(StoreError::Corrupt)
@@ -238,6 +255,7 @@ fn expiry_shorter_than_policy_is_corrupt_even_below_floor() -> Result<(), Box<dy
             .ok_or("missing policy")?
             .contract()
             .clone(),
+        std::num::NonZeroUsize::MIN.saturating_add(16_383),
         Box::new([42]),
     )?;
     let expiry = UtcMillis::from_unix_millis(49);
@@ -254,7 +272,7 @@ fn expiry_shorter_than_policy_is_corrupt_even_below_floor() -> Result<(), Box<dy
             let floor = Some(UtcMillis::from_unix_millis(value));
             tables.result_floor = floor;
             assert!(matches!(
-                tables.read_result(&owner, None, &id, |_| Err(StoreError::ClockUnavailable)),
+                tables.read_result(&owner, None, &id, || Err(StoreError::ClockUnavailable)),
                 Err(StoreError::Corrupt)
             ));
             assert_eq!(tables.result_floor, floor);

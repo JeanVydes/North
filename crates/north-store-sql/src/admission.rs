@@ -75,6 +75,9 @@ pub(super) async fn admit(
         .session()
         .map(|session| session.as_str().as_bytes().to_vec());
     let policy = request.retention();
+    if let Some(policy) = policy {
+        crate::retained::validate_fresh(policy)?;
+    }
     let contract = policy.map(|policy| policy.contract().as_str().as_bytes().to_vec());
     let ttl = policy
         .map(|policy| crate::records::counter(policy.ttl().get()))
@@ -94,8 +97,9 @@ pub(super) async fn admit(
     )?;
     match tx.execute_raw(insert).await {
         Ok(row) if row.rows_affected() == 1 => {
-            if policy.is_some() {
-                let reserved = crate::retained::reserve(&tx, owner, request.execution()).await;
+            if let Some(policy) = policy {
+                let reserved =
+                    crate::retained::reserve(&tx, owner, request.execution(), policy).await;
                 if let Err(error) = reserved {
                     tx.rollback().await.map_err(database)?;
                     return Err(error);

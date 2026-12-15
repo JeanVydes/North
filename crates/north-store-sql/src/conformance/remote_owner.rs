@@ -83,7 +83,11 @@ async fn verify_retained_fence(
 ) -> Result<(), Box<dyn StdError>> {
     use north_runtime::{Change, EncodedResult, RetainedResultStore, RetainedStatus, Snapshot};
     let contract = ResultContract::new("remote-fence", std::num::NonZeroU32::MIN)?;
-    let policy = RetentionPolicy::new(contract.clone(), ResultTtl::new(60_000)?);
+    let policy = RetentionPolicy::new(
+        contract.clone(),
+        ResultTtl::new(60_000)?,
+        crate::retained::V5_MAX_BYTES,
+    );
     let request = Submission::new(
         None,
         RequestKey::new("retained-epoch")?,
@@ -101,7 +105,11 @@ async fn verify_retained_fence(
     let started = fresh
         .change(owner, id, Snapshot::admitted().revision(), Change::Start)
         .await?;
-    let body = EncodedResult::new(contract, Box::from(b"fenced".as_slice()))?;
+    let body = EncodedResult::new(
+        contract,
+        crate::retained::V5_MAX_BYTES,
+        Box::from(b"fenced".as_slice()),
+    )?;
     assert!(matches!(
         stale
             .change(

@@ -2,6 +2,7 @@
 use north_runtime::{
     EncodedResult, ExecutionId, Owner, RetainedResultStore, RetainedStatus, RetainedValue,
     SessionId, StoreError, UtcMillis,
+    retained_read::{self, Expiry},
 };
 use sea_orm::{ConnectionTrait, DatabaseTransaction, QueryResult};
 
@@ -134,76 +135,52 @@ async fn read(
 }
 
 fn decode(row: &QueryResult, now: UtcMillis, floor: Option<UtcMillis>) -> ResultOf<View> {
-    let state: String = field(row, "state")?;
+    let tag: String = field(row, "state")?;
+    let state = crate::records::state(&tag)?;
     let expiry = epoch(row, "result_expiry")?;
     let slot: Option<i64> = field(row, "slot")?;
     let body_expiry = epoch(row, "expires_at")?;
     let valid_body = field::<bool>(row, "valid_body")?;
     if slot.is_some_and(|slot| {
-        usize::try_from(slot).map_or(true, |slot| {
-            !(1..=north_runtime::MAX_RESULT_SLOTS).contains(&slot)
-        })
+        usize::try_from(slot).map_or(true, |slot| !(1..=super::V5_TOTAL_SLOTS).contains(&slot))
     }) {
         return Err(StoreError::Corrupt);
     }
     let admitted = policy(row)?;
     let Some(expiry) = expiry else {
-        return without_result(
-            &state,
-            slot,
-            admitted.is_some(),
-            body_expiry.is_some() || valid_body,
-        );
+        if body_expiry.is_some() || valid_body {
+            return Err(StoreError::Corrupt);
+        }
+        return retained_read::without_result(state, admitted.as_ref(), slot.is_some())
+            .map(View::Known);
     };
-    let admitted = admitted.ok_or(StoreError::Corrupt)?;
-    if state != "completed" || expiry.get().checked_sub(admitted.ttl().get()).is_none() {
-        return Err(StoreError::Corrupt);
-    }
+    let admitted = retained_read::validate_deadline(state, admitted.as_ref(), expiry)?;
     let reclaimed = match (slot, body_expiry, valid_body) {
         (Some(_), Some(at), true) if at == expiry => false,
         (None, None, false) => true,
         _ => return Err(StoreError::Corrupt),
     };
-    if floor.is_some_and(|at| expiry <= at) {
-        return Ok(View::ConfirmedExpiry(expiry));
-    }
-    if reclaimed {
-        return Err(StoreError::Corrupt);
-    }
-    if floor.is_some_and(|at| now.get() < at.get()) {
-        return Err(StoreError::ClockRollback);
-    }
-    if expiry.get() <= now.get() {
-        return Ok(View::FirstExpiry(ExpiryProof {
-            deadline: expiry,
-            observed_at: now,
-        }));
+    match retained_read::expiry(expiry, reclaimed, floor, Some(now))? {
+        Expiry::Confirmed => return Ok(View::ConfirmedExpiry(expiry)),
+        Expiry::Observed(observed_at) => {
+            return Ok(View::FirstExpiry(ExpiryProof {
+                deadline: expiry,
+                observed_at,
+            }));
+        }
+        Expiry::Ready => {}
+        Expiry::NeedsSample => return Err(StoreError::Corrupt),
     }
     let body: Vec<u8> = field(row, "result_body")?;
-    let result = EncodedResult::new(admitted.contract().clone(), body.into_boxed_slice())
-        .map_err(|_| StoreError::Corrupt)?;
+    let result = EncodedResult::new(
+        admitted.contract().clone(),
+        admitted.max_encoded_bytes(),
+        body.into_boxed_slice(),
+    )
+    .map_err(|_| StoreError::Corrupt)?;
     Ok(View::Known(RetainedStatus::Ready(RetainedValue::new(
         result, expiry,
     ))))
-}
-
-fn without_result(
-    state: &str,
-    slot: Option<i64>,
-    retained: bool,
-    has_body: bool,
-) -> ResultOf<View> {
-    let pending = matches!(state, "admitted" | "active" | "cancelling");
-    if has_body || slot.is_some() != (pending && retained) {
-        return Err(StoreError::Corrupt);
-    }
-    if pending {
-        return Ok(View::Known(RetainedStatus::Pending));
-    }
-    if crate::records::outcome(state)? == north_runtime::Outcome::Completed && retained {
-        return Err(StoreError::Corrupt);
-    }
-    Ok(View::Known(RetainedStatus::Absent))
 }
 
 #[cfg(test)]

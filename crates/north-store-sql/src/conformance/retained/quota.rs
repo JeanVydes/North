@@ -10,6 +10,7 @@ pub(super) async fn verify(store: &RelationalStore) -> Test {
     let second = actor("quota", "second")?;
     let third = actor("other-principal", "first")?;
     let policy = policy()?;
+    verify_profile(store, &first, &policy).await?;
     let mut left = fill(store, &first, "left", &policy).await?;
     let mut right = fill(store, &second, "right", &policy).await?;
     let left_a = proposal("left-a", &policy)?;
@@ -46,6 +47,51 @@ pub(super) async fn verify(store: &RelationalStore) -> Test {
     Ok(())
 }
 
+async fn verify_profile(
+    store: &RelationalStore,
+    owner: &Owner,
+    supported: &RetentionPolicy,
+) -> Test {
+    let work = proposal("policy-width", supported)?;
+    let wider = RetentionPolicy::new(
+        supported.contract().clone(),
+        supported.ttl(),
+        supported.max_encoded_bytes().saturating_add(1),
+    );
+    let incompatible = work.clone().with_retention(wider);
+    assert!(matches!(
+        store.admit(owner, &incompatible).await,
+        Err(StoreError::Limit)
+    ));
+    assert_eq!(store.receipt(owner, &incompatible).await?, None);
+    let long = work.clone().with_retention(RetentionPolicy::new(
+        supported.contract().clone(),
+        ResultTtl::new(86_400_001)?,
+        supported.max_encoded_bytes(),
+    ));
+    assert!(matches!(
+        store.admit(owner, &long).await,
+        Err(StoreError::Limit)
+    ));
+    assert_eq!(
+        store.admit(owner, &work).await?,
+        Admission::Fresh(work.execution().clone())
+    );
+    assert!(matches!(
+        store.receipt(owner, &incompatible).await,
+        Err(StoreError::Conflict)
+    ));
+    assert!(matches!(
+        store.admit(owner, &incompatible).await,
+        Err(StoreError::Conflict)
+    ));
+    assert_eq!(
+        store.admit(owner, &work).await?,
+        Admission::Replay(work.execution().clone())
+    );
+    clear(store, owner, &work).await
+}
+
 async fn fill(
     store: &RelationalStore,
     owner: &Owner,
@@ -53,7 +99,7 @@ async fn fill(
     policy: &RetentionPolicy,
 ) -> Result<Vec<Submission>, Box<dyn std::error::Error>> {
     let mut items = Vec::new();
-    for index in 1..north_runtime::MAX_OWNER_RESULT_SLOTS {
+    for index in 1..crate::retained::V5_OWNER_SLOTS {
         let item = proposal(&format!("{prefix}-{index}"), policy)?;
         assert_eq!(
             store.admit(owner, &item).await?,
@@ -110,7 +156,11 @@ async fn replay_then_recover(
         store.admit(owner, work).await?,
         Admission::Replay(work.execution().clone())
     );
-    let other_policy = RetentionPolicy::new(policy.contract().clone(), ResultTtl::new(1)?);
+    let other_policy = RetentionPolicy::new(
+        policy.contract().clone(),
+        ResultTtl::new(1)?,
+        crate::retained::V5_MAX_BYTES,
+    );
     let changed = work.clone().with_retention(other_policy);
     assert!(matches!(
         store.admit(owner, &changed).await,
@@ -126,6 +176,7 @@ async fn replay_then_recover(
             std::num::NonZeroU32::new(2).ok_or("invalid fixture version")?,
         )?,
         policy.ttl(),
+        crate::retained::V5_MAX_BYTES,
     );
     let changed = work.clone().with_retention(different_contract);
     assert!(matches!(

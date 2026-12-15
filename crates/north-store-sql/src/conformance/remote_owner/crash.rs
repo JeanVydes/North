@@ -29,6 +29,7 @@ fn request() -> Result<(Owner, Submission), Box<dyn StdError>> {
     .with_retention(RetentionPolicy::new(
         ResultContract::new("crashed", std::num::NonZeroU32::MIN)?,
         ResultTtl::new(60_000)?,
+        crate::retained::V5_MAX_BYTES,
     ));
     Ok((owner, request))
 }

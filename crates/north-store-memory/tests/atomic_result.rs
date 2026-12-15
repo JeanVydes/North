@@ -25,6 +25,7 @@ async fn result_commits_with_terminal_state_and_exact_policy_without_replay() ->
     let policy = RetentionPolicy::new(
         ResultContract::new("answer", std::num::NonZeroU32::MIN)?,
         ResultTtl::new(60_000)?,
+        std::num::NonZeroUsize::MIN.saturating_add(16_383),
     );
     let request = Submission::new(
         Some(session.clone()),
@@ -37,7 +38,11 @@ async fn result_commits_with_terminal_state_and_exact_policy_without_replay() ->
         store.admit(&owner, &request).await?,
         Admission::Fresh(id.clone())
     );
-    let result = EncodedResult::new(policy.contract().clone(), Box::new(42_u16.to_be_bytes()))?;
+    let result = EncodedResult::new(
+        policy.contract().clone(),
+        std::num::NonZeroUsize::MIN.saturating_add(16_383),
+        Box::new(42_u16.to_be_bytes()),
+    )?;
     let read = || store.read_retained(&owner, Some(&session), &id);
     let active = assert_rejected_without_settlement(&store, &owner, &session, &id, &result).await?;
     let before = UtcMillis::try_from(std::time::SystemTime::now())?;
@@ -68,6 +73,7 @@ async fn result_commits_with_terminal_state_and_exact_policy_without_replay() ->
     let changed = request.clone().with_retention(RetentionPolicy::new(
         policy.contract().clone(),
         ResultTtl::new(30_000)?,
+        std::num::NonZeroUsize::MIN.saturating_add(16_383),
     ));
     assert!(matches!(
         store.admit(&owner, &changed).await,
@@ -143,6 +149,7 @@ async fn assert_rejected_without_settlement(
     ));
     let wrong = EncodedResult::new(
         ResultContract::new("wrong-result", std::num::NonZeroU32::MIN)?,
+        std::num::NonZeroUsize::MIN.saturating_add(16_383),
         Box::new([0]),
     )?;
     assert!(matches!(
@@ -161,17 +168,25 @@ async fn assert_rejected_without_settlement(
 
 #[test]
 fn encoded_result_enforces_the_byte_ceiling() -> Check {
-    let max = north_runtime::MAX_RESULT_BYTES;
+    let max = 16 * 1024;
     let contract = ResultContract::new("answer", std::num::NonZeroU32::MIN)?;
-    let valid = EncodedResult::new(contract.clone(), vec![0; max].into_boxed_slice())?;
+    let valid = EncodedResult::new(
+        contract.clone(),
+        std::num::NonZeroUsize::MIN.saturating_add(16_383),
+        vec![0; max].into_boxed_slice(),
+    )?;
     assert_eq!(valid.bytes().len(), max);
     let beyond = max.checked_add(1).ok_or("invalid test limit")?;
     assert_eq!(
-        EncodedResult::new(contract, vec![0; beyond].into_boxed_slice()),
+        EncodedResult::new(
+            contract,
+            std::num::NonZeroUsize::MIN.saturating_add(16_383),
+            vec![0; beyond].into_boxed_slice()
+        ),
         Err(north_runtime::InvalidInput::ResultSize)
     );
     assert!(ResultTtl::new(0).is_err());
-    assert!(ResultTtl::new(86_400_001).is_err());
+    assert_eq!(ResultTtl::new(86_400_001)?.get(), 86_400_001);
     assert!(
         ResultTtl::new(1)?
             .expires_at(UtcMillis::from_unix_millis(u64::MAX))

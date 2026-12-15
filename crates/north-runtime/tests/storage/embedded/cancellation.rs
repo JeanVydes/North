@@ -156,6 +156,7 @@ async fn cancel_before_result_cas() -> Check {
     let policy = RetentionPolicy::new(
         ResultContract::new("result", std::num::NonZeroU32::MIN)?,
         ResultTtl::new(1000)?,
+        std::num::NonZeroUsize::MIN.saturating_add(16_383),
     );
     let initial = initial.with_retention(policy);
     let (_, transient) = admit_behavior(&runtime, &user, initial, |_, _, scope| {

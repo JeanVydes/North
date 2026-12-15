@@ -1,8 +1,8 @@
 #![doc = "Exercise the retained quota at the public admission boundary."]
 use north_runtime::{
-    Admission, Change, EncodedResult, ExecutionId, Fingerprint, MAX_OWNER_RESULT_SLOTS, Owner,
-    PrincipalId, RequestKey, ResultContract, ResultTtl, RetainedResultStore, RetainedStatus,
-    RetentionPolicy, Revision, ScopeId, SessionId, Store, StoreError, Submission,
+    Admission, Change, EncodedResult, ExecutionId, Fingerprint, Owner, PrincipalId, RequestKey,
+    ResultContract, ResultTtl, RetainedResultStore, RetainedStatus, RetentionPolicy, Revision,
+    ScopeId, SessionId, Store, StoreError, Submission,
     supervisor::{SupervisionError, Supervisor, admit_behavior},
 };
 use north_store_memory::Memory;
@@ -36,6 +36,7 @@ fn intent(id: &str, session: Option<SessionId>) -> Check<Submission> {
     .with_retention(RetentionPolicy::new(
         ResultContract::new("result", std::num::NonZeroU32::MIN)?,
         ResultTtl::new(60_000)?,
+        std::num::NonZeroUsize::MIN.saturating_add(16_383),
     )))
 }
 
@@ -64,6 +65,7 @@ async fn seed_completed(store: &Memory, owner: &Owner, session: &SessionId) -> C
             .await?;
         let value = EncodedResult::new(
             ResultContract::new("result", std::num::NonZeroU32::MIN)?,
+            std::num::NonZeroUsize::MIN.saturating_add(16_383),
             Box::new([0]),
         )?;
         store
@@ -77,6 +79,8 @@ async fn seed_completed(store: &Memory, owner: &Owner, session: &SessionId) -> C
     }
     Ok(())
 }
+
+const MAX_OWNER_RESULT_SLOTS: usize = 64;
 
 #[tokio::test]
 async fn concurrent_admission_of_last_owner_slot_binds_once_across_sessions() -> Check {

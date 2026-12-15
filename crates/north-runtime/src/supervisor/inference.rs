@@ -138,6 +138,7 @@ impl<S: Store + crate::RetainedResultStore> ParentScope<'_, S> {
         Ok(super::ResultSender {
             sender,
             contract: policy.contract().clone(),
+            max_encoded_bytes: policy.max_encoded_bytes(),
         })
     }
 }

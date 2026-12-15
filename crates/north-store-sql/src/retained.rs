@@ -11,6 +11,21 @@ use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction, QueryResult
 
 use crate::{ResultOf, bound, database, identity, owner_keys};
 
+// These are facts of the sealed v5 format, not runtime-level limits. The
+// maximum is implicit in its storage format and compared in every receipt.
+pub(crate) const V5_MAX_BYTES: std::num::NonZeroUsize =
+    std::num::NonZeroUsize::MIN.saturating_add(16_383);
+const V5_MAX_TTL_MS: u64 = 86_400_000;
+pub(crate) const V5_OWNER_SLOTS: usize = 64;
+const V5_TOTAL_SLOTS: usize = 128;
+
+pub(super) fn validate_fresh(policy: &RetentionPolicy) -> ResultOf<()> {
+    if policy.max_encoded_bytes() != V5_MAX_BYTES || policy.ttl().get() > V5_MAX_TTL_MS {
+        return Err(StoreError::Limit);
+    }
+    Ok(())
+}
+
 pub(super) fn policy(row: &QueryResult) -> ResultOf<Option<RetentionPolicy>> {
     let contract: Option<Vec<u8>> = field(row, "result_contract")?;
     let ttl: Option<i64> = field(row, "result_ttl")?;
@@ -21,7 +36,10 @@ pub(super) fn policy(row: &QueryResult) -> ResultOf<Option<RetentionPolicy>> {
             let contract = ResultContract::parse(contract).map_err(|_| StoreError::Corrupt)?;
             let ttl = u64::try_from(ttl).map_err(|_| StoreError::Corrupt)?;
             let ttl = ResultTtl::new(ttl).map_err(|_| StoreError::Corrupt)?;
-            Ok(Some(RetentionPolicy::new(contract, ttl)))
+            if ttl.get() > V5_MAX_TTL_MS {
+                return Err(StoreError::Corrupt);
+            }
+            Ok(Some(RetentionPolicy::new(contract, ttl, V5_MAX_BYTES)))
         }
         _ => Err(StoreError::Corrupt),
     }
@@ -31,9 +49,14 @@ pub(super) async fn reserve(
     tx: &DatabaseTransaction,
     owner: &Owner,
     execution: &ExecutionId,
+    policy: &RetentionPolicy,
 ) -> ResultOf<()> {
     let floor = lock_quota(tx).await?;
     let now = trusted_now(floor)?;
+    policy
+        .ttl()
+        .expires_at(now)
+        .map_err(|_| StoreError::ClockUnavailable)?;
     let backend = tx.get_database_backend();
     tx.execute_raw(bound(
         backend,
@@ -60,8 +83,7 @@ pub(super) async fn reserve(
 
 async fn free_slot(tx: &DatabaseTransaction, owner: &Owner) -> ResultOf<i64> {
     let backend = tx.get_database_backend();
-    let total_slots =
-        i64::try_from(north_runtime::MAX_RESULT_SLOTS).map_err(|_| StoreError::Corrupt)?;
+    let total_slots = i64::try_from(V5_TOTAL_SLOTS).map_err(|_| StoreError::Corrupt)?;
     let fetch = total_slots.checked_add(1).ok_or(StoreError::Corrupt)?;
     let rows = tx
         .query_all_raw(bound(
@@ -82,7 +104,7 @@ async fn free_slot(tx: &DatabaseTransaction, owner: &Owner) -> ResultOf<i64> {
             partition_count = partition_count.checked_add(1).ok_or(StoreError::Corrupt)?;
         }
     }
-    match partition_count.cmp(&north_runtime::MAX_OWNER_RESULT_SLOTS) {
+    match partition_count.cmp(&V5_OWNER_SLOTS) {
         std::cmp::Ordering::Greater => return Err(StoreError::Corrupt),
         std::cmp::Ordering::Equal => return Err(StoreError::ResultCapacity),
         std::cmp::Ordering::Less => {}
@@ -99,7 +121,7 @@ pub(super) async fn promote(
     admitted: &RetentionPolicy,
     result: &EncodedResult,
 ) -> ResultOf<()> {
-    if admitted.contract() != result.contract() {
+    if !admitted.accepts(result) {
         return Err(StoreError::Conflict);
     }
     let floor = lock_quota(tx).await?;

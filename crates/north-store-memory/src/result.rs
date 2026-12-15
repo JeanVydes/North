@@ -1,11 +1,16 @@
 //! Retained result slots share the authoritative execution lock.
 use super::{Memory, Record, ResultOf, Tables, lock, store::on_poll};
 use north_runtime::{
-    Change, ExecutionId, MAX_OWNER_RESULT_SLOTS, MAX_RESULT_SLOTS, Outcome, Owner,
-    RetainedResultStore, RetainedStatus, RetainedValue, RetentionPolicy, SessionId, State,
-    StoreError, UtcMillis,
+    Change, ExecutionId, Outcome, Owner, RetainedResultStore, RetainedStatus, RetainedValue,
+    RetentionPolicy, SessionId, State, StoreError, UtcMillis,
+    retained_read::{self, Expiry},
 };
 use std::convert::Infallible;
+
+const MAX_OWNER_RESULT_SLOTS: usize = 64;
+const MAX_RESULT_SLOTS: usize = 128;
+const MAX_RESULT_TTL_MS: u64 = 86_400_000;
+const MAX_RESULT_BYTES: usize = 16 * 1024;
 
 pub(super) enum Slot {
     Empty,
@@ -15,9 +20,11 @@ pub(super) enum Slot {
 }
 
 fn sample(floor: Option<UtcMillis>) -> ResultOf<UtcMillis> {
-    let now = UtcMillis::try_from(std::time::SystemTime::now())
-        .map_err(|_| StoreError::ClockUnavailable)?;
-    valid_sample(now, floor)
+    valid_sample(read_clock()?, floor)
+}
+
+fn read_clock() -> ResultOf<UtcMillis> {
+    UtcMillis::try_from(std::time::SystemTime::now()).map_err(|_| StoreError::ClockUnavailable)
 }
 
 fn valid_sample(now: UtcMillis, floor: Option<UtcMillis>) -> ResultOf<UtcMillis> {
@@ -43,10 +50,19 @@ impl Tables {
         owner: &Owner,
         policy: Option<&RetentionPolicy>,
     ) -> ResultOf<Slot> {
-        if policy.is_none() {
+        let Some(policy) = policy else {
             return Ok(Slot::Empty);
+        };
+        if policy.max_encoded_bytes().get() > MAX_RESULT_BYTES
+            || policy.ttl().get() > MAX_RESULT_TTL_MS
+        {
+            return Err(StoreError::Limit);
         }
         let now = sample(self.result_floor)?;
+        policy
+            .ttl()
+            .expires_at(now)
+            .map_err(|_| StoreError::ClockUnavailable)?;
         self.reserve_at(owner, now)
     }
 
@@ -79,7 +95,7 @@ pub(super) fn prepare(
             let policy = record.retention.as_ref().ok_or(StoreError::Conflict)?;
             if !matches!(record.result, Slot::Reserved)
                 || record.value.state() != State::Active
-                || value.contract() != policy.contract()
+                || !policy.accepts(&value)
             {
                 return Err(StoreError::Conflict);
             }
@@ -106,7 +122,7 @@ impl Tables {
         owner: &Owner,
         session: Option<&SessionId>,
         id: &ExecutionId,
-        clock: impl FnOnce(Option<UtcMillis>) -> ResultOf<UtcMillis>,
+        clock: impl FnOnce() -> ResultOf<UtcMillis>,
     ) -> ResultOf<RetainedStatus> {
         if session.is_some_and(|session| !self.contains(owner, session)) {
             return Err(StoreError::Missing);
@@ -117,45 +133,43 @@ impl Tables {
             .find(|e| (&e.owner, e.session.as_ref(), &e.id) == (owner, session, id))
             .ok_or(StoreError::Missing)?;
         let policy = record.retention.as_ref();
-        let completed = State::Terminal(Outcome::Completed);
-        match (policy, &record.result, record.value.state()) {
-            (Some(policy), Slot::Expired(deadline), state)
-                if state == completed
-                    && deadline.get() >= policy.ttl().get()
-                    && self.result_floor.is_some_and(|floor| *deadline <= floor) =>
-            {
+        let at = record.value.state();
+        let (deadline, value) = match &record.result {
+            Slot::Reserved | Slot::Empty => {
+                return retained_read::without_result(
+                    at,
+                    policy,
+                    matches!(record.result, Slot::Reserved),
+                );
+            }
+            Slot::Expired(deadline) => (*deadline, None),
+            Slot::Ready(result) => (result.expires_at(), Some(result)),
+        };
+        let policy = retained_read::validate_deadline(at, policy, deadline)?;
+        if value.is_some_and(|result| {
+            result.contract() != policy.contract()
+                || result.bytes().len() > policy.max_encoded_bytes().get()
+        }) {
+            return Err(StoreError::Corrupt);
+        }
+        let floor = self.result_floor;
+        let initial = retained_read::expiry(deadline, value.is_none(), floor, None)?;
+        let expiry = if initial == Expiry::NeedsSample {
+            retained_read::expiry(deadline, value.is_none(), floor, Some(clock()?))?
+        } else {
+            initial
+        };
+        match expiry {
+            Expiry::Confirmed => Ok(RetainedStatus::Expired),
+            Expiry::Observed(now) => {
+                self.result_floor = Some(now);
                 Ok(RetainedStatus::Expired)
             }
-            (Some(policy), Slot::Ready(value), state)
-                if state == completed
-                    && value.contract() == policy.contract()
-                    && value.expires_at().get() >= policy.ttl().get() =>
-            {
-                if self
-                    .result_floor
-                    .is_some_and(|floor| value.expires_at() <= floor)
-                {
-                    return Ok(RetainedStatus::Expired);
-                }
-                let now = clock(self.result_floor)?;
-                if value.expires_at() <= now {
-                    self.result_floor = Some(now);
-                    Ok(RetainedStatus::Expired)
-                } else {
-                    Ok(RetainedStatus::Ready(value.clone()))
-                }
-            }
-            (None, Slot::Empty, State::Terminal(_))
-            | (
-                Some(_),
-                Slot::Empty,
-                State::Terminal(Outcome::Failed | Outcome::Cancelled | Outcome::Indeterminate),
-            ) => Ok(RetainedStatus::Absent),
-            (None, Slot::Empty, State::Admitted | State::Active | State::Cancelling)
-            | (Some(_), Slot::Reserved, State::Admitted | State::Active | State::Cancelling) => {
-                Ok(RetainedStatus::Pending)
-            }
-            _ => Err(StoreError::Corrupt),
+            Expiry::Ready => value
+                .cloned()
+                .map(RetainedStatus::Ready)
+                .ok_or(StoreError::Corrupt),
+            Expiry::NeedsSample => Err(StoreError::Corrupt),
         }
     }
 }
@@ -169,7 +183,7 @@ impl RetainedResultStore for Memory {
         session: Option<&SessionId>,
         id: &ExecutionId,
     ) -> impl std::future::Future<Output = ResultOf<RetainedStatus>> + Send {
-        on_poll(move || lock(&self.state)?.read_result(owner, session, id, sample))
+        on_poll(move || lock(&self.state)?.read_result(owner, session, id, read_clock))
     }
 }
 

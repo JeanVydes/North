@@ -1,21 +1,32 @@
 # Retained behavior results
 
 Retention is a choice of the trusted embedding host. The host sets the exact
-versioned result encoding and a TTL from 1 through 86,400,000 whole
-milliseconds on the submission. These are part of the immutable admission
+versioned result encoding, nonzero whole-millisecond TTL, and nonzero encoded
+byte maximum on the submission. All three are part of the immutable admission
 receipt. A replay with the same owner, scope, session, key, fingerprint and
 policy returns the original execution; a changed policy conflicts. Generation
 submissions do not accept an application result policy.
 
-A fresh opted-in behavior reserves one 16 KiB slot in the same mutation that
-admits the execution. There are at most 64 slots per canonical owner
-(principal and scope), and 128 per store. Multiple sessions do not increase
-the owner's allowance. These are ceilings, not fairness guarantees. The store
-checks an exact replay before capacity, and refuses a fresh reservation before
-binding or dispatch when the limit is reached.
+A fresh opted-in behavior reserves capacity in the same mutation that admits
+the execution. Each adapter defines its supported policy and quotas. Memory
+accepts an encoded maximum through 16 KiB; sealed relational v5 has one implicit
+exact maximum of 16 KiB in its existing format. Neither adapter accepts a TTL
+above 86,400,000 whole milliseconds. Both reserve fixed slots with quotas of
+64 per canonical owner (principal and scope) and 128 per store. Multiple
+sessions do not enlarge a quota. These limits are not fairness guarantees.
+Other adapters are not required to adopt them. Receipt lookup precedes these
+checks; a fresh policy incompatible with the backend is refused before binding
+or dispatch. V5 does not reinterpret its historical maximum or change its
+on-disk format.
 
 The trusted binder can obtain one result writer for the admitted policy. It
 stages typed, consumer-encoded bytes; it does not settle the execution. The
+trusted encoder must enforce the writer's budget before materializing bytes.
+For JSON, use the published Norte SDK bounded encoder with that budget. A
+fixed-width encoder can establish the bound from its type and check it before
+constructing the boxed array. Checking a caller-owned box cannot bound the
+allocation that already happened, nor claim an overall heap bound. Staging and
+settlement both verify encoded length and encoding identity. The
 store atomically promotes the reserved result with successful terminal
 settlement and its existing terminal observation. A completed behavior must
 supply its requested result. Cancellation, failed or indeterminate settlement,

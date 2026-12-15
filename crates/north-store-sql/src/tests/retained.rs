@@ -173,6 +173,7 @@ async fn start(
     .with_retention(RetentionPolicy::new(
         ResultContract::new("rollback", std::num::NonZeroU32::MIN)?,
         ResultTtl::new(86_400_000)?,
+        crate::retained::V5_MAX_BYTES,
     ));
     let _ = store.admit(owner, &work).await?;
     Ok(store
@@ -183,6 +184,7 @@ async fn start(
 fn result() -> Result<EncodedResult, Box<dyn std::error::Error>> {
     Ok(EncodedResult::new(
         ResultContract::new("rollback", std::num::NonZeroU32::MIN)?,
+        crate::retained::V5_MAX_BYTES,
         Box::from(b"payload".as_slice()),
     )?)
 }
@@ -238,7 +240,11 @@ async fn receipt_and_result_reject_noncanonical_persisted_encoding() -> Test {
         Fingerprint::new(id.as_str())?,
         id.clone(),
     )
-    .with_retention(RetentionPolicy::new(contract, ResultTtl::new(86_400_000)?));
+    .with_retention(RetentionPolicy::new(
+        contract,
+        ResultTtl::new(86_400_000)?,
+        crate::retained::V5_MAX_BYTES,
+    ));
     let _ = store.admit(&owner, &work).await?;
     let active = store
         .change(&owner, &id, Snapshot::admitted().revision(), Change::Start)

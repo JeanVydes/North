@@ -17,8 +17,9 @@ use std::{
 
 use norte_core as scenario_sdk;
 use north_runtime::{
-    Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
-    SessionId, Snapshot, State, Store, StoreError, Stored, Submission,
+    Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey,
+    RetainedValue, RetentionPolicy, Revision, SessionId, Snapshot, State, Store, StoreError,
+    Stored, Submission,
 };
 
 type ResultOf<T> = Stored<T, Infallible>;
@@ -53,6 +54,8 @@ struct Record {
     key: RequestKey,
     fingerprint: Fingerprint,
     value: Snapshot,
+    retention: Option<RetentionPolicy>,
+    result: Option<RetainedValue>,
     events: Vec<(Cursor, Observation)>,
 }
 
@@ -118,7 +121,9 @@ impl Tables {
         if let Some(e) = self.executions.iter().find(|e| {
             &e.owner == owner && e.session.as_ref() == request.session() && &e.key == request.key()
         }) {
-            return if &e.fingerprint == request.fingerprint() {
+            return if &e.fingerprint == request.fingerprint()
+                && e.retention.as_ref() == request.retention()
+            {
                 Ok(Some(e.id.clone()))
             } else {
                 Err(StoreError::Conflict)

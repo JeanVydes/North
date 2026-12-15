@@ -193,13 +193,17 @@ pub trait Store {
 
     /// Establish exactly one initial state and receipt for this request.
     /// Exact replay precedes capacity checks. A fresh retained submission
-    /// reserves one result slot in the same mutation as its receipt, or is
-    /// rejected before effects. Adapters that do not support retention must
-    /// reject requests carrying a policy.
+    /// reserves result capacity for its immutable policy in the same mutation
+    /// as its receipt, or is rejected before effects. Check that the requested
+    /// duration and encoded maximum are supported, including checked expiry
+    /// arithmetic with trusted time at admission. Adapters without retention
+    /// must reject requests carrying a policy.
     ///
     /// # Errors
     /// Invisible or closed sessions yield missing. A changed fingerprint or
-    /// a reused candidate execution ID on a fresh request yields conflict.
+    /// retention policy for a prior receipt or a reused candidate execution ID
+    /// on a fresh request yields conflict. An unsupported fresh policy or
+    /// exhaustion never commits a receipt or a reservation.
     fn admit(
         &self,
         owner: &Owner,
@@ -218,9 +222,10 @@ pub trait Store {
 
     /// Check scope and expected revision, apply [`Snapshot::advance`], and
     /// commit state and observation atomically before returning success.
-    /// Accept a completion with a result only from Active and commit its payload
-    /// in that same mutation or reject the entire change. Apply the ordinary Completed transition to
-    /// the snapshot only when committing the extracted payload atomically.
+    /// Accept retained completion only from Active and only for bytes that
+    /// match the reserved encoding and maximum. Derive expiry from the trusted
+    /// settlement sample with checked arithmetic. Commit the payload with the
+    /// ordinary Completed transition, or reject the entire change.
     ///
     /// # Errors
     /// Reject stale or illegal changes; never dispatch on backend error.

@@ -3,15 +3,9 @@ use crate::{ExecutionId, InvalidInput, Owner, ResultContract, SessionId, Stored}
 use std::{
     fmt,
     future::Future,
+    num::NonZeroUsize,
     time::{SystemTime, UNIX_EPOCH},
 };
-
-/// Upper bound on one encoded result, excluding record metadata.
-pub const MAX_RESULT_BYTES: usize = 16 * 1024;
-/// Upper bound on all reserved or retained result slots for one store.
-pub const MAX_RESULT_SLOTS: usize = 128;
-/// Upper bound on reserved or retained result slots for one canonical owner.
-pub const MAX_OWNER_RESULT_SLOTS: usize = 64;
 
 /// An absolute UTC timestamp measured in whole Unix milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,7 +38,7 @@ impl TryFrom<SystemTime> for UtcMillis {
     }
 }
 
-/// Whole-millisecond retention duration in the range 1 to 86,400,000.
+/// Nonzero whole-millisecond retention duration. Adapters define supported limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResultTtl(u64);
 
@@ -52,9 +46,9 @@ impl ResultTtl {
     /// Validate the duration before admission.
     ///
     /// # Errors
-    /// Rejects zero and durations exceeding 24 hours.
+    /// Rejects zero. An adapter may reject durations it cannot support.
     pub fn new(milliseconds: u64) -> Result<Self, InvalidInput> {
-        if (1..=86_400_000).contains(&milliseconds) {
+        if milliseconds != 0 {
             Ok(Self(milliseconds))
         } else {
             Err(InvalidInput::ResultTtl)
@@ -80,18 +74,39 @@ impl ResultTtl {
     }
 }
 
-/// Exact versioned encoding identity and time-to-live admitted with a behavior.
+/// Exact versioned encoding, duration, and encoded byte budget admitted with a behavior.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetentionPolicy {
     contract: ResultContract,
     ttl: ResultTtl,
+    max_encoded_bytes: NonZeroUsize,
 }
 
 impl RetentionPolicy {
     /// Configure retention explicitly before admission.
     #[must_use]
-    pub const fn new(contract: ResultContract, ttl: ResultTtl) -> Self {
-        Self { contract, ttl }
+    pub const fn new(
+        contract: ResultContract,
+        ttl: ResultTtl,
+        max_encoded_bytes: NonZeroUsize,
+    ) -> Self {
+        Self {
+            contract,
+            ttl,
+            max_encoded_bytes,
+        }
+    }
+
+    /// Maximum bytes in one encoded result, excluding all other allocations.
+    #[must_use]
+    pub const fn max_encoded_bytes(&self) -> NonZeroUsize {
+        self.max_encoded_bytes
+    }
+
+    /// Check encoding identity and length independently of how bytes were created.
+    #[must_use]
+    pub fn accepts(&self, result: &EncodedResult) -> bool {
+        result.contract() == self.contract() && result.bytes().len() <= self.max_encoded_bytes.get()
     }
 
     /// Exact application encoding name and version.
@@ -118,9 +133,14 @@ impl EncodedResult {
     /// Validate the encoded payload size.
     ///
     /// # Errors
-    /// Rejects payloads exceeding the result envelope.
-    pub fn new(contract: ResultContract, bytes: Box<[u8]>) -> Result<Self, InvalidInput> {
-        if bytes.len() > MAX_RESULT_BYTES {
+    /// Rejects payloads exceeding the supplied application budget. This does not bound
+    /// the allocation already made by the trusted caller; encode with a bound first.
+    pub fn new(
+        contract: ResultContract,
+        max_encoded_bytes: NonZeroUsize,
+        bytes: Box<[u8]>,
+    ) -> Result<Self, InvalidInput> {
+        if bytes.len() > max_encoded_bytes.get() {
             return Err(InvalidInput::ResultSize);
         }
         Ok(Self { contract, bytes })

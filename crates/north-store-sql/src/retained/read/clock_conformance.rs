@@ -132,7 +132,11 @@ async fn seed(
 ) -> Result<ExecutionId, Box<dyn std::error::Error>> {
     let id = ExecutionId::new(name)?;
     let contract = ResultContract::new("clock-proof", NonZeroU32::MIN)?;
-    let policy = RetentionPolicy::new(contract.clone(), ResultTtl::new(120_000)?);
+    let policy = RetentionPolicy::new(
+        contract.clone(),
+        ResultTtl::new(120_000)?,
+        crate::retained::V5_MAX_BYTES,
+    );
     let request = Submission::new(
         session,
         RequestKey::new(name)?,
@@ -144,7 +148,11 @@ async fn seed(
     let active = store
         .change(owner, &id, Snapshot::admitted().revision(), Change::Start)
         .await?;
-    let result = EncodedResult::new(contract, Box::from(b"fixture".as_slice()))?;
+    let result = EncodedResult::new(
+        contract,
+        crate::retained::V5_MAX_BYTES,
+        Box::from(b"fixture".as_slice()),
+    )?;
     let _ = store
         .change(
             owner,

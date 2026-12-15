@@ -103,6 +103,7 @@ fn policy() -> Result<RetentionPolicy, north_runtime::InvalidInput> {
     Ok(RetentionPolicy::new(
         ResultContract::new("answer", std::num::NonZeroU32::MIN)?,
         ResultTtl::new(60_000)?,
+        std::num::NonZeroUsize::MIN.saturating_add(16_383),
     ))
 }
 

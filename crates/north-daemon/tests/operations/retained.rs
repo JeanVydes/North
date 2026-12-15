@@ -156,6 +156,7 @@ impl Fixture {
         let policy = RetentionPolicy::new(
             ResultContract::new("fixture.answer", NonZeroU32::MIN)?,
             ResultTtl::new(60_000)?,
+            std::num::NonZeroUsize::MIN.saturating_add(16_383),
         );
         let submission = Submission::new(
             Some(session),
@@ -172,7 +173,11 @@ impl Fixture {
                 async move {
                     starts.fetch_add(1, Ordering::SeqCst);
                     ready.await.ok()?;
-                    staging.stage(Box::new(42_u16.to_be_bytes())).ok()
+                    let bytes = 42_u16.to_be_bytes();
+                    if bytes.len() > staging.max_encoded_bytes().get() {
+                        return None;
+                    }
+                    staging.stage(Box::new(bytes)).ok()
                 },
             )
         })
