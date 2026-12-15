@@ -40,10 +40,10 @@ impl TryFrom<String> for CredentialVariable {
     type Error = &'static str;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        let suffix = name.strip_prefix("NORTH_PROVIDER_").unwrap_or_default();
-        if suffix.is_empty()
+        let provider = name.strip_suffix("_API_KEY").unwrap_or_default();
+        if !provider.starts_with(|c: char| c.is_ascii_uppercase())
             || name.len() > 128
-            || !suffix
+            || !provider
                 .bytes()
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         {
@@ -114,6 +114,8 @@ fn open_with(
         return Err(ProviderError::Configuration);
     }
     config.selection.verify(&config.provider, &config.model)?;
+    // Only the operator-supplied binding authorizes this exact lookup. Do not
+    // derive names from SDK identifiers or accept references from a peer.
     let key = env::var(config.credential_env.0).map_err(|_| ProviderError::Credential)?;
     if key.trim().is_empty() || key.len() > 8192 || !key.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(ProviderError::Configuration);

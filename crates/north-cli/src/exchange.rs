@@ -1,18 +1,21 @@
 //! Single-session RAEP exchanges over an injected official carrier.
+mod cleanup;
 mod invoke;
 mod output;
 
 use super::CommandKind;
+pub(super) use cleanup::Cleanup;
+use cleanup::OwnedSession;
 use output::Output;
 use raep_client::{
     AssemblyError, Carrier, Client, ClientError, ConnectError, Correlated, Delivery,
-    MessageAssembler, NextError, Processed, SendError, ShutdownError,
+    MessageAssembler, NextError, Processed, SendError,
 };
 use raep_types::{
-    AttachAccess, AttachMode, AttachRequest, Attachment, ClientId, CloseRequest, Content,
-    ContentPart, Control, DiscoverRequest, Envelope, ErrorCode, Event, ExecutionId,
-    ExecutionOutcome, Frame, FrameId, InvocationId, Message, MessageId, Negotiate, Request,
-    Response, SessionTarget, StandardErrorCode, SubmitRequest,
+    AttachAccess, AttachMode, AttachRequest, Attachment, ClientId, Content, ContentPart, Control,
+    DiscoverRequest, Envelope, ErrorCode, Event, ExecutionId, ExecutionOutcome, Frame, FrameId,
+    InvocationId, Message, MessageId, Negotiate, Request, Response, SessionTarget,
+    StandardErrorCode, SubmitRequest,
 };
 use std::{
     collections::VecDeque,
@@ -33,10 +36,10 @@ pub(super) enum Error<E: std::error::Error + 'static> {
     Send(#[from] SendError<E>),
     #[error("RAEP delivery failed; no automatic resubmission")]
     Receive(#[from] NextError<E>),
-    #[error("RAEP shutdown failed")]
-    Shutdown(#[from] ShutdownError<E>),
     #[error("invalid RAEP delivery state")]
     Client(#[from] ClientError),
+    #[error("RAEP acknowledgement failed; no automatic resubmission")]
+    Acknowledge(#[source] SendError<E>),
     #[error("inconsistent or oversized message stream")]
     Assembly(#[from] AssemblyError),
     #[error("unable to deliver output; execution not cancelled")]
@@ -59,6 +62,8 @@ pub(super) enum Error<E: std::error::Error + 'static> {
     Gap,
     #[error("observation interrupted; outcome not confirmed")]
     Interrupted,
+    #[error("observation interrupted; outcome not confirmed")]
+    EndOfStream,
     #[error("observation limit reached; outcome not confirmed")]
     Limit,
     #[error("execution cancelled")]
@@ -80,21 +85,29 @@ fn timestamp<E: std::error::Error + 'static>() -> Result<i64, Error<E>> {
     i64::try_from(elapsed.as_millis()).map_err(|_| Error::Clock)
 }
 
+pub(super) struct Exchange<C: Carrier> {
+    client: Client<C>,
+    owned: Option<OwnedSession>,
+    result: Result<(), Error<C::Error>>,
+}
+
 pub(super) async fn execute<C: Carrier>(
     carrier: C,
     command: CommandKind,
     output: &mut (impl AsyncWrite + Unpin),
-) -> Result<(), Error<C::Error>> {
+) -> Result<Exchange<C>, Error<C::Error>> {
     let offer = Negotiate {
         client: ClientId::generate(),
         capabilities: Vec::new(),
     };
     let mut client = Client::connect(carrier, offer, WINDOW).await?;
-    let result = run(&mut client, command, output).await;
-    let closed = client.shutdown().await;
-    result?;
-    closed?;
-    Ok(())
+    let mut owned = None;
+    let result = run(&mut client, &mut owned, command, output).await;
+    Ok(Exchange {
+        client,
+        owned,
+        result,
+    })
 }
 
 async fn send<C: Carrier>(
@@ -113,7 +126,7 @@ async fn send<C: Carrier>(
 
 async fn next<C: Carrier>(client: &mut Client<C>) -> Result<Processed, Error<C::Error>> {
     for _ in 0..WINDOW {
-        let item = client.receive().await?.ok_or(Error::Interrupted)?;
+        let item = client.receive().await?.ok_or(Error::EndOfStream)?;
         match (&item.frame, &item.delivery) {
             (Frame::Control(frame), Delivery::Unsequenced)
                 if matches!(frame.message, Control::Heartbeat(_)) => {}
@@ -151,6 +164,7 @@ fn reply<E: std::error::Error + 'static>(
 async fn create<C: Carrier>(
     client: &mut Client<C>,
     catalog: &raep_types::DiscoveryResult,
+    owned: &mut Option<OwnedSession>,
 ) -> Result<Attachment, Error<C::Error>> {
     let [agent] = catalog.agents.as_slice() else {
         return Err(Error::Binding);
@@ -165,9 +179,16 @@ async fn create<C: Carrier>(
     let Response::Attached(binding) = reply(next(client).await?, &request)? else {
         return Err(Error::Binding);
     };
-    if binding.mode != AttachMode::Controller || binding.high_water.is_some() {
+    let created = OwnedSession::created(&binding);
+    if binding.mode != AttachMode::Controller
+        || binding.high_water.is_some()
+        || !client
+            .attachment()
+            .is_some_and(|current| created.matches(current))
+    {
         return Err(Error::Binding);
     }
+    *owned = Some(created);
     Ok(binding)
 }
 
@@ -193,6 +214,7 @@ async fn admission<C: Carrier>(
 
 async fn run<C: Carrier>(
     client: &mut Client<C>,
+    owned: &mut Option<OwnedSession>,
     command: CommandKind,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<C::Error>> {
@@ -203,32 +225,12 @@ async fn run<C: Carrier>(
     let text = match command {
         CommandKind::Discover => return output::catalog(&catalog, output).await,
         CommandKind::Invoke(id, input) => {
-            return invoke::call(client, &catalog, *id, &input, output).await;
+            return invoke::call(client, &catalog, owned, *id, &input, output).await;
         }
         CommandKind::Prompt(text) => text,
     };
-    let binding = create(client, &catalog).await?;
-    let result = submit(client, &binding, text, output).await;
-    // Close only this one-shot session, never a session supplied by a user.
-    // A cleanup failure must not disguise a known failure or uncertainty.
-    let cleanup = close(client, binding).await;
-    result?;
-    cleanup
-}
-
-async fn close<C: Carrier>(
-    client: &mut Client<C>,
-    binding: Attachment,
-) -> Result<(), Error<C::Error>> {
-    let request = Request::Close(CloseRequest {
-        attachment: binding.attachment,
-        invocation: InvocationId::generate(),
-    });
-    let id = send(client, request).await?;
-    match invoke::answer(client, &id).await? {
-        Response::Closed(session) if session == binding.session => Ok(()),
-        _ => Err(Error::Protocol),
-    }
+    let binding = create(client, &catalog, owned).await?;
+    submit(client, &binding, text, output).await
 }
 
 async fn submit<C: Carrier>(
@@ -289,8 +291,6 @@ async fn consume<C: Carrier>(
                 return Err(Error::Protocol);
             }
             client.confirm_processed(&item)?;
-            let ack = client.acknowledge_confirmed(timestamp()?).await?;
-            ack.ok_or(Error::Protocol)?;
             return output::status(result);
         }
         client.confirm_processed(&item)?;

@@ -3,7 +3,9 @@ use std::num::NonZeroUsize;
 use north_runtime::{
     Change, Cursor, ExecutionId, Outcome, Owner, Revision, Snapshot, State, StoreError,
 };
-use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, QueryResult};
+use sea_orm::{
+    ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, QueryResult,
+};
 
 use crate::{ResultOf, bound, codec, consistent_read, database, identity, mutation, owner_keys};
 
@@ -95,8 +97,7 @@ async fn load_with_policy(
 fn decode_snapshot(row: &QueryResult) -> ResultOf<Snapshot> {
     let revision = unsigned(field(row, "revision")?)?;
     let cursor = unsigned(field(row, "observation_cursor")?)?;
-    let tag = checked_tag(row, "state")?;
-    let state = state(&tag)?;
+    let state = state(&checked_tag(row, "state")?)?;
     let expected_tail = match state {
         State::Admitted => None,
         State::Active | State::Cancelling if cursor == 1 => Some("started"),
@@ -111,15 +112,11 @@ fn decode_snapshot(row: &QueryResult) -> ResultOf<Snapshot> {
     {
         return Err(StoreError::Corrupt);
     }
-    let bytes = payload(row, "usage_payload", "has_usage")?;
-    if bytes.is_none() != matches!(state, State::Admitted) {
-        return Err(StoreError::Corrupt);
-    }
-    let usage = bytes
-        .as_deref()
-        .map(codec::decode)
-        .transpose()?
-        .unwrap_or_default();
+    let usage = match (state, payload(row, "usage_payload", "has_usage")?) {
+        (State::Admitted, None) => norte_core::Usage::default(),
+        (State::Admitted, Some(_)) | (_, None) => return Err(StoreError::Corrupt),
+        (_, Some(bytes)) => codec::decode(&bytes)?,
+    };
     Snapshot::restore(Revision::new(revision), Cursor::new(cursor), state, usage)
         .map_err(|_| StoreError::Corrupt)
 }
@@ -148,6 +145,46 @@ pub(super) async fn change(
     if prior.revision() != expected {
         return Err(StoreError::Conflict);
     }
+    persist(tx, owner, id, prior, policy, operation).await
+}
+
+pub(super) async fn request_cancel(
+    db: &DatabaseConnection,
+    epoch: Option<&crate::owner::WriteEpoch>,
+    owner: &Owner,
+    id: &ExecutionId,
+) -> ResultOf<Snapshot> {
+    let tx = mutation(db, epoch).await?;
+    let backend = tx.get_database_backend();
+    if backend != DatabaseBackend::Sqlite {
+        // Epoch protection alone permits other writers using the same epoch.
+        // Serialize with their updates before loading the current snapshot.
+        let row = bound(
+            backend,
+            "SELECT revision FROM executions WHERE principal=? AND scope=? AND execution=? FOR UPDATE",
+            owner_keys(owner).into_iter().chain([identity(id.as_str())]),
+        )?;
+        tx.query_one_raw(row)
+            .await
+            .map_err(database)?
+            .ok_or(StoreError::Missing)?;
+    }
+    let (prior, policy) = load_with_policy(&tx, owner, id).await?;
+    if matches!(prior.state(), State::Cancelling | State::Terminal(_)) {
+        tx.commit().await.map_err(database)?;
+        return Ok(prior);
+    }
+    persist(tx, owner, id, prior, policy, Change::Cancel).await
+}
+
+async fn persist(
+    tx: DatabaseTransaction,
+    owner: &Owner,
+    id: &ExecutionId,
+    prior: Snapshot,
+    policy: Option<north_runtime::RetentionPolicy>,
+    operation: Change,
+) -> ResultOf<Snapshot> {
     let (operation, result) = match operation {
         Change::CompleteWithResult(result)
             if prior.state() == State::Active && policy.is_some() =>
@@ -157,17 +194,16 @@ pub(super) async fn change(
         Change::CompleteWithResult(_) => return Err(StoreError::Conflict),
         other => (other, None),
     };
-    let encoded = match &operation {
-        Change::Observe(event) => {
-            if !matches!(prior.state(), State::Active | State::Cancelling) {
-                return Err(StoreError::Conflict);
-            }
-            Some(codec::prepare(event)?)
+    let encoded = if let Change::Observe(event) = &operation {
+        if !matches!(prior.state(), State::Active | State::Cancelling) {
+            return Err(StoreError::Conflict);
         }
-        _ => None,
+        Some(codec::prepare(event)?)
+    } else {
+        None
     };
     let (updated, event) = prior.advance(operation).map_err(|_| StoreError::Conflict)?;
-    compare_and_swap(&tx, owner, id, expected, &updated).await?;
+    compare_and_swap(&tx, owner, id, prior.revision(), &updated).await?;
     if let Some(policy) = policy.as_ref() {
         match (updated.state(), result.as_ref()) {
             (State::Terminal(Outcome::Completed), Some(result)) => {

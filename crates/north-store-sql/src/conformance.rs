@@ -5,6 +5,8 @@ mod races;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod remote_owner;
 mod retained;
+#[path = "../../../tests/storage_contract/retained_cancel.rs"]
+mod retained_cancel;
 
 use crate::RelationalStore;
 use norte_core as scenario_sdk;
@@ -22,6 +24,7 @@ async fn sqlite_shared_public_store_contract() -> Test {
     contract::assert_store_contract(&store).await?;
     races::verify(&store).await?;
     retained::verify(&store).await?;
+    retained_cancel::verify(&store).await?;
     crate::retained::verify_clock_floor(&store).await?;
     db.close().await?;
     Ok(())
@@ -75,6 +78,7 @@ async fn remote_contract(
     contract::assert_store_contract(&store).await?;
     races::verify(&store).await?;
     retained::verify(&store).await?;
+    retained_cancel::verify(&store).await?;
     crate::retained::verify_clock_floor(&store).await?;
     let epoch = store.epoch.as_ref().ok_or("missing remote owner")?;
     crate::owner::release(&db, epoch).await?;

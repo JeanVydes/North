@@ -10,12 +10,19 @@ use std::num::NonZeroUsize;
 
 #[path = "../../../tests/storage_contract/mod.rs"]
 mod contract;
+#[path = "../../../tests/storage_contract/retained_cancel.rs"]
+mod retained_cancel;
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[tokio::test]
 async fn public_contract() -> Check {
     contract::assert_store_contract(&Memory::new()).await
+}
+
+#[tokio::test]
+async fn cancellation_and_retention() -> Check {
+    retained_cancel::verify(&Memory::new()).await
 }
 
 fn owner() -> Check<Owner> {

@@ -191,13 +191,10 @@ pub trait Store {
         submission: &Submission,
     ) -> impl Future<Output = Stored<Option<ExecutionId>, Self::Error>> + Send;
 
-    /// Establish exactly one initial state and receipt for this request.
-    /// Exact replay precedes capacity checks. A fresh retained submission
-    /// reserves result capacity for its immutable policy in the same mutation
-    /// as its receipt, or is rejected before effects. Check that the requested
-    /// duration and encoded maximum are supported, including checked expiry
-    /// arithmetic with trusted time at admission. Adapters without retention
-    /// must reject requests carrying a policy.
+    /// Commit initial state, receipt and any result reservation atomically.
+    /// Exact replay precedes capacity checks. Before fresh effects, reject
+    /// unsupported retention, duration or encoded size, and verify expiry
+    /// arithmetic using trusted admission time.
     ///
     /// # Errors
     /// Invisible or closed sessions yield missing. A changed fingerprint or
@@ -235,6 +232,24 @@ pub trait Store {
         execution: &ExecutionId,
         expected: Revision,
         change: Change,
+    ) -> impl Future<Output = Stored<Snapshot, Self::Error>> + Send;
+
+    /// Atomically request cancellation against the current scoped state.
+    ///
+    /// Admitted work settles as cancelled, publishing a terminal observation
+    /// and freeing any reservation. Active work enters Cancelling with its
+    /// cursor and reservation unchanged.
+    /// Cancelling and terminal work return the current snapshot unchanged.
+    /// Return success only after the decision and its observation are committed.
+    ///
+    /// # Errors
+    /// Missing for unknown or foreign work; propagate storage, ownership,
+    /// counter exhaustion, and ambiguous commitment failures. Do not implement
+    /// this as a read followed by a bounded retry of a caller-side CAS.
+    fn request_cancel(
+        &self,
+        owner: &Owner,
+        execution: &ExecutionId,
     ) -> impl Future<Output = Stored<Snapshot, Self::Error>> + Send;
 
     /// Read one consecutive committed observation after a host cursor. This
