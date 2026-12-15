@@ -19,7 +19,7 @@ pub(super) type Keys = BTreeSet<Id>;
 #[derive(Serialize, Deserialize)]
 enum Record {
     Header(Header),
-    Event(JournalEntry),
+    Event(Box<JournalEntry>),
     Operation(Operation),
     Run(PendingExecution),
 }
@@ -81,7 +81,7 @@ pub(super) fn decode(
                 session.runs.insert(run.execution_id.clone(), run);
             }
             Record::Event(entry) => {
-                entries.insert(entry.sequence(), entry);
+                entries.insert(entry.sequence(), *entry);
             }
         }
     }
@@ -195,7 +195,7 @@ pub(super) fn encode_session(session: Session) -> Result<Records> {
     let mut remaining = 4_194_304usize;
     // Evict only the oldest replay entries, never unresolved work or the newest event.
     for (index, entry) in session.entries.into_iter().rev().enumerate() {
-        let record = Record::Event(entry);
+        let record = Record::Event(Box::new(entry));
         let payload = encode(&record)?;
         let Some(left) = remaining.checked_sub(payload.len()) else {
             if index == 0 {

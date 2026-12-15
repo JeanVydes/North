@@ -166,7 +166,7 @@ async fn headroom(journal: &dyn DurableSessionJournal) -> Test {
         else {
             return Err("lost retained receipt".into());
         };
-        assert!(*outcome == response);
+        assert_eq!(*outcome, response);
     }
     journal.remove(session.as_str(), token).await?;
     journal.release(&renewed).await?;

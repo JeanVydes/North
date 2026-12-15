@@ -138,7 +138,7 @@ impl DurableSessionJournal for Journal {
         })
     }
 
-    fn append<'a>(&'a self, entry: JournalEntry, token: u64) -> BoxFuture<'a, Result<()>> {
+    fn append(&self, entry: JournalEntry, token: u64) -> BoxFuture<'_, Result<()>> {
         Box::pin(async move {
             let id = entry.session().clone();
             self.change(id.as_str(), token, None, |state| state.append(entry))
