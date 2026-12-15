@@ -234,7 +234,9 @@ async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
                 drop(guard);
                 drop(lease);
                 #[cfg(feature = "behavior-probe")]
-                drop(child);
+                if let Some(link) = child {
+                    let _ = link.release.send(());
+                }
                 result
             });
             let _ = reply.send(Ok(id));

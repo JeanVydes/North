@@ -2,6 +2,9 @@ use super::*;
 use north_runtime::supervisor::behavior::{Report, admit, result};
 use tokio::sync::{Notify, oneshot};
 
+#[path = "sharing.rs"]
+mod sharing;
+
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
 
 fn ticket(name: &str) -> Check<Submission> {
@@ -71,6 +74,10 @@ async fn independent(replay: bool) -> Check {
                         child.infer(original, request).await,
                         Err(SupervisionError::Conflict)
                     ));
+                    assert!(matches!(
+                        child.next(Cursor::new(0)).await,
+                        Err(SupervisionError::Missing)
+                    ));
                 }
                 checked.send(()).ok()?;
                 wait.await.ok()?;
@@ -89,13 +96,6 @@ async fn independent(replay: bool) -> Check {
         Observation::Started
     );
     ready.await?;
-    assert!(matches!(
-        admit(&runtime, &owner, ticket("overflow")?, |_| Box::pin(async {
-            Some(Report { score: 0 })
-        }))
-        .await,
-        Err(SupervisionError::Limit)
-    ));
     if replay {
         runtime.cancel(&owner, &id).await?;
         assert_eq!(
@@ -204,7 +204,7 @@ impl Model for Held {
         self.1.notify_one();
         self.2.notified().await;
         Ok(Box::pin(futures_util::stream::iter(
-            events().into_iter().map(Ok),
+            sharing::native_events().into_iter().map(Ok),
         )))
     }
 }

@@ -202,7 +202,7 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             #[cfg(feature = "behavior-probe")]
             results: Mutex::default(),
             #[cfg(feature = "behavior-probe")]
-            behavior_slot: Arc::new(Semaphore::new(1)),
+            behavior_slot: Arc::new(Semaphore::new(2)),
             active: Mutex::new(HashMap::new()),
             capacity: Arc::new(Semaphore::new(capacity.get())),
             cancellations: cancellation::CancellationTasks::new(capacity, stop.clone()),

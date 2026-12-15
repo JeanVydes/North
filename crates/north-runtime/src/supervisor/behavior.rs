@@ -26,8 +26,8 @@ pub struct Report {
 
 pub(super) struct Link {
     pub(super) stop: CancellationToken,
-    // Drop only after a fresh child leaves the active set and returns its permit.
-    _release: oneshot::Sender<()>,
+    // Signal only after a fresh child leaves the active set and returns its permit.
+    pub(super) release: oneshot::Sender<()>,
 }
 
 type Drain = Option<oneshot::Receiver<()>>;
@@ -40,6 +40,7 @@ pub struct Inference<S: Store> {
     owner: Owner,
     stop: CancellationToken,
     drain: Drain,
+    last: Option<ExecutionId>,
 }
 
 impl<S: Store + Send + Sync + 'static> Inference<S> {
@@ -57,17 +58,19 @@ impl<S: Store + Send + Sync + 'static> Inference<S> {
         if self.stop.is_cancelled() || self.drain.is_some() {
             return Err(SupervisionError::Closed);
         }
+        self.last = None;
         let (release, drain) = oneshot::channel();
         self.drain = Some(drain);
         let link = Link {
             stop: self.stop.clone(),
-            _release: release,
+            release,
         };
-        let id = self
+        let admission = self
             .runtime
             .generate(&self.owner, request, generation, Some(link))
-            .await?;
-        self.wait().await;
+            .await;
+        let fresh = self.wait().await;
+        let id = admission?;
         let snapshot = self
             .runtime
             .shared
@@ -76,22 +79,45 @@ impl<S: Store + Send + Sync + 'static> Inference<S> {
             .await
             .map_err(store_error)?;
         match snapshot.state() {
-            State::Terminal(outcome) => Ok(outcome),
+            State::Terminal(outcome) => {
+                if fresh {
+                    self.last = Some(id);
+                }
+                Ok(outcome)
+            }
             _ => Err(SupervisionError::Conflict),
         }
     }
 
-    async fn wait(&mut self) {
-        if let Some(receiver) = &mut self.drain {
-            let _ = receiver.await;
-            self.drain = None;
-        }
+    /// Read committed native events for the last freshly owned inference.
+    /// The next attempt clears this scope. A replay grants no read access.
+    ///
+    /// # Errors
+    /// Reports missing ownership, invalid cursors and store failures.
+    pub async fn next(
+        &self,
+        cursor: crate::Cursor,
+    ) -> Supervised<Option<(crate::Cursor, crate::Observation)>, S::Error> {
+        let id = self.last.as_ref().ok_or(SupervisionError::Missing)?;
+        self.runtime
+            .observations()
+            .next(&self.owner, id, cursor)
+            .await
+    }
+
+    async fn wait(&mut self) -> bool {
+        let Some(receiver) = &mut self.drain else {
+            return false;
+        };
+        let fresh = receiver.await.is_ok();
+        self.drain = None;
+        fresh
     }
 }
 
 /// Admit one volatile behavior in the existing dispatcher. Use only with a
 /// bounded Memory store (128 executions) and a cooperative, authorized consumer.
-/// The consumer must not spawn independent work. One behavior may run at a time.
+/// The consumer must not spawn independent work. At most two behaviors run concurrently.
 /// Full capacity rejects new work without evicting results. A cancellation is
 /// acknowledged separately from completion: after Start we cannot assume the
 /// consumer or its child avoided effects, so interrupted work is indeterminate.
@@ -121,6 +147,7 @@ where
                 owner: scope,
                 stop: stop.child_token(),
                 drain: None,
+                last: None,
             };
             let task = AssertUnwindSafe(async { consumer(&mut inference).await }).catch_unwind();
             let report = tokio::select! {
