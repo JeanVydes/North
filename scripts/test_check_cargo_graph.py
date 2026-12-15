@@ -5,13 +5,13 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from check_cargo_graph import ICR_SOURCE, RAEP_SOURCE, REGISTRY, check, lint_inheritance
+from check_cargo_graph import ICR_SOURCE, NORTE_REV, NORTE_SOURCE, RAEP_SOURCE, REGISTRY, REQUIRED_SDK, check, lint_inheritance
 
 
 def graph():
     references = {
         "north-cli": None, "north-runtime": None, "north-daemon": None,
-        "norte": REGISTRY, "norte-types": REGISTRY, "norte-core": REGISTRY,
+        **dict.fromkeys(sorted(REQUIRED_SDK), NORTE_SOURCE),
         "raep-client": RAEP_SOURCE, "raep-net": RAEP_SOURCE,
         "raep-http": RAEP_SOURCE, "raep-server": RAEP_SOURCE,
         "north-store-memory": None, "north-store-sql": None,
@@ -82,12 +82,28 @@ class CargoGraphTest(unittest.TestCase):
                                "dep_kinds": [{"kind": "dev", "target": "cfg(unix)"}]})
         self.assertIn("Unexpected direct daemon storage dependency: rusqlite", check(data))
 
-    def test_source_not_just_package_name(self):
-        clean = graph()
-        self.assertEqual([], check(clean))
-        invalid = copy.deepcopy(clean)
-        next(p for p in invalid["packages"] if p["id"] == "norte-types")["source"] = "git+Norte"
-        self.assertTrue(any("crates.io" in item for item in check(invalid)))
+    def test_sdk_source_is_exact_and_never_mixed(self):
+        self.assertEqual([], check(graph()))
+        for source in (
+                REGISTRY,
+                NORTE_SOURCE.replace(NORTE_REV, "a" * 40),
+                NORTE_SOURCE.split("#")[0] + "#" + "f" * 40,
+                NORTE_SOURCE.replace("JeanVydes", "unreviewed-owner"),
+                None,
+        ):
+            with self.subTest(source=source):
+                data = graph()
+                next(p for p in data["packages"] if p["name"] == "norte-types")["source"] = source
+                self.assertTrue(any("canonical Norte Git revision" in problem for problem in check(data)))
+
+    def test_sdk_cardinality_and_required_set(self):
+        data = graph()
+        sdk = next(p for p in data["packages"] if p["name"] == "norte-macros")
+        data["packages"].append({**sdk, "id": "another-sdk-macros"})
+        self.assertIn("Duplicate SDK package identities: norte-macros", check(data))
+        data["packages"].pop()
+        data["packages"].remove(sdk)
+        self.assertIn("Missing required SDK packages: norte-macros", check(data))
 
     def test_expected_git_object_does_not_authorize_another_repository(self):
         for name in ("raep-client", "icr"):
@@ -120,10 +136,9 @@ class CargoGraphTest(unittest.TestCase):
 
     def test_sdk_contracts_are_not_permission_for_provider_wires(self):
         accepted = graph()
-        for name in ("serde_json", "norte-openai"):
-            accepted["packages"].append({"id": name, "source": REGISTRY,
-                                         "name": name, "version": "0.1.0"})
-            accepted["resolve"]["nodes"].append({"id": name, "deps": []})
+        accepted["packages"].append({"id": "serde_json", "source": REGISTRY,
+                                     "name": "serde_json", "version": "1.0.0"})
+        accepted["resolve"]["nodes"].append({"id": "serde_json", "deps": []})
         sdk = next(node for node in accepted["resolve"]["nodes"] if node["id"] == "norte-core")
         edge = {"pkg": "serde_json", "name": "opaque",
                 "dep_kinds": [{"kind": None, "target": None}]}

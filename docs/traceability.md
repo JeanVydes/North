@@ -32,10 +32,10 @@ The three original documents below are preserved verbatim as historical source m
 | [§17](mandate/00-fundacion.md) | Strongly typed code | Adopted | A5 / W04 |  |
 | [§18](mandate/00-fundacion.md) | Implementation philosophy | Adopted | A5 / W04 |  |
 | [§19](mandate/00-fundacion.md) | Crate structure | Adopted | A2 / W05 | Current implementation gap: the concrete supervisor still lives in the daemon. See W05. |
-| [§20](mandate/00-fundacion.md) | Norte SDK must come from crates.io | Adopted | A6 / W06 |  |
+| [§20](mandate/00-fundacion.md) | Norte SDK must come from crates.io | Superseded | A6 / W06 | The original source rule is preserved in the mandate. The 2026-12-15 direction adopts [one exact canonical Norte Git revision](references.md#current-norte-sdk-source). |
 | [§21](mandate/00-fundacion.md) | Inference semantics | Adopted | A6 / W06 |  |
 | [§22](mandate/00-fundacion.md) | Continuity and opaque responses | Adopted | A6 / W06 |  |
-| [§23](mandate/00-fundacion.md) | Real, typed ICR integration | Adapted | A6 / W07 | ICR test uses an explicit registry override without duplicating types. |
+| [§23](mandate/00-fundacion.md) | Real, typed ICR integration | Adapted | A6 / W07 | ICR and North resolve to the same exact canonical Norte Git pin without duplicating types. The [registry override](references.md#historical-icr-compatibility-proof) is historical evidence only. |
 | [§24](mandate/00-fundacion.md) | RAEP: follow the reference, do not reimplement it | Adopted | A2,A6 / W08 |  |
 | [§25](mandate/00-fundacion.md) | Runtime independence from RAEP | Adopted | A2,A6 / W08 |  |
 | [§26](mandate/00-fundacion.md) | Protocol journal versus domain persistence | Adopted | A3 / W09 |  |

@@ -2,9 +2,9 @@
 
 | Project | Source identity | Relevant evidence |
 |---|---|---|
-| Norte SDK | crates.io 0.1.0; source 5303862eed36aa4bc142e9e96d5c0244d1ddc1fb; engineering policy at 8453513 | HTTP vendor and service; core capabilities, descriptors, checks, layers, stream folding, domain parts, and usage; AGENTS.md, clippy.toml, and dependency graph, ownership, and attribution scripts. |
+| Norte SDK | Active pin 4515b8ddc92a6c79a9ded6dc9e53b6eded699600; historical crates.io 0.1.0 source 5303862eed36aa4bc142e9e96d5c0244d1ddc1fb; engineering policy at 8453513 | HTTP vendor and service; core capabilities, descriptors, checks, layers, stream folding, domain parts, and usage; AGENTS.md, clippy.toml, and dependency graph, ownership, and attribution scripts. |
 | RAEP | Active pin 666c7e07b2dfebaeeb3f2cefde3b19824d89a81e (PRs #3–5); original baseline b086a9bd4074fc854b6373781d1b818ea224f4bb; PR #3 independently evaluated at 7416b363da6e7f50264d3dee6cb5f8e86b0b512a | rfc.md §§4, 9–12; raep-ports runtime and journal; raep-server operations and dispatch; raep-client receive and recovery; scripts/verify.sh and check_dependencies.py. |
-| ICR | 5d4c7980015c3b5730c408bcea0feebfc9ebddf2; dataset 66473e8ef9664e2fb0dcd40d825061e087084059 | Cargo.toml and lockfile; registry/mod.rs and resolution/{contract,mod,outcome}.rs; AGENTS.md, Knowledge states, snapshot, and attribution scripts. |
+| ICR | 6ce0570765769f5edf58f2cc38d9845298003e69; dataset 66473e8ef9664e2fb0dcd40d825061e087084059 | Cargo.toml and lockfile; registry/mod.rs and resolution/{contract,mod,outcome}.rs; AGENTS.md, Knowledge states, snapshot, and attribution scripts. |
 | Norte Code | PR #39 frozen at be34c802cbc8921615887e015dd45b4d65ccf52d; read-only history | AGENTS.md; core store and commit; agent service/effects and request_projection; client replay_state; RAEP managed expired/workspace_scope, conformance/restart/quarantine; CLI service/test; architecture_check. |
 
 See the [Norte SDK reuse audit](norte-sdk-reuse.md) for the current inventory and the [supervision boundary](decision-0008-supervision-boundary.md) for the concrete lessons from Norte Code.
@@ -19,7 +19,24 @@ See the [Norte SDK reuse audit](norte-sdk-reuse.md) for the current inventory an
 - Exact fencing: RAEP #3 applies only to a live response handler. A current lease without try_admit_once does not order admission against controller takeover. Retain exact host proof and do not silently change the Git pin. Effective protected V2 remains blocked without accepted upstream support and proof of precise ordering by the host. The first slice does not advertise this capability.
 - Adapt the discipline of all four AGENTS.md files, not their merge permissions or the legacy Value exception. Check resolved graph IDs and features; cargo metadata --no-deps is not proof. Allow reqwest as a transitive dependency of the official carrier, not as a separate inference HTTP client. Inspect complete commit messages, not just subjects or known bot names. Independent review recommendations cannot change Git or identity.
 
-## ICR compatibility proof during research
+## Current Norte SDK source
+
+The 2026-12-15 direction supersedes the original crates.io requirement in
+[mandate §20](mandate/00-fundacion.md) and the historical registry override
+in [decision 0001](decision-0001.md) and [decision 0007](decision-0007-sdk-native-supervision.md). North and embedded ICR now use the
+canonical Norte Git repository at `4515b8ddc92a6c79a9ded6dc9e53b6eded699600`.
+ICR's aligned pin is `6ce0570765769f5edf58f2cc38d9845298003e69`; its registry tree is unchanged.
+
+Update reviewed Norte main through a full explicit SHA in manifests and
+the lockfile. Reject mixed, duplicate, or unexpected sources, including a
+different resolved commit even when the declared revision matches. Keep the
+same SDK package identity across normal and test dependencies and ICR.
+Do not use a source patch or a moving branch.
+
+## Historical ICR compatibility proof
+
+The following records the phase 0 experiment and its proposed boundaries,
+not current setup instructions. Its SDK source choice is superseded above.
 
 Run this disposable test outside the new repository. Archive ICR 5d4c798 with `git archive`. In the consumer's root manifest, override the upstream Norte Git source with `[patch."https://github.com/JeanVydes/Norte"]`, specifying the exact published versions of norte and norte-types, `=0.1.0`. Do not use `[patch.crates-io]` or unpublished code. Run `cargo update -p norte --offline`, `cargo test --offline -p icr -j 4`, and `cargo build --offline --locked -p icr-cli`. An Astra reviewer reproduced 281 passing tests on Linux with Rust 1.100.1. All four Norte packages came from one registry source with no Norte Git dependency. ICR resolution for offering openai/gpt-6.3-astra, surface openai/responses, operation generation, and as_of 2026-12-14T09:00:00Z returned 10 facts and 36 provenance references. This does not verify North's final dependency graph or inference path. See the [acceptance ledger](acceptance.md) for what the actual North implementation verifies under W05 and W07.
 

@@ -7,9 +7,12 @@ import sys
 import tomllib
 
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
-NORTE_REV = "0.1.0"
+NORTE_VERSION = "0.1.0"
+NORTE_REV = "4515b8ddc92a6c79a9ded6dc9e53b6eded699600"
+NORTE_SOURCE = f"git+https://github.com/JeanVydes/Norte?rev={NORTE_REV}#{NORTE_REV}"
+REQUIRED_SDK = {"norte", "norte-core", "norte-http", "norte-macros", "norte-openai", "norte-otel", "norte-types"}
 RAEP_REV = "666c7e07b2dfebaeeb3f2cefde3b19824d89a81e"
-ICR_REV = "5d4c7980015c3b5730c408bcea0feebfc9ebddf2"
+ICR_REV = "6ce0570765769f5edf58f2cc38d9845298003e69"
 RAEP_SOURCE = f"git+https://github.com/JeanVydes/RAEP?rev={RAEP_REV}#{RAEP_REV}"
 ICR_SOURCE = f"git+https://github.com/JeanVydes/ICR?rev={ICR_REV}#{ICR_REV}"
 REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon", "north-store-memory", "north-store-sql"}
@@ -102,14 +105,16 @@ def check(graph):
         name, source = package["name"], package["source"]
         if name == "norte" or name.startswith("norte-"):
             families[name] += 1
-            if source != REGISTRY or package["version"] != NORTE_REV:
-                errors.append(f"{name}: must resolve once to crates.io {NORTE_REV}")
+            if source != NORTE_SOURCE or package["version"] != NORTE_VERSION:
+                errors.append(f"{name}: must resolve to canonical Norte Git revision {NORTE_REV} at version {NORTE_VERSION}")
         if name.startswith("raep-") and source != RAEP_SOURCE:
             errors.append(f"{name}: unexpected published/working RAEP source")
         if name == "icr" and source != ICR_SOURCE:
             errors.append("ICR source must match the verified registry contract")
-    if not families["norte"] or any(count != 1 for count in families.values()):
-        errors.append("Missing or duplicate SDK package identity")
+    if missing := sorted(REQUIRED_SDK - families.keys()):
+        errors.append(f"Missing required SDK packages: {', '.join(missing)}")
+    if duplicates := sorted(name for name, count in families.items() if count != 1):
+        errors.append(f"Duplicate SDK package identities: {', '.join(duplicates)}")
 
     runtime_id = members.get("north-runtime")
     runtime = closure(runtime_id)
@@ -165,4 +170,4 @@ if __name__ == "__main__":
             problems.extend(lint_inheritance(package["manifest_path"]))
     if problems:
         sys.exit("\n".join(problems))
-    print("PASS: one registral Norte SDK, reviewed RAEP/ICR identities, isolated CLI/runtime")
+    print("PASS: one canonical Git Norte SDK, reviewed RAEP/ICR identities, isolated CLI/runtime")
