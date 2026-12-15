@@ -289,10 +289,8 @@ async fn heterogeneous_reads_use_the_public_daemon_registry() -> Check {
         stop.cancel();
         result
     };
-    let (server, client) = tokio::time::timeout(Duration::from_secs(15), async {
-        tokio::join!(server, client)
-    })
-    .await?;
+    let joined = Box::pin(async { tokio::join!(server, client) });
+    let (server, client) = tokio::time::timeout(Duration::from_secs(15), joined).await?;
     server?;
     client??;
     assert!(endpoint.websocket().await.is_err());
