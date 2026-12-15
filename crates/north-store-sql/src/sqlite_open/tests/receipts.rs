@@ -41,8 +41,8 @@ async fn terminate_after_commit(path: &Path) -> Check {
         .args(["--exact", "sqlite_open::tests::receipts::writer"])
         .env("NORTH_SQL_RECEIPT_CHILD", path)
         .spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !ready.exists() && Instant::now() < deadline {
+    let started = Instant::now();
+    while !ready.exists() && started.elapsed() < Duration::from_secs(10) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     let contention =
