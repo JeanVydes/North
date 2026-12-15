@@ -1,0 +1,101 @@
+//! Deterministic native SDK model for the supervisor integration tests.
+use super::Check;
+use norte_core::{
+    ContinuityAdapter, FinishReason, GenerationCapabilities, Message, Model, ModelId, ModelRef,
+    ModelRequest, ModelStream, ProviderId, StreamEvent, Usage, no_continuity::NoContinuity,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use tokio::sync::Notify;
+
+#[derive(Default)]
+pub(crate) struct Control {
+    pub(crate) entered: Notify,
+    pub(crate) release: Notify,
+    pub(crate) calls: AtomicUsize,
+}
+
+pub(crate) struct Probe {
+    model: ModelRef,
+    capabilities: GenerationCapabilities,
+    pub(crate) control: Arc<Control>,
+}
+
+#[async_trait::async_trait]
+impl Model for Probe {
+    fn reference(&self) -> &ModelRef {
+        &self.model
+    }
+    fn capabilities(&self) -> &GenerationCapabilities {
+        &self.capabilities
+    }
+    fn continuity(&self) -> &dyn ContinuityAdapter {
+        &NoContinuity
+    }
+
+    async fn stream(&self, request: ModelRequest) -> norte_core::Result<ModelStream> {
+        assert_eq!(request.model, self.model);
+        assert_eq!(request.messages, messages());
+        self.control.calls.fetch_add(1, Ordering::SeqCst);
+        self.control.entered.notify_one();
+        self.control.release.notified().await;
+        Ok(Box::pin(futures_util::stream::iter(
+            events().into_iter().map(Ok),
+        )))
+    }
+}
+
+pub(crate) fn events() -> [StreamEvent; 5] {
+    let mut early = Usage::default();
+    early.input_tokens = Some(11);
+    early.audio_input_tokens = Some(1);
+    [
+        StreamEvent::TextStart { index: 0 },
+        StreamEvent::TextDelta {
+            index: 0,
+            text: "sample output".into(),
+        },
+        StreamEvent::Usage(early),
+        StreamEvent::Finish(FinishReason::Length),
+        StreamEvent::Usage(final_usage()),
+    ]
+}
+
+pub(crate) fn final_usage() -> Usage {
+    let mut usage = Usage::default();
+    usage.input_tokens = Some(13);
+    usage.output_tokens = Some(7);
+    usage.reasoning_tokens = Some(2);
+    usage.cache_read_tokens = Some(3);
+    usage.cache_write_tokens = Some(0);
+    usage
+}
+
+pub(crate) fn model(name: &str) -> Check<ModelRef> {
+    Ok(ModelRef::new(
+        ProviderId::new("fixture")?,
+        ModelId::new(name)?,
+    ))
+}
+
+fn messages() -> Vec<Message> {
+    vec![
+        Message::user("prior request"),
+        Message::assistant("prior reply"),
+        Message::user("next request"),
+    ]
+}
+
+pub(crate) fn generation() -> Check<ModelRequest> {
+    Ok(ModelRequest::new(model("native")?, messages()))
+}
+
+pub(crate) fn probe() -> Check<Probe> {
+    Ok(Probe {
+        model: model("native")?,
+        capabilities: GenerationCapabilities::default(),
+        control: Arc::new(Control::default()),
+    })
+}
