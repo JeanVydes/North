@@ -161,15 +161,11 @@ async fn invoke<I: serde::Serialize>(
 }
 
 async fn exercise(endpoint: Endpoint, allowed: Arc<AtomicBool>, calls: Arc<AtomicUsize>) -> Check {
-    let mut client = Client::connect(
-        endpoint.websocket().await?,
-        Negotiate {
-            client: ClientId::generate(),
-            capabilities: vec![],
-        },
-        16,
-    )
-    .await?;
+    let offer = || Negotiate {
+        client: ClientId::generate(),
+        capabilities: vec![],
+    };
+    let mut client = Client::connect(endpoint.websocket().await?, offer(), 16).await?;
     let Response::Discovery(catalog) =
         exchange(&mut client, Request::Discover(DiscoverRequest {})).await?
     else {
@@ -182,12 +178,15 @@ async fn exercise(endpoint: Endpoint, allowed: Arc<AtomicBool>, calls: Arc<Atomi
         return Err("expected three contracts".into());
     };
     let binding = attach(&mut client, agent.id.clone()).await?;
-    let other = attach(&mut client, agent.id.clone()).await?;
+    let mut peer = Client::connect(endpoint.websocket().await?, offer(), 16).await?;
+    let other = attach(&mut peer, agent.id.clone()).await?;
+    assert_ne!(binding.session, other.session);
     successful_calls(&mut client, &binding, count, even, label).await?;
     assert!(matches!(
         invoke(&mut client, &binding, &count.id, &other.session, "abc").await?,
         Response::Rejected(error) if error.code == ErrorCode::Standard(StandardErrorCode::NotFound)
     ));
+    peer.shutdown().await?;
     allowed.store(false, Ordering::SeqCst);
     assert!(matches!(
         exchange(&mut client, Request::Discover(DiscoverRequest {})).await?,
