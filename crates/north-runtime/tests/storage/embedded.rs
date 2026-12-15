@@ -275,3 +275,6 @@ async fn shutdown_between_admission_and_start_cancels_without_send() -> Check {
 
 #[path = "embedded/cancellation.rs"]
 mod cancellation;
+
+#[path = "embedded/fanout.rs"]
+pub(super) mod fanout;

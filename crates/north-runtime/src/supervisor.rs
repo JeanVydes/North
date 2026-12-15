@@ -112,11 +112,15 @@ fn store_error<E: std::error::Error + Send + Sync + 'static>(
 
 type Supervised<T, E> = Result<T, SupervisionError<E>>;
 
+struct Active {
+    stop: CancellationToken,
+    changed: Notify,
+}
+
 struct Shared<S> {
     owner: Owner,
     store: S,
-    changed: Notify,
-    active: Mutex<HashMap<ExecutionId, CancellationToken>>,
+    active: Mutex<HashMap<ExecutionId, Arc<Active>>>,
     capacity: Arc<Semaphore>,
     behaviors: Arc<Semaphore>,
     cancellations: cancellation::CancellationTasks,
@@ -131,9 +135,16 @@ impl<S: Store + Send + Sync + 'static> Shared<S> {
         }
     }
 
-    fn token(&self, id: &ExecutionId) -> Supervised<Option<CancellationToken>, S::Error> {
+    fn active(&self, id: &ExecutionId) -> Supervised<Option<Arc<Active>>, S::Error> {
         let active = self.active.lock().map_err(|_| SupervisionError::Unknown)?;
         Ok(active.get(id).cloned())
+    }
+
+    fn notify(&self, id: &ExecutionId) -> Supervised<(), S::Error> {
+        if let Some(run) = self.active(id)? {
+            run.changed.notify_waiters();
+        }
+        Ok(())
     }
 }
 
@@ -195,7 +206,6 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         let shared = Arc::new(Shared {
             owner: owner.clone(),
             store,
-            changed: Notify::new(),
             active: Mutex::new(HashMap::new()),
             capacity: Arc::new(Semaphore::new(capacity.get())),
             behaviors: Arc::new(Semaphore::new(capacity.get())),
