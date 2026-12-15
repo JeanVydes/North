@@ -29,21 +29,11 @@ pub(crate) enum ConfigError {
     Credential,
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub(crate) enum StorageBackend {
-    #[default]
-    LegacySqlite,
-    SeaormSqlite,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
     listen: SocketAddr,
     database: PathBuf,
-    #[serde(default)]
-    storage_backend: StorageBackend,
     principal: String,
     scope: String,
     parallelism: NonZeroUsize,
@@ -62,7 +52,6 @@ pub(crate) struct RuntimeSettings {
 pub(crate) struct Instance {
     pub(crate) runtime: RuntimeSettings,
     pub(crate) database: PathBuf,
-    pub(crate) storage_backend: StorageBackend,
     pub(crate) provider: ProviderConfig,
 }
 
@@ -101,7 +90,6 @@ impl Instance {
                 recovery_bound: config.recovery_bound,
             },
             database,
-            storage_backend: config.storage_backend,
             provider: config.provider,
         })
     }

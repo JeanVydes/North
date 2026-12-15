@@ -39,9 +39,9 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --locked --no-de
 cargo deny --all-features --locked check
 cargo machete
 cargo build --workspace --locked
-python3 tests/first_inference.py
-python3 tests/first_inference.py --icr
 if [ "$(uname -s)" = Linux ]; then
+    python3 tests/first_inference.py
+    python3 tests/first_inference.py --icr
     python3 tests/first_inference.py --live-reconnect
     python3 tests/first_inference.py --ready-shutdown
     python3 tests/first_inference.py --usage-recovery

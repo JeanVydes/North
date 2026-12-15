@@ -1,9 +1,9 @@
-# Opt-in secure SQLite composition
+# Secure SQLite composition
 
-This is a Linux-only adapter profile, not the default daemon backend.
-Provision a distinct fresh destination explicitly, then compose the runtime
-under `sqlite_open::run`. The daemon, existing SQLite format, PostgreSQL,
-and MySQL are not migrated by this profile.
+The Linux daemon requires this profile. Other hosts can enable it with
+`sqlite-secure` on Linux. Provision an absent destination explicitly,
+then compose the runtime under `sqlite_open::run`. See the [daemon
+instructions](../north-daemon/SEAORM-SQLITE.md) for the supported commands.
 
 ## Build and verify
 
@@ -52,10 +52,9 @@ than 512 bytes and begin with SQLite rollback magic. Those are eligibility
 checks within the trusted directory, not general validation of hostile
 journal contents. Only SQLite performs recovery. Older
 TEXT-key storage is incompatible with this BLOB-key format. Copying
-the old file to a new name does not migrate it. An authorized migration
-or restore must be a separate audited copy operation into a new format
-instance and leave the original untouched. Do not import seal xattrs
-from untrusted archives. No online schema migration is supported.
+the old file to a new name does not migrate it. No importer or
+in-place upgrade is provided. Preserve existing files and their sidecars;
+do not import seal xattrs from archives.
 
 The composition root must retain and await the owner, signal the existing
 runtime shutdown and join accepted work. Do not abort it to enforce a

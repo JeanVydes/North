@@ -1,27 +1,36 @@
 # Storage boundary correction
 
 This correction supersedes the three-crate topology and fixture-only Memory
-disposition in the first vertical decision. Storage cutover remains a
-prerequisite for stabilizing extension contracts.
+disposition in the first vertical decision. Keep the storage boundary
+independent of extension policy.
 
-## Verified scope through `64db129`
+## Current decision
 
-The public asynchronous `Store` port supports the independent, volatile
-`north-store-memory` adapter and the SeaORM adapter. Memory runs the
-supervisor in process; it is not a daemon option or a restart guarantee.
-Both SQLite implementations use the same generic daemon runner.
+The asynchronous `Store` contract serves the independent volatile Memory
+adapter and SeaORM. The [daemon](../crates/north-daemon/SEAORM-SQLITE.md)
+uses only sealed SQLite on Linux. Unsupported platforms reject startup
+and provisioning. Memory is available to embedded consumers and tests,
+not as a fallback. PostgreSQL and MySQL are conformance targets, not
+daemon options.
+
+Retire the experimental rusqlite implementation without a compatibility
+layer. Its synthetic histories were engineering fixtures, not a release
+format. Do not require an importer or data conversion for this change.
+Reject obsolete configuration, unsealed stores and incompatible formats.
+If an installation with real data is identified, leave its files and
+sidecars intact, stop the transition for that installation and establish
+a separate preservation plan before proceeding. Never replace its data
+with an empty store.
+
+## Historical evidence through `64db129`
 
 - [#15, `f5d3420`](https://github.com/JeanVydes/North/actions/runs/49405204467):
   the same `tests/storage_contract` suite ran against file-backed SQLite,
   PostgreSQL 17.7 and MySQL 8.4.7. The [CI workflow](../.github/workflows/verify.yml)
   runs `sh scripts/verify.sh` with disposable services and checks all three
-  named results. The Linux daemon still defaults to rusqlite. SeaORM SQLite
-  requires the `north-daemon/seaorm-sqlite` feature, explicit
-  `storage_backend` selection (`seaorm-sqlite`) and a
-  [provisioned, sealed store](../crates/north-daemon/SEAORM-SQLITE.md).
-  `python3 tests/first_inference.py --seaorm-sqlite --usage-recovery`
-  exercises real binaries with a local SSE fixture: after restart, usage
-  survives and the execution remains indeterminate without a second send.
+  named results. At that revision the Linux daemon offered SeaORM SQLite
+  as an opt-in alternative to rusqlite. A local SSE fixture showed usage
+  surviving restart and an indeterminate execution without a second send.
 - [#19, `7a63b6a`](https://github.com/JeanVydes/North/actions/runs/49406658732):
   on PostgreSQL and MySQL, a mutation holds the ownership guard through
   commit. Concurrent release and claim fail while it is held. A stale epoch
@@ -30,11 +39,10 @@ Both SQLite implementations use the same generic daemon runner.
   fencing of external effects.
 - [#21, `fa7cede`](https://github.com/JeanVydes/North/actions/runs/49410060975):
   the daemon subscribes to shutdown signals before reporting readiness.
-  `python3 tests/first_inference.py --seaorm-sqlite --ready-shutdown`
-  exercises immediate shutdown, not recovery after a crash.
+  The immediate shutdown witness does not demonstrate crash recovery.
 
-Still required: verify migration by reopening legacy data as typed domain
-values before retiring the default adapter. A byte copy or a comparison of synthetic fixtures is not a migration.
+## Remaining evidence
+
 Remote daemon use requires secure provisioning, credential and TLS
 validation, and an explicit recovery policy for stranded ownership.
 Independently witness durable admission at SDK entry. Domain restart and
@@ -102,9 +110,8 @@ Rust 1.89; the current floor is Rust 1.94. The standalone Linux probe
 compiled three SQLx drivers on Rust 1.89 but passed advisory checks only
 with PostgreSQL alone. Bundled SQLite (RUSTSEC-2026-0459) and MySQL
 (RUSTSEC-2023-0071) failed. SQLx SQLite 0.8.6 also conflicted with
-rusqlite 0.43 over the native SQLite link. That probe is not the merged
-graph: SeaORM 2.0.4 and SQLx 0.9.1 coexist with rusqlite 0.43.0 using one
-`libsqlite3-sys` 0.40.0 in [Cargo.lock](../Cargo.lock). The Rust 1.94
+rusqlite 0.43 over the native SQLite link. At `64db129`, SeaORM 2.0.4 and SQLx 0.9.1
+coexisted with rusqlite 0.43.0 using one `libsqlite3-sys` 0.40.0. The Rust 1.94
 floor does not authorize advisory exceptions.
 
 Review MySQL binary sizes and collations, TLS for remote connections,
@@ -159,16 +166,9 @@ lifecycle; the cancellation tracker retains accepted work after caller drop.
 A dropped session mutation or incomplete startup is not evidence of
 non-commit. Reconcile before assuming absence, and keep recovery exclusive.
 
-The legacy rusqlite adapter remains a **temporary** blocking implementation.
-Only that adapter offloads work, with separate fixed one-slot read and mutation
-lanes and a single existing lock for the connection. A dispatched blocking
-call retains its slot and database lease even if the waiter drops. Async
-waiters hold no blocking thread; current daemon ingress bounds their number.
-This prevents a backlog of blocking workers. It does not provide cancellation
-of an in-flight SQL call, a separate connection reserved for settlement, a
-bounded filesystem wait, SeaORM support, or the final storage architecture.
-SQLite read-versus-write locking and asynchronous pool fairness must be
-proved by the relational migration, not inferred from this checkpoint.
+The retired blocking adapter is not evidence of asynchronous pool
+fairness or read/write progress under contention. Verify these properties
+on the actual relational implementation.
 
 Keep borrowed, statically dispatched futures and add erasure only
 at a boundary that demonstrably needs it. Resolve Send, Sync, lifetimes,
@@ -189,19 +189,18 @@ exclusive ownership, retention, settlement and cancellation. Distinguish
 durable commitment from confirmed effect, and keep the RAEP delivery journal
 separate from North's authoritative state. Establish consistency explicitly
 without assuming a shared physical database or unconditional separability.
-No extra journal or recovery authority, and no claim that this migration
-alone closes RAEP fencing or recovery.
+Replacing a storage adapter neither adds another recovery authority nor
+establishes RAEP fencing or durable replay.
 
-## Evidence and cut order
+## Verification requirements
 
 1. Audit the current exact head and open PRs, and audit frozen Norte Code
    (contracts, backend crates, injection, SeaORM, entities, migrations,
    transactions, and conformance). Separate reusable choices from legacy
    dependencies, representations, and mechanisms that do not apply.
 2. Independently review the asynchronous contract and dependency boundaries.
-   Make a separately reviewable Memory cut; then construct the relational
-   adapter and inject both through the same lifecycle. Do not deliberately
-   ship two active SQL paths.
+   Inject Memory and the relational adapter through the same lifecycle.
+   Do not ship two active SQL paths.
 3. Run one reusable conformance suite against production Memory, production
    relational adapters, and an external implementor. Run the same models,
    requests, events, and equivalent fault schedule. Include competing
@@ -212,9 +211,9 @@ alone closes RAEP fencing or recovery.
    durable checks; engine-specific tests only supplement. Record an exact
    revision, command, backend/version, evidence, and limits. Untested or
    unjustified engines remain pending or experimental.
-4. Remove direct rusqlite, obsolete tests and duplicated paths in the
-   cutover. Document incompatible formats and fail closed; no automatic
-   deletion or speculative legacy migration. Update architecture, diagrams,
+4. Enforce the Linux-only SQL adapter dependency and reject direct or
+   indirect driver bypasses. Document incompatible formats and fail closed;
+   never delete or convert unknown data. Update architecture, diagrams,
    acceptance and graph checks across target, alias, feature and transitive
    edges. Verify the entire workspace and real binaries, then obtain
    independent review of the code and guarantees before accepting the cut.

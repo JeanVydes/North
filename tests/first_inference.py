@@ -151,14 +151,11 @@ def daemon(target, root, settings, env, name):
             assert TOKEN not in logs.read_text() and KEY not in logs.read_text()
 
 
-def usage_row(db, secure=False):
+def usage_row(db):
     with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True, timeout=0.1)) as audit:
-        query = (
-            "SELECT execution,revision,observation_cursor,state,usage_payload FROM executions LIMIT 2"
-            if secure else "SELECT execution,revision,cursor,state,usage FROM executions LIMIT 2"
-        )
+        query = "SELECT execution,revision,observation_cursor,state,usage_payload FROM executions LIMIT 2"
         rows = audit.execute(query).fetchall()
-        if secure and rows:
+        if rows:
             assert audit.execute("PRAGMA application_id").fetchone() == (0x4E525448,)
             assert audit.execute("PRAGMA user_version").fetchone() == (3,)
             assert isinstance(rows[0][0], bytes)
@@ -169,11 +166,11 @@ def usage_row(db, secure=False):
     return None
 
 
-def await_committed_usage(db, process, secure):
+def await_committed_usage(db, process):
     deadline = time.monotonic() + 8
     while time.monotonic() < deadline and process.poll() is None:
         try:
-            row = usage_row(db, secure)
+            row = usage_row(db)
         except sqlite3.OperationalError as error:
             if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
                 raise
@@ -190,14 +187,14 @@ def await_committed_usage(db, process, secure):
     raise AssertionError("native usage did not become durable before EOF")
 
 
-def usage_restart(target, root, settings, db, env, model, secure):
+def usage_restart(target, root, settings, db, env, model):
     with daemon(target, root, settings, env, "initial-stderr") as (process, origin):
         args = [target / "north", "prompt", "--endpoint", origin,
                 "--token-env", "NORTH_DAEMON_TOKEN", "native usage recovery"]
         with subprocess.Popen(args, env=env, cwd=root, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE) as cli:
             try:
-                before = await_committed_usage(db, process, secure)
+                before = await_committed_usage(db, process)
                 path, auth, request = UsagePeer.calls.get_nowait()
                 assert path == "/chat/completions" and auth == f"Bearer {KEY}"
                 assert request["model"] == model and request["stream"] is True
@@ -213,9 +210,9 @@ def usage_restart(target, root, settings, db, env, model, secure):
                     cli.kill()
                     cli.wait(timeout=5)
     id_, revision, cursor, _, raw_usage = before
-    assert usage_row(db, secure) == before, "snapshot changed outside recovery"
+    assert usage_row(db) == before, "snapshot changed outside recovery"
     with daemon(target, root, settings, env, "recovered-stderr") as (process, _):
-        assert usage_row(db, secure) == (id_, revision + 1, cursor + 1, "indeterminate", raw_usage)
+        assert usage_row(db) == (id_, revision + 1, cursor + 1, "indeterminate", raw_usage)
         process.send_signal(signal.SIGTERM)
         assert process.wait(timeout=10) == 0
     assert UsagePeer.calls.empty(), "restart sent another provider POST"
@@ -312,31 +309,31 @@ def reject_unsealed_secure_database(target, root, config, env):
     settings = root / "unsealed.json"
     missing = root / "missing.sqlite"
 
-    def refused(path):
-        settings.write_text(json.dumps(config | {
-            "storage_backend": "seaorm-sqlite", "database": str(path),
-        }))
+    def refused(path, extra=None, expected=b"SQLite path or provenance rejected"):
+        settings.write_text(json.dumps(config | {"database": str(path)} | (extra or {})))
         result = subprocess.run(
             [target / "northd", "--config", settings], cwd=root, env=env,
             capture_output=True, timeout=15,
         )
         assert result.returncode != 0
         assert b"northd: ready" not in result.stderr
-        assert b"SQLite path or provenance rejected" in result.stderr
+        assert expected in result.stderr
         assert TOKEN.encode() not in result.stderr and KEY.encode() not in result.stderr
 
+    refused(missing, {"storage_backend": "seaorm-sqlite"},
+            b"expected a bounded typed configuration")
+    assert not missing.exists(), "retired selector created state"
     refused(missing)
-    assert not missing.exists(), "secure selection implicitly created state"
+    assert not missing.exists(), "startup implicitly created state"
 
-    legacy = root / "legacy.sqlite"
-    settings.write_text(json.dumps(config | {"database": str(legacy)}))
-    with daemon(target, root, settings, env, "legacy-stderr") as (process, _):
-        process.send_signal(signal.SIGTERM)
-        assert process.wait(timeout=10) == 0
-    reject_existing(target, root, legacy)
-    before = legacy.read_bytes()
-    refused(legacy)
-    assert legacy.read_bytes() == before, "secure selection changed legacy state"
+    foreign = root / "unsealed.sqlite"
+    with closing(sqlite3.connect(foreign)) as con:
+        con.execute("CREATE TABLE unrelated(value TEXT)")
+    foreign.chmod(0o600)
+    reject_existing(target, root, foreign)
+    before = foreign.read_bytes()
+    refused(foreign)
+    assert foreign.read_bytes() == before, "startup changed unsealed state"
 
 
 def verify_live_reconnect(target, root, settings, db, env, model):
@@ -408,7 +405,7 @@ def immediately_term_ready_daemon(target, root, settings, env):
     print("PASS: immediate SIGTERM after readiness exits cleanly")
 
 
-def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False,
+def verify(target, icr, usage_recovery=False, fault_then_ok=False,
            live_reconnect=False, ready_shutdown=False):
     provider, model, selection = provider_selection(icr)
     handler = UsagePeer if usage_recovery else ProviderPeer
@@ -416,7 +413,7 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False,
     server = threading.Thread(target=peer.serve_forever, daemon=True)
     server.start()
     try:
-        with tempfile.TemporaryDirectory(prefix="north-e2e-", dir=Path.home() if secure else None) as temporary:
+        with tempfile.TemporaryDirectory(prefix="north-e2e-", dir=Path.home()) as temporary:
             root = Path(temporary)
             settings = root / "north.json"
             db = root / "north.sqlite"
@@ -429,16 +426,10 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False,
                              "credential_env": "NORTH_PROVIDER_KEY",
                              "selection": selection}
             }
-            if secure:
-                assert not fault_then_ok
-                config["storage_backend"] = "seaorm-sqlite"
-                provision_fresh(target, root, db)
+            provision_fresh(target, root, db)
             settings.write_text(json.dumps(config))
             env = os.environ | {"NORTH_DAEMON_TOKEN": TOKEN, "NORTH_PROVIDER_KEY": KEY}
-            if secure:
-                reject_unsealed_secure_database(target, root,
-                                                {k: v for k, v in config.items() if k != "storage_backend"},
-                                                env)
+            reject_unsealed_secure_database(target, root, config, env)
             if ready_shutdown:
                 immediately_term_ready_daemon(target, root, settings, env)
                 assert handler.calls.empty(), "shutdown dispatched inference"
@@ -457,7 +448,7 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False,
                 verify_live_reconnect(target, root, settings, db, env, model)
                 return
             if usage_recovery:
-                usage_restart(target, root, settings, db, env, model, secure)
+                usage_restart(target, root, settings, db, env, model)
                 return
             logs = root / "stderr"
             with logs.open("w") as log:
@@ -504,13 +495,13 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False, secure=False,
                 assert process.returncode == 0, logs.read_text()
             with sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True) as audit:
                 assert audit.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-                assert audit.execute("PRAGMA user_version").fetchone() != (0,)
-                if secure:
-                    assert audit.execute("PRAGMA user_version").fetchone() == (3,)
-                    assert audit.execute("""
-                        SELECT principal,scope,typeof(session),state,typeof(usage_payload)
-                        FROM executions
-                    """).fetchall() == [(b"ci-owner", b"local-ci", "blob", "completed", "blob")]
+                assert audit.execute("PRAGMA application_id").fetchone() == (0x4E525448,)
+                assert audit.execute("PRAGMA user_version").fetchone() == (3,)
+                assert audit.execute("""
+                    SELECT principal,scope,typeof(session),state,typeof(usage_payload)
+                    FROM executions WHERE state='completed'
+                """).fetchall() == [(b"ci-owner", b"local-ci", "blob", "completed", "blob")]
+                assert audit.execute("SELECT COUNT(*) FROM executions").fetchone() == (1 + int(fault_then_ok),)
                 if fault_then_ok:
                     assert audit.execute("SELECT state FROM executions ORDER BY state").fetchall() == [
                         ("completed",), ("indeterminate",),
@@ -530,14 +521,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", type=Path, default=Path("target/debug"))
     parser.add_argument("--icr", action="store_true")
-    parser.add_argument("--seaorm-sqlite", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--usage-recovery", action="store_true")
     mode.add_argument("--fault-then-ok", action="store_true")
     mode.add_argument("--live-reconnect", action="store_true")
     mode.add_argument("--ready-shutdown", action="store_true")
     args = parser.parse_args()
-    if args.live_reconnect and args.seaorm_sqlite:
-        parser.error("the live reconnect witness uses the legacy fixture")
     verify(args.target.resolve(), args.icr, args.usage_recovery, args.fault_then_ok,
-           args.seaorm_sqlite, args.live_reconnect, args.ready_shutdown)
+           args.live_reconnect, args.ready_shutdown)

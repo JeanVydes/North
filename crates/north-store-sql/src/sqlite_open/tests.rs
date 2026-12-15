@@ -1,5 +1,7 @@
 //! Real Linux lease and opening witnesses; neither path touches existing data.
 
+mod receipts;
+
 use std::{
     error::Error,
     os::unix::fs::{PermissionsExt, symlink},

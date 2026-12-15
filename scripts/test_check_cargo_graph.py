@@ -14,6 +14,7 @@ def graph():
         "norte": REGISTRY, "norte-types": REGISTRY, "norte-core": REGISTRY,
         "raep-client": RAEP_SOURCE, "raep-net": RAEP_SOURCE,
         "raep-http": RAEP_SOURCE, "raep-server": RAEP_SOURCE,
+        "north-store-memory": None, "north-store-sql": None,
         "icr": ICR_SOURCE,
         "codec-check": REGISTRY,
     }
@@ -24,15 +25,63 @@ def graph():
         {"pkg": dep, "name": f"alias-{dep}", "dep_kinds": [{"kind": None, "target": None}]}
         for dep in edges.get(key, [])
     ]} for key in references]
+    linux = 'cfg(target_os = "linux")'
+    daemon = next(node for node in nodes if node["id"] == "north-daemon")
+    daemon["deps"].append({"name": "db", "pkg": "north-store-sql",
+                           "dep_kinds": [{"kind": None, "target": linux}]})
+    packages = [{"id": key, "source": source, "name": key, "version": "0.1.0"}
+                for key, source in references.items()]
+    next(p for p in packages if p["id"] == "north-daemon")["dependencies"] = [
+        {"name": "north-store-sql", "kind": None, "target": linux,
+         "optional": False, "features": ["sqlite-secure"]}]
     return {
-        "workspace_members": ["north-cli", "north-runtime", "north-daemon"],
-        "packages": [{"id": key, "source": source, "name": key, "version": "0.1.0"}
-                     for key, source in references.items()],
+        "workspace_members": [key for key, source in references.items() if source is None],
+        "packages": packages,
         "resolve": {"nodes": nodes},
     }
 
 
 class CargoGraphTest(unittest.TestCase):
+    def test_daemon_cannot_rely_on_feature_unification_or_target_drift(self):
+        for change in ({"optional": True}, {"features": ["sqlite"]}, {"kind": "dev"},
+                       {"features": ["sqlite-secure", "postgres"]}, {"target": None}):
+            with self.subTest(change=change):
+                data = graph()
+                daemon = next(p for p in data["packages"] if p["id"] == "north-daemon")
+                daemon["dependencies"][0].update(change)
+                self.assertTrue(any("non-optional Linux" in item for item in check(data)))
+        data = graph()
+        daemon = next(n for n in data["resolve"]["nodes"] if n["id"] == "north-daemon")
+        daemon["deps"][-1]["dep_kinds"][0]["target"] = "cfg(unix)"
+        self.assertTrue(any("only on Linux" in item for item in check(data)))
+
+    def test_daemon_memory_is_test_only_and_drivers_stay_inside_sql(self):
+        data = graph()
+        nodes = {n["id"]: n for n in data["resolve"]["nodes"]}
+        edge = {"name": "test_store", "pkg": "north-store-memory",
+                "dep_kinds": [{"kind": "dev", "target": None}]}
+        nodes["north-daemon"]["deps"].append(edge)
+        self.assertEqual([], check(data))
+        edge["dep_kinds"][0]["kind"] = None
+        self.assertIn("Daemon bypasses its storage adapter: north-store-memory", check(data))
+        nodes["north-daemon"]["deps"].pop()
+        data["packages"].append({"id": "driver", "name": "sqlx", "source": REGISTRY})
+        data["resolve"]["nodes"].append({"id": "driver", "deps": []})
+        edge["pkg"] = "driver"
+        nodes["north-store-sql"]["deps"].append(edge)
+        self.assertEqual([], check(data))
+        nodes["icr"]["deps"].append(edge)
+        self.assertIn("Daemon bypasses its storage adapter: sqlx", check(data))
+
+    def test_legacy_driver_cannot_return_as_a_test_alias(self):
+        data = graph()
+        data["packages"].append({"id": "old", "name": "rusqlite", "source": REGISTRY})
+        data["resolve"]["nodes"].append({"id": "old", "deps": []})
+        daemon = next(n for n in data["resolve"]["nodes"] if n["id"] == "north-daemon")
+        daemon["deps"].append({"name": "fixture", "pkg": "old",
+                               "dep_kinds": [{"kind": "dev", "target": "cfg(unix)"}]})
+        self.assertIn("Unexpected direct daemon storage dependency: rusqlite", check(data))
+
     def test_source_not_just_package_name(self):
         clean = graph()
         self.assertEqual([], check(clean))
@@ -98,9 +147,10 @@ class CargoGraphTest(unittest.TestCase):
         for name in ("north-store-memory", "sea-orm", "sqlx-postgres", "libsqlite3-sys"):
             with self.subTest(package=name):
                 altered = graph()
-                altered["packages"].append({"id": name, "source": REGISTRY,
-                                            "name": name, "version": "0.1.0"})
-                altered["resolve"]["nodes"].append({"id": name, "deps": []})
+                if name not in altered["workspace_members"]:
+                    altered["packages"].append({"id": name, "source": REGISTRY,
+                                                "name": name, "version": "0.1.0"})
+                    altered["resolve"]["nodes"].append({"id": name, "deps": []})
                 edge = {"pkg": name, "name": "db_alias",
                         "dep_kinds": [{"kind": "build", "target": "cfg(unix)"}]}
                 for root in ("norte-core", "codec-check"):
