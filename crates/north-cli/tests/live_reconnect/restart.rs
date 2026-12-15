@@ -80,3 +80,6 @@ async fn observe_restart() -> TestResult<()> {
     client.shutdown().await?;
     Ok(())
 }
+
+#[path = "durable.rs"]
+mod durable;

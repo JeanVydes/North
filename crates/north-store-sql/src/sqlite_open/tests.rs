@@ -65,10 +65,20 @@ async fn secure_profile_refuses_legacy_and_runs_sealed_fresh_store() -> Test {
     let session = SessionId::new("session")?;
     let expected = session.clone();
     let result = run(fresh.clone(), move |store| async move {
-        store.create(&owner, &key, &seal, &session).await
+        use north_runtime::StoreError;
+        store.verify_journal_mode(false).await?;
+        let id = store.create(&owner, &key, &seal, &session).await?;
+        assert!(matches!(
+            store.verify_journal_mode(true).await,
+            Err(StoreError::Conflict)
+        ));
+        Ok::<_, StoreError>(id)
     })
     .await??;
     assert_eq!(result, expected);
+    let durable = sandbox.path().join("durable.db");
+    provision(durable.clone()).await?;
+    durable::durable_capacity(durable).await?;
     abandoned_waiter_keeps_lease(fresh).await
 }
 
@@ -216,3 +226,5 @@ async fn secure_profile_crash_child() -> Test {
     drop(held);
     Ok(())
 }
+
+mod durable;

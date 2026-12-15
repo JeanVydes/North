@@ -1,7 +1,7 @@
 //! Stable RAEP request identity and its host binding.
-use north_runtime::{Fingerprint, RequestKey};
+use north_runtime::{Fingerprint, RequestKey, Submission};
 use raep_ports::{InvocationContext, RuntimeError};
-use raep_types::ResourceRef;
+use raep_types::{ExecutionId, ResourceRef, SessionId};
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
@@ -44,5 +44,19 @@ pub(super) fn identity(
     Ok((
         request,
         Fingerprint::new(fingerprint).map_err(|_| RuntimeError::InvalidIdentifier)?,
+    ))
+}
+
+pub(super) fn submission(
+    ctx: &InvocationContext,
+    session: &SessionId,
+    binding: &[u8; 32],
+) -> Result<Submission, RuntimeError> {
+    let (key, fingerprint) = identity(ctx, binding)?;
+    Ok(Submission::new(
+        Some(super::session_id(session)?),
+        key,
+        fingerprint,
+        super::execution_id(&ExecutionId::generate())?,
     ))
 }

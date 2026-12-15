@@ -63,6 +63,7 @@ pub(in crate::conformance) async fn verify_crash(
     ));
     let (owner, request) = request()?;
     let store = RelationalStore {
+        namespace: None,
         db: db.clone(),
         epoch: None,
     };
@@ -113,6 +114,7 @@ async fn crash_child() -> Result<(), Box<dyn StdError>> {
     let db = Database::connect(options).await.map_err(crate::database)?;
     let epoch = owner::claim(&db).await?;
     let store = RelationalStore {
+        namespace: None,
         db,
         epoch: Some(epoch),
     };

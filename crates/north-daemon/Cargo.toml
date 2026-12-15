@@ -38,6 +38,7 @@ tempfile.workspace = true
 schemars = "1"
 futures-util.workspace = true
 raep-client.workspace = true
+raep-core.workspace = true
 raep-net.workspace = true
 async-trait = "0.1"
 norte-core = "=0.1.0"

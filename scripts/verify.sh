@@ -43,6 +43,7 @@ if [ "$(uname -s)" = Linux ]; then
     python3 tests/first_inference.py
     python3 tests/first_inference.py --icr
     python3 tests/first_inference.py --live-reconnect
+    python3 tests/durable_restart.py
     python3 tests/first_inference.py --ready-shutdown
     python3 tests/first_inference.py --usage-recovery
     python3 tests/first_inference.py --fault-then-ok

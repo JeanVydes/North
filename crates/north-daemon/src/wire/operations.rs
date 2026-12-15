@@ -239,10 +239,13 @@ async fn heterogeneous_reads_use_the_daemon_registry() -> Check {
         TOKEN.into(),
         host,
         observations,
-        registry(&calls)?,
-        move |check: &ScopeCheck| {
-            matches!(check.scope, Scope::Standard(StandardScope::Discover))
-                || grants.load(Ordering::SeqCst)
+        super::Composition {
+            operations: registry(&calls)?,
+            permits: move |check: &ScopeCheck| {
+                matches!(check.scope, Scope::Standard(StandardScope::Discover))
+                    || grants.load(Ordering::SeqCst)
+            },
+            journal: None,
         },
         stop.clone().cancelled_owned(),
     ));

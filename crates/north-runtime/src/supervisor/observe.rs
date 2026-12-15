@@ -1,6 +1,6 @@
 //! Observation does not own execution, and missing task ownership is explicit.
 
-use crate::{Cursor, ExecutionId, Observation, Owner, State, Store};
+use crate::{Cursor, ExecutionId, Observation, Owner, State, Store, Submission};
 
 use std::sync::Arc;
 
@@ -33,6 +33,24 @@ impl<S: Store> Supervisor<S> {
 }
 
 impl<S: Store + Send + Sync + 'static> ObservationReader<S> {
+    /// Read a committed admission receipt with the exact owner, scope, key and fingerprint.
+    /// The proposed execution identity is ignored. A miss does not authorize dispatch.
+    ///
+    /// # Errors
+    /// Reports scope, fingerprint conflict, or persistence errors.
+    pub async fn receipt(
+        &self,
+        owner: &Owner,
+        request: &Submission,
+    ) -> Supervised<Option<ExecutionId>, S::Error> {
+        self.shared.authorize(owner)?;
+        self.shared
+            .store
+            .receipt(owner, request)
+            .await
+            .map_err(store_error)
+    }
+
     /// Fetch the next committed observation, waiting for progress when owned.
     /// Each observer maintains its own cursor; reads do not acknowledge events.
     /// Returns `None` only after the terminal state has no event after the cursor.

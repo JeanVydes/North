@@ -38,6 +38,8 @@ struct Settings {
     scope: String,
     parallelism: NonZeroUsize,
     recovery_bound: NonZeroUsize,
+    #[serde(default)]
+    durable_recovery: bool,
     provider: ProviderConfig,
 }
 
@@ -77,6 +79,7 @@ impl RuntimeSettings {
 pub(crate) struct Instance {
     pub(crate) runtime: RuntimeSettings,
     pub(crate) database: PathBuf,
+    pub(crate) durable_recovery: bool,
     pub(crate) provider: ProviderConfig,
 }
 
@@ -104,6 +107,7 @@ impl Instance {
         Ok(Self {
             runtime,
             database,
+            durable_recovery: config.durable_recovery,
             provider: config.provider,
         })
     }

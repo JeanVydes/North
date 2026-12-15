@@ -1,12 +1,6 @@
 //! Compose a sealed database owner with the daemon lifecycle.
-use std::{future::Future, io, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
-use thiserror::Error;
-use tokio::{net::TcpListener, task, time};
-use tokio_util::sync::CancellationToken;
-
 use crate::{
-    config::Instance,
-    config::RuntimeSettings,
+    config::{Instance, RuntimeSettings},
     provider,
     wire::{self, Host, Observations, OperationGate},
 };
@@ -17,7 +11,10 @@ use north_runtime::{
 };
 use raep_ports::ScopeCheck;
 use raep_server::OperationRegistry;
-
+use std::{future::Future, io, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+use thiserror::Error;
+use tokio::{net::TcpListener, task, time};
+use tokio_util::sync::CancellationToken;
 #[derive(Debug, Error)]
 enum DaemonError<E: std::error::Error + 'static> {
     #[error("supervisor unavailable: {0}")]
@@ -34,8 +31,9 @@ enum DaemonError<E: std::error::Error + 'static> {
     Settings(#[from] crate::config::ConfigError),
     #[error("operation composition failed")]
     Composition,
+    #[error("database does not permit the configured durable recovery mode")]
+    JournalMode,
 }
-
 /// Run the standard command-line daemon without contributed operations.
 pub fn start() -> ExitCode {
     let result = tokio::runtime::Builder::new_current_thread()
@@ -56,7 +54,6 @@ pub fn start() -> ExitCode {
         }
     }
 }
-
 async fn entry() -> Result<(), Box<dyn std::error::Error>> {
     const USAGE: &str = "usage: northd --config <path> | northd --provision-sqlite <absolute-path>";
     let mut args = std::env::args_os().skip(1);
@@ -85,7 +82,6 @@ async fn entry() -> Result<(), Box<dyn std::error::Error>> {
     north_store_sql::sqlite_open::provision(path).await?;
     Ok(())
 }
-
 enum End<E> {
     Signal,
     Carrier(Result<Result<(), wire::WireError>, task::JoinError>),
@@ -96,14 +92,29 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let Instance {
         runtime,
         database,
+        durable_recovery,
         provider,
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
     let binding_fingerprint = provider.binding_fingerprint();
     let provider = task::spawn_blocking(move || provider::open(provider)).await??;
-    north_store_sql::sqlite_open::run(database, move |store| {
+    north_store_sql::sqlite_open::run(database, move |store| async move {
+        let mode_error = |_| DaemonError::JournalMode;
+        let (store, journal) = if durable_recovery {
+            let (store, journal) = store
+                .with_journal(&runtime.owner)
+                .await
+                .map_err(mode_error)?;
+            (
+                store,
+                Some(Arc::new(journal) as Arc<dyn raep_ports::DurableSessionJournal>),
+            )
+        } else {
+            store.verify_journal_mode(false).await.map_err(mode_error)?;
+            (store, None)
+        };
         serve_bound(
             runtime,
-            store,
+            (store, journal),
             provider,
             binding_fingerprint,
             shutdown,
@@ -114,6 +125,7 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 ))
             },
         )
+        .await
     })
     .await??;
     Ok(())
@@ -145,7 +157,7 @@ where
 {
     serve_bound(
         settings,
-        store,
+        (store, None),
         provider,
         binding_fingerprint,
         shutdown,
@@ -154,14 +166,13 @@ where
     .await?;
     Ok(())
 }
-
 async fn serve_bound<
     S: Store + Send + Sync + 'static,
     M: Model + 'static,
     P: Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
 >(
     settings: RuntimeSettings,
-    store: S,
+    (store, journal): (S, Option<Arc<dyn raep_ports::DurableSessionJournal>>),
     provider: M,
     binding_fingerprint: [u8; 32],
     shutdown: impl Future<Output = ()>,
@@ -210,8 +221,11 @@ async fn serve_bound<
         bearer,
         host,
         observations,
-        operations,
-        permits,
+        wire::Composition {
+            operations,
+            permits,
+            journal,
+        },
         carrier_stop.cancelled_owned(),
     ));
     eprintln!("northd: ready http://{address}");

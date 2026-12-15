@@ -58,15 +58,24 @@ async fn websocket_only(request: Request, next: Next) -> Result<Response, Status
     Ok(next.run(request).await)
 }
 
-/// Bind the official, bounded volatile RAEP journal. No durable replay offer.
+pub(crate) struct Composition<P> {
+    pub operations: OperationRegistry,
+    pub permits: P,
+    pub journal: Option<Arc<dyn raep_ports::DurableSessionJournal>>,
+}
+
+/// Bind the official RAEP runtime with an optional durable session journal.
 /// Shutdown closes new admissions independently of upgraded socket lifetimes.
 pub(crate) async fn serve<S: Store + Send + Sync + 'static>(
     listener: TcpListener,
     bearer: String,
     host: Arc<Host<S>>,
     observations: Observations<S>,
-    operations: OperationRegistry,
-    permits: impl Fn(&raep_ports::ScopeCheck) -> bool + Send + Sync + 'static,
+    Composition {
+        operations,
+        permits,
+        journal,
+    }: Composition<impl Fn(&raep_ports::ScopeCheck) -> bool + Send + Sync + 'static>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), WireError> {
     let access = Access::new(
@@ -88,7 +97,15 @@ pub(crate) async fn serve<S: Store + Send + Sync + 'static>(
         host.clone(),
         operations,
     );
-    let server = ProtocolServer::with_runtime(limits(), runtime)?;
+    let mut config = limits();
+    if journal.is_some() {
+        config.replay.events = NonZeroUsize::new(128).unwrap_or(NonZeroUsize::MIN);
+    }
+    let server = ProtocolServer::with_runtime(config, runtime)?;
+    let server = match journal {
+        Some(journal) => server.with_durable_journal(journal),
+        None => server,
+    };
     let state =
         raep_http::shared_state(server, access.clone(), access, 8).map_err(WireError::Adapter)?;
     let router = raep_http::router(state).layer(middleware::from_fn(websocket_only));

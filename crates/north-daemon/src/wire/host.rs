@@ -3,10 +3,10 @@
 mod keys;
 
 use super::{OperationGate, WireError};
-use keys::identity;
+use keys::{identity, submission};
 use norte::{ModelRef, ModelRequest, StreamLimits};
 use north_runtime::supervisor::{SupervisionError, Supervisor};
-use north_runtime::{self as domain, Owner, Store, Submission};
+use north_runtime::{self as domain, Owner, Store};
 use raep_ports::{
     AgentDiscovery, ExecutionControl, InteractionAccess, InvocationContext, ResourceAccess,
     RuntimeError, RuntimeFuture, SessionAccess,
@@ -219,13 +219,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
             if text.is_empty() || text.len() > 65_536 {
                 return Err(RuntimeError::Unsupported);
             }
-            let (key, fingerprint) = identity(ctx, &self.binding_fingerprint)?;
-            let proposal = Submission::new(
-                Some(session_id(session)?),
-                key,
-                fingerprint,
-                execution_id(&ExecutionId::generate())?,
-            );
+            let proposal = submission(ctx, session, &self.binding_fingerprint)?;
             let mut generation = ModelRequest::new(
                 self.model.clone(),
                 vec![norte::Message::user(text.as_str())],
@@ -241,6 +235,30 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
                 .submit(&self.owner, proposal, generation)
                 .await
                 .map_err(|error| failure(&error))?;
+            ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
+        })
+    }
+
+    fn reconcile_submission<'a>(
+        &'a self,
+        ctx: &'a InvocationContext,
+        session: &'a SessionId,
+    ) -> RuntimeFuture<'a, ExecutionId> {
+        Box::pin(async move {
+            let _operation = self.enter(ctx.principal())?;
+            if ctx.key().resource() != &ResourceRef::Session(session.clone()) {
+                return Err(RuntimeError::NotFound);
+            }
+            let request = submission(ctx, session, &self.binding_fingerprint)?;
+            let id = self
+                .supervisor
+                .observations()
+                .receipt(&self.owner, &request)
+                .await
+                .map_err(|error| failure(&error))?
+                .ok_or_else(|| RuntimeError::OutcomeUnknown {
+                    message: "receipt unavailable".into(),
+                })?;
             ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
         })
     }

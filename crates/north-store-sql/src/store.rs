@@ -16,6 +16,7 @@ use crate::{
 /// Opening a production store requires a verified bootstrap and recovery lease.
 /// This type intentionally exposes no public constructor yet.
 pub struct RelationalStore {
+    pub(super) namespace: Option<crate::journal::Namespace>,
     pub(super) db: DatabaseConnection,
     pub(super) epoch: Option<crate::owner::WriteEpoch>,
 }
@@ -30,7 +31,16 @@ impl Store for RelationalStore {
         fingerprint: &Fingerprint,
         id: &SessionId,
     ) -> ResultOf<SessionId> {
-        session::create(&self.db, self.epoch.as_ref(), owner, key, fingerprint, id).await
+        session::create(
+            &self.db,
+            self.epoch.as_ref(),
+            self.namespace.as_ref(),
+            owner,
+            key,
+            fingerprint,
+            id,
+        )
+        .await
     }
 
     async fn exists(&self, owner: &Owner, id: &SessionId) -> ResultOf<bool> {
@@ -41,7 +51,14 @@ impl Store for RelationalStore {
     }
 
     async fn close(&self, owner: &Owner, id: &SessionId) -> ResultOf<()> {
-        session::close(&self.db, self.epoch.as_ref(), owner, id).await
+        session::close(
+            &self.db,
+            self.epoch.as_ref(),
+            self.namespace.as_ref(),
+            owner,
+            id,
+        )
+        .await
     }
 
     async fn belongs_to_session(

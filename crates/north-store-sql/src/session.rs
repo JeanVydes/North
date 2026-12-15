@@ -73,6 +73,7 @@ async fn replay(
 pub(super) async fn create(
     db: &DatabaseConnection,
     epoch: Option<&crate::owner::WriteEpoch>,
+    namespace: Option<&crate::journal::Namespace>,
     owner: &Owner,
     key: &RequestKey,
     fingerprint: &Fingerprint,
@@ -95,6 +96,11 @@ pub(super) async fn create(
     )?;
     match tx.execute_raw(insert).await {
         Ok(row) if row.rows_affected() == 1 => {
+            if let Some(namespace) = namespace {
+                // RAEP creates a host session before it acquires its stream.
+                // A capacity failure must roll back the host INSERT as well.
+                namespace.reserve_slot(&tx, owner, session).await?;
+            }
             tx.commit().await.map_err(database)?;
             Ok(session.clone())
         }
@@ -113,6 +119,7 @@ pub(super) async fn create(
 pub(super) async fn close(
     db: &DatabaseConnection,
     epoch: Option<&crate::owner::WriteEpoch>,
+    namespace: Option<&crate::journal::Namespace>,
     owner: &Owner,
     session: &SessionId,
 ) -> ResultOf<()> {
@@ -148,6 +155,9 @@ pub(super) async fn close(
             != 1
         {
             return Err(StoreError::Corrupt);
+        }
+        if let Some(namespace) = namespace {
+            namespace.close_slot(&tx, owner, session).await?;
         }
     }
     tx.commit().await.map_err(database)

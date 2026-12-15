@@ -9,7 +9,7 @@ use sea_orm::{DatabaseConnection, TransactionTrait};
 use crate::{Error, ResultOf, bound, database};
 
 /// Not a network or process lease. An epoch orders commits in one database.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct WriteEpoch(i64);
 
 fn ownership() -> StoreError<Error> {

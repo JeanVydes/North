@@ -10,7 +10,6 @@ use std::{num::NonZeroUsize, time::Duration};
 use crate::{admission, observe, records, session};
 
 mod depth;
-
 type Test = Result<(), Box<dyn std::error::Error>>;
 
 pub(super) async fn database(
@@ -58,15 +57,15 @@ async fn actual_file_replays_exactly_and_preserves_close_exclusion() -> Test {
     let exact = Fingerprint::new("exact-commitment")?;
     let different = Fingerprint::new("other-commitment")?;
     assert_eq!(
-        session::create(&db, None, &alice, &create, &exact, &id).await?,
+        session::create(&db, None, None, &alice, &create, &exact, &id).await?,
         id
     );
     assert_eq!(
-        session::create(&db, None, &alice, &create, &exact, &next).await?,
+        session::create(&db, None, None, &alice, &create, &exact, &next).await?,
         id
     );
     assert!(matches!(
-        session::create(&db, None, &alice, &create, &different, &next).await,
+        session::create(&db, None, None, &alice, &create, &different, &next).await,
         Err(StoreError::Conflict)
     ));
     let call = RequestKey::new("run")?;
@@ -93,11 +92,12 @@ async fn actual_file_replays_exactly_and_preserves_close_exclusion() -> Test {
         actual => return Err(format!("expected one fresh and one replay, got {actual:?}").into()),
     }
     assert!(matches!(
-        session::close(&db, None, &alice, &id).await,
+        session::close(&db, None, None, &alice, &id).await,
         Err(StoreError::Conflict)
     ));
     session::create(
         &db,
+        None,
         None,
         &alice,
         &RequestKey::new("create-b")?,
@@ -105,8 +105,8 @@ async fn actual_file_replays_exactly_and_preserves_close_exclusion() -> Test {
         &next,
     )
     .await?;
-    session::close(&db, None, &alice, &next).await?;
-    session::close(&db, None, &alice, &next).await?;
+    session::close(&db, None, None, &alice, &next).await?;
+    session::close(&db, None, None, &alice, &next).await?;
     let closed = Submission::new(Some(next), RequestKey::new("closed")?, different, first);
     assert!(matches!(
         admission::admit(&db, None, &alice, &closed).await,
