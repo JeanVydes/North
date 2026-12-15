@@ -48,31 +48,61 @@ impl<S: Store + Send + Sync + 'static> ObservationReader<S> {
     ) -> Supervised<Option<(Cursor, Observation)>, S::Error> {
         self.shared.authorize(owner)?;
         loop {
-            let wake = self.shared.changed.notified();
-            tokio::pin!(wake);
-            wake.as_mut().enable();
-            let store = &self.shared.store;
-            let state = store
-                .snapshot(owner, id)
-                .await
-                .map_err(store_error)?
-                .state();
-            let next = store.next(owner, id, cursor).await.map_err(store_error)?;
-            if next.is_some() || matches!(state, State::Terminal(_)) {
-                return Ok(next);
-            }
-            if matches!(state, State::Admitted | State::Active | State::Cancelling)
-                && self.shared.token(id)?.is_none()
-            {
-                let snapshot = store.snapshot(owner, id).await.map_err(store_error)?;
-                let next = store.next(owner, id, cursor).await.map_err(store_error)?;
-                let ended = matches!(snapshot.state(), State::Terminal(_));
-                if next.is_some() || ended {
+            let run = self.shared.active(id)?;
+            if let Some(run) = run.as_ref() {
+                let wake = run.changed.notified();
+                tokio::pin!(wake);
+                wake.as_mut().enable();
+                let sample = self.sample(owner, id, cursor).await;
+                if !self
+                    .shared
+                    .active(id)?
+                    .is_some_and(|current| Arc::ptr_eq(run, &current))
+                {
+                    continue;
+                }
+                let (state, next) = sample?;
+                if next.is_some() || matches!(state, State::Terminal(_)) {
+                    return Ok(next);
+                }
+                wake.await;
+            } else {
+                let sample = self.sample(owner, id, cursor).await;
+                if self.shared.active(id)?.is_some() {
+                    continue;
+                }
+                let (state, next) = sample?;
+                if next.is_some() || matches!(state, State::Terminal(_)) {
+                    return Ok(next);
+                }
+                // A run could have completed while the initial sample was in
+                // flight. Resample after observing that no run owns the ID.
+                let sample = self.sample(owner, id, cursor).await;
+                if self.shared.active(id)?.is_some() {
+                    continue;
+                }
+                let (state, next) = sample?;
+                if next.is_some() || matches!(state, State::Terminal(_)) {
                     return Ok(next);
                 }
                 return Err(SupervisionError::Unknown);
             }
-            wake.await;
         }
+    }
+
+    async fn sample(
+        &self,
+        owner: &Owner,
+        id: &ExecutionId,
+        cursor: Cursor,
+    ) -> Supervised<(State, Option<(Cursor, Observation)>), S::Error> {
+        let store = &self.shared.store;
+        let state = store
+            .snapshot(owner, id)
+            .await
+            .map_err(store_error)?
+            .state();
+        let next = store.next(owner, id, cursor).await.map_err(store_error)?;
+        Ok((state, next))
     }
 }

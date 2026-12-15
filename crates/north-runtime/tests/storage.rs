@@ -31,6 +31,7 @@ pub(crate) struct Memory {
     after_commit: Option<Arc<ReceiptBarrier>>,
     after_cancel: Option<Arc<ReceiptBarrier>>,
     before_result: Option<Arc<ReceiptBarrier>>,
+    reads: Option<Arc<embedded::fanout::Recorder>>,
 }
 
 #[derive(Default)]

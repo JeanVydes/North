@@ -166,7 +166,12 @@ impl Store for Memory {
         owner: &Owner,
         id: &ExecutionId,
     ) -> impl std::future::Future<Output = ResultOf<Snapshot>> + Send {
-        on_poll(move || self.read(owner, id, |e| Ok(e.value.clone())))
+        on_poll(move || {
+            if let Some(reads) = &self.reads {
+                reads.record(owner, id, false);
+            }
+            self.read(owner, id, |e| Ok(e.value.clone()))
+        })
     }
     async fn change(
         &self,
@@ -212,6 +217,9 @@ impl Store for Memory {
         after: Cursor,
     ) -> impl std::future::Future<Output = ResultOf<Option<(Cursor, Observation)>>> + Send {
         on_poll(move || {
+            if let Some(reads) = &self.reads {
+                reads.record(owner, id, true);
+            }
             self.read(owner, id, |e| {
                 if after > e.value.cursor() {
                     return Err(StoreError::Conflict);

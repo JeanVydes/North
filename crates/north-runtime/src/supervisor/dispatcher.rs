@@ -140,14 +140,19 @@ fn stream_within_bounds(requested: StreamLimits) -> bool {
 struct ActiveRun<S> {
     owner: Arc<Shared<S>>,
     id: ExecutionId,
+    run: Arc<super::Active>,
 }
 
 impl<S> Drop for ActiveRun<S> {
     fn drop(&mut self) {
-        if let Ok(mut active) = self.owner.active.lock() {
+        if let Ok(mut active) = self.owner.active.lock()
+            && active
+                .get(&self.id)
+                .is_some_and(|run| Arc::ptr_eq(run, &self.run))
+        {
             active.remove(&self.id);
         }
-        self.owner.changed.notify_waiters();
+        self.run.changed.notify_waiters();
     }
 }
 
@@ -243,18 +248,33 @@ async fn dispatch<S: Store + Send + Sync + 'static>(
             let token = link
                 .as_ref()
                 .map_or_else(|| stop.child_token(), |child| child.stop.clone());
-            if let Ok(mut active) = shared.active.lock() {
-                active.insert(id.clone(), token.clone());
-            } else {
+            let run = Arc::new(super::Active {
+                stop: token,
+                changed: tokio::sync::Notify::new(),
+            });
+            let registered =
+                shared
+                    .active
+                    .lock()
+                    .is_ok_and(|mut active| match active.entry(id.clone()) {
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            entry.insert(Arc::clone(&run));
+                            true
+                        }
+                        std::collections::hash_map::Entry::Occupied(_) => false,
+                    });
+            if !registered {
                 let _ = reply.send(Err(SupervisionError::Unknown));
                 return;
             }
             let guard = ActiveRun {
                 owner: Arc::clone(shared),
                 id: id.clone(),
+                run,
             };
             running.spawn(async move {
-                let result = execution::run(&guard.owner, &owner, &guard.id, work, &token).await;
+                let result =
+                    execution::run(&guard.owner, &owner, &guard.id, work, &guard.run.stop).await;
                 drop(guard);
                 drop(lease);
                 if let (Some(child), Some(output)) = (link, result?) {

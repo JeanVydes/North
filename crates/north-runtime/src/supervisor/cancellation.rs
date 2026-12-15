@@ -76,11 +76,11 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
                     .request_cancel(&caller, &target)
                     .await
                     .map_err(store_error)?;
-                shared.changed.notify_waiters();
-                if committed.state() == State::Cancelling
-                    && let Some(token) = shared.token(&target)?
-                {
-                    token.cancel();
+                if let Some(run) = shared.active(&target)? {
+                    if committed.state() == State::Cancelling {
+                        run.stop.cancel();
+                    }
+                    run.changed.notify_waiters();
                 }
                 Ok(())
             })?

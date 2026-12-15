@@ -1,5 +1,6 @@
 //! Deterministic native SDK model for the supervisor integration tests.
 use super::{Check, Memory};
+use futures_util::{StreamExt, stream};
 use norte_core::{
     ContinuityAdapter, FinishReason, GenerationCapabilities, Message, Model, ModelId, ModelRef,
     ModelRequest, ModelStream, ProviderId, StreamEvent, Usage, no_continuity::NoContinuity,
@@ -23,6 +24,7 @@ pub(super) struct Probe {
     model: ModelRef,
     capabilities: GenerationCapabilities,
     pub(super) events: Vec<StreamEvent>,
+    pub(super) tail: Option<Arc<Notify>>,
     owner: Owner,
     id: ExecutionId,
     pub(super) control: Arc<Control>,
@@ -51,9 +53,17 @@ impl Model for Probe {
         self.control.calls.fetch_add(1, Ordering::SeqCst);
         self.control.entered.notify_one();
         self.control.release.notified().await;
-        Ok(Box::pin(futures_util::stream::iter(
-            self.events.clone().into_iter().map(Ok),
-        )))
+        let mut events = self.events.clone().into_iter().map(Ok);
+        if let Some(release) = self.tail.clone() {
+            let first = events.next();
+            let rest = stream::once(async move {
+                release.notified().await;
+                stream::iter(events)
+            })
+            .flatten();
+            return Ok(Box::pin(stream::iter(first).chain(rest)));
+        }
+        Ok(Box::pin(stream::iter(events)))
     }
 }
 
@@ -108,6 +118,7 @@ pub(super) fn probe(db: &Memory, owner: &Owner, id: &ExecutionId) -> Check<Probe
         capabilities: GenerationCapabilities::default(),
         db: db.clone(),
         events: events().into(),
+        tail: None,
         owner: owner.clone(),
         id: id.clone(),
         control: Arc::new(Control::default()),
