@@ -12,7 +12,7 @@ use std::{
 };
 use thiserror::Error;
 
-const USAGE: &str = "Usage: north discover --endpoint <http[s]://host:port> --token-env <NAME>\n       north prompt --endpoint <http[s]://host:port> --token-env <NAME> <text>\n       north service run --config <path>";
+const USAGE: &str = "Usage: north discover --endpoint <http[s]://host:port> --token-env <NAME>\n       north prompt --endpoint <http[s]://host:port> --token-env <NAME> <text>\n       north invoke --endpoint <http[s]://host:port> --token-env <NAME> <name> <version> <json>\n       north service run --config <path>";
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 const DEADLINE: Duration = Duration::from_secs(120);
 
@@ -37,6 +37,7 @@ enum Error {
 enum CommandKind {
     Discover,
     Prompt(String),
+    Invoke(Box<raep_types::OperationContractId>, String),
 }
 
 enum Action {
@@ -49,7 +50,7 @@ enum Action {
 }
 
 fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Error> {
-    let args: Vec<_> = args.take(7).collect();
+    let args: Vec<_> = args.take(9).collect();
     match args.as_slice() {
         [help] if help == "--help" || help == "-h" => Ok(Action::Help),
         [service, run, flag, config]
@@ -69,6 +70,25 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Error> {
                         .ok_or(Error::Prompt)?
                         .to_owned(),
                 ),
+                [name, version, input] if verb == "invoke" => {
+                    let contract = raep_types::OperationContractId {
+                        name: name
+                            .to_str()
+                            .ok_or(Error::Arguments)?
+                            .parse()
+                            .map_err(|_| Error::Arguments)?,
+                        version: version
+                            .to_str()
+                            .ok_or(Error::Arguments)?
+                            .parse()
+                            .map_err(|_| Error::Arguments)?,
+                    };
+                    let body = input
+                        .to_str()
+                        .filter(|s| !s.is_empty() && s.len() <= MAX_PROMPT_BYTES)
+                        .ok_or(Error::Arguments)?;
+                    CommandKind::Invoke(Box::new(contract), body.to_owned())
+                }
                 _ => return Err(Error::Arguments),
             };
             let origin = origin.to_str().ok_or(Error::Arguments)?;
@@ -188,6 +208,34 @@ mod tests {
         assert!(valid_env("NORTH_TOKEN_1"));
         for name in ["", "=abc", "TOKEN=value", "$TOKEN", "2NAME", "with space"] {
             assert!(!valid_env(name));
+        }
+    }
+}
+
+#[cfg(test)]
+mod invocation_tests {
+    use super::{Error, MAX_PROMPT_BYTES, OsString, parse};
+
+    #[test]
+    fn reject_invalid_contracts_and_oversized_arguments_before_connecting() {
+        let oversized = "x".repeat(MAX_PROMPT_BYTES.saturating_add(1));
+        for tail in [
+            &["invalid", "1", "{}"][..],
+            &["test.run", "", "{}"],
+            &["test.run", "1", &oversized],
+            &["test.run", "1", "{}", "extra"],
+        ] {
+            let args = [
+                "invoke",
+                "--endpoint",
+                "http://127.0.0.1",
+                "--token-env",
+                "NORTH_TEST",
+            ]
+            .iter()
+            .chain(tail)
+            .map(OsString::from);
+            assert!(matches!(parse(args), Err(Error::Arguments)));
         }
     }
 }

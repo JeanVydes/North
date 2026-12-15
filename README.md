@@ -17,7 +17,7 @@ See the [architecture](ARCHITECTURE.md), [acceptance gates](docs/acceptance.md),
 and [traceability](docs/traceability.md). The three [historical source
 documents](docs/mandate/) are preserved unchanged.
 
-The daemon requires Linux and a [freshly provisioned, sealed SQLite
+The standard daemon binary requires Linux and a [freshly provisioned, sealed SQLite
 database](crates/north-daemon/SEAORM-SQLITE.md). Other platforms reject
 daemon startup and provisioning; they do not fall back to Memory. This
 restriction belongs to the daemon, not the runtime's storage contract.
@@ -37,5 +37,8 @@ modifying existing files. No package is distributed.
 Run `north discover --endpoint <origin> --token-env NORTH_DAEMON_TOKEN`
 to print the authenticated RAEP discovery result as one JSON line without
 creating a session or starting inference. The environment variable holds
-the bearer token. The current daemon exposes one agent and no operations.
+the bearer token. The standard daemon exposes one agent and no operations.
+A trusted Linux host can instead compose the experimental
+`north_daemon::run` with its own model, store, RAEP registry and scoped
+grants. See the [embedding boundary](docs/extensibility-signatures.md).
 A visible contract is not permission to invoke it.

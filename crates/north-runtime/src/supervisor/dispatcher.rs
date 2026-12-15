@@ -31,6 +31,18 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         request: Submission,
         generation: ModelRequest,
     ) -> Supervised<ExecutionId, S::Error> {
+        match self.generate(owner, request, generation, None).await? {
+            Admission::Fresh(id) | Admission::Replay(id) => Ok(id),
+        }
+    }
+
+    pub(super) async fn generate(
+        &self,
+        owner: &Owner,
+        request: Submission,
+        generation: ModelRequest,
+        link: Option<super::inference::Link>,
+    ) -> Supervised<Admission, S::Error> {
         self.shared.authorize(owner)?;
         if generation.model != self.shared.model {
             return Err(SupervisionError::Binding);
@@ -38,12 +50,8 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         if !stream_within_bounds(generation.limits) {
             return Err(SupervisionError::Limits);
         }
-        match self
-            .enqueue(owner, request, Work::Generation(Box::new(generation)))
-            .await?
-        {
-            Admission::Fresh(id) | Admission::Replay(id) => Ok(id),
-        }
+        self.enqueue(owner, request, Work::Generation(Box::new(generation), link))
+            .await
     }
 
     pub(super) async fn enqueue(
@@ -53,7 +61,7 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         work: Work,
     ) -> Supervised<Admission, S::Error> {
         let capacity = match &work {
-            Work::Generation(_) => &self.shared.capacity,
+            Work::Generation(..) => &self.shared.capacity,
             Work::Behavior(_) => &self.shared.behaviors,
         };
         let lease = match Arc::clone(capacity).try_acquire_owned() {
@@ -196,10 +204,20 @@ async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
     let Submit {
         owner,
         request,
-        work,
+        mut work,
         lease,
         reply,
     } = submit;
+    let link = match &mut work {
+        Work::Generation(_, link) => link.take(),
+        Work::Behavior(_) => None,
+    };
+    // The final grant check orders this local admission before subsequent revocation.
+    // Revocation never rolls back a previously authorized external effect.
+    if link.as_ref().is_some_and(super::inference::Link::closed) {
+        let _ = reply.send(Err(SupervisionError::Missing));
+        return;
+    }
     let admission = shared
         .store
         .admit(&owner, &request)
@@ -207,7 +225,9 @@ async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
         .map_err(store_error);
     match admission {
         Ok(Admission::Fresh(id)) => {
-            let token = stop.child_token();
+            let token = link
+                .as_ref()
+                .map_or_else(|| stop.child_token(), |child| child.stop.clone());
             if let Ok(mut active) = shared.active.lock() {
                 active.insert(id.clone(), token.clone());
             } else {
@@ -224,7 +244,10 @@ async fn dispatch<S: Store + Send + Sync + 'static, M: Model + 'static>(
                     execution::run(&guard.owner, &*model, &owner, &guard.id, work, &token).await;
                 drop(guard);
                 drop(lease);
-                result
+                if let (Some(child), Some(output)) = (link, result?) {
+                    let _ = child.output.send(output);
+                }
+                Ok(())
             });
             let _ = reply.send(Ok(Admission::Fresh(id)));
         }

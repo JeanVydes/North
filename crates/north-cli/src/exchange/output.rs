@@ -78,6 +78,14 @@ pub(super) async fn present<'a, E: std::error::Error + 'static>(
     Ok(None)
 }
 
+// A terminal may arrive without any message. Only an unfinished message
+// contradicts successful delivery; failure can legitimately end mid-message.
+pub(super) enum Output {
+    Absent,
+    Streaming,
+    Applied,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

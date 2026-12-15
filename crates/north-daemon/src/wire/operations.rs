@@ -1,5 +1,5 @@
 //! Static read-only fixtures. No extension is installed by the product.
-use super::{Access, Host, Observations, OperationGate, OperationRegistry, serve_registered};
+use super::{Host, Observations, OperationGate, OperationRegistry, serve};
 use norte_core::{
     ContinuityAdapter, GenerationCapabilities, Model, ModelId, ModelRef, ModelRequest, ModelStream,
     ProviderId, no_continuity::NoContinuity,
@@ -7,20 +7,16 @@ use norte_core::{
 use north_runtime::{Owner, PrincipalId, ScopeId, supervisor::Supervisor};
 use raep_client::Client;
 use raep_net::{Endpoint, NetworkCarrier};
-use raep_ports::{
-    Authorization, Authorizer, BoxFuture, InvocationContext, OperationHandler, OperationSpec,
-    RuntimeFuture, ScopeCheck,
-};
+use raep_ports::{InvocationContext, OperationHandler, OperationSpec, RuntimeFuture, ScopeCheck};
 use raep_types::{
     AttachAccess, AttachRequest, Attachment, CapabilitySet, ClientId, ContractVersion,
     DiscoverRequest, Envelope, ErrorCode, ExtensionName, Frame, FrameId, Idempotency, InvocationId,
     InvocationMode, InvocationOutcome, InvokeRequest, Negotiate, OperationContractId,
-    OperationDescriptor, Principal, Request, ResourceKind, ResourceRef, Response, Scope,
-    SessionTarget, SideEffect, StandardErrorCode, StandardScope,
+    OperationDescriptor, Request, ResourceKind, ResourceRef, Response, Scope, SessionTarget,
+    SideEffect, StandardErrorCode, StandardScope,
 };
 use schemars::{JsonSchema, generate::SchemaSettings};
 use std::{
-    convert::Infallible,
     num::NonZeroUsize,
     sync::{
         Arc,
@@ -122,31 +118,6 @@ fn registry(calls: &Arc<AtomicUsize>) -> Check<OperationRegistry> {
         evaluate: |flag: bool| flag.to_string(),
     })?;
     Ok(ops)
-}
-
-struct Grants(Access, Arc<AtomicBool>, Principal);
-impl Authorizer for Grants {
-    type Error = Infallible;
-    fn authorize<'a>(
-        &'a self,
-        principal: &'a Principal,
-        check: &'a ScopeCheck,
-    ) -> BoxFuture<'a, Result<Authorization, Self::Error>> {
-        let Some(contract) = &check.operation else {
-            return self.0.authorize(principal, check);
-        };
-        let grant = match (&check.scope, &check.resource) {
-            (Scope::Standard(StandardScope::Discover), ResourceRef::Server) => true,
-            (Scope::Extension(scope), ResourceRef::Session(_)) => {
-                scope == &contract.name && self.1.load(Ordering::SeqCst)
-            }
-            _ => false,
-        };
-        if principal == &self.2 && grant {
-            return Box::pin(async { Ok(Authorization::Allowed) });
-        }
-        self.0.authorize(principal, check)
-    }
 }
 
 async fn exchange(client: &mut Client<NetworkCarrier>, request: Request) -> Check<Response> {
@@ -260,22 +231,19 @@ async fn heterogeneous_reads_use_the_daemon_registry() -> Check {
     let gate = Arc::new(OperationGate::default());
     let observations = Observations::new(owner.clone(), supervisor.observations(), gate.clone());
     let host = Arc::new(Host::new(owner, supervisor, model, [0; 32], gate.clone())?);
-    let access = Access::new(
-        TOKEN.into(),
-        host.agent.clone(),
-        host.principal.clone(),
-        gate.clone(),
-    )?;
     let allowed = Arc::new(AtomicBool::new(true));
     let calls = Arc::new(AtomicUsize::new(0));
-    let grants = Grants(access.clone(), allowed.clone(), host.principal.clone());
-    let server = tokio::spawn(serve_registered(
+    let grants = allowed.clone();
+    let server = tokio::spawn(serve(
         listener,
-        access,
-        grants,
+        TOKEN.into(),
         host,
         observations,
         registry(&calls)?,
+        move |check: &ScopeCheck| {
+            matches!(check.scope, Scope::Standard(StandardScope::Discover))
+                || grants.load(Ordering::SeqCst)
+        },
         stop.clone().cancelled_owned(),
     ));
     let result =

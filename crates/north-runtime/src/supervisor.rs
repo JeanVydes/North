@@ -4,8 +4,10 @@ mod behavior;
 mod cancellation;
 mod dispatcher;
 mod execution;
+mod inference;
 mod observe;
 pub use behavior::admit_behavior;
+pub use inference::{Inference, admit_behavior_with_inference};
 pub use observe::ObservationReader;
 
 use crate::{
@@ -131,7 +133,7 @@ impl<S: Store + Send + Sync + 'static> Shared<S> {
 }
 
 enum Work {
-    Generation(Box<ModelRequest>),
+    Generation(Box<ModelRequest>, Option<inference::Link>),
     Behavior(behavior::Body),
 }
 

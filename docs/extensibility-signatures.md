@@ -170,7 +170,44 @@ canonical lifecycle observations remain independent of result delivery.
 Revoking a capability governs its next protected use. It does not by
 itself cancel an execution; cancellation is a separate lifecycle request.
 
-## Extraction gate, not an implementation PR
+## First consumer: child inference
+
+An external loop needs the SDK's complete response to execute a tool and
+continue. Giving it a supervisor would also expose unrelated sessions,
+cancellation and observations. Instead, the trusted host uses
+`admit_behavior_with_inference` to bind a non-cloneable `Inference` to one
+parent, owner and optional session. The host validates each effective
+`ModelRequest` and commits to it with a distinct scoped `Submission`.
+The consumer neither assigns North identities nor selects records to read.
+
+The ordinary admission queue checks the host's revocation signal before
+entering store admission. Revoking later does not withdraw authorized work
+or cancel the parent. Only a fresh child can deliver the original SDK
+`Accumulated`, after successful settlement, permit release and a second
+authority check. Replay never grants read access. Cancellation or exit of
+the parent signals outstanding child work. The supervisor drains it; a
+parent's terminal observation does not prove an external effect stopped.
+
+The new entry point accepts owned results without requiring `Copy`; the
+existing 256-byte inline check cannot bound indirect memory. The trusted
+host and consumer must bound all content, item counts and error payloads.
+A returned computation can contain a typed failure. Check it separately
+from parent settlement. There is no retained behavior result or retry.
+
+## Host composition
+
+On Linux, `north_daemon::run` lets a trusted embedding assemble the same
+supervisor, gate and WebSocket server as the standard binary. The host
+selects the store, SDK binding and operation handlers. Authentication,
+principal equality, session membership and shutdown gates still apply.
+An additional permission callback only grants operation discovery and
+matching session-scoped calls. For controller-protected effects, use
+RAEP's non-retryable Invoke path: the pinned dispatcher admits it under
+the controller lease immediately before invoking the handler. This does
+not extend to stable-key retries or to later external effects. No loop
+or operation is installed by default.
+
+## Earlier extraction evidence
 
 [#45 at `50a2001`](https://github.com/JeanVydes/North/commit/50a2001bdca88dd1a9e04a519ddcd7ed33670c9c)
 passed targeted and hosted verification. Its same-handle revocation is a
@@ -178,12 +215,3 @@ pure local call, its remote host is RAEP's reference runtime, and its
 standalone package demonstrates the A/B capability contract, not a complete
 independent daemon. Scripted SDK continuity does not establish a general
 history contract or a production provider guarantee.
-
-Extract only the approved minimum admission, scoped observation and
-authority mechanics in a clean follow-up on main, with focused tests. Do not promote `Factory`, `Grants`, `Report`,
-`VolatileProbe`, fixed timeouts, lifetime-based capacity or the
-last-inference reader as product contracts. Leave general history,
-arbitrary durable recovery, extension loading, real extensions and
-stable API/ABI for separately justified decisions. After implementation
-and verification, stop before stabilizing the API or implementing real
-extensions.

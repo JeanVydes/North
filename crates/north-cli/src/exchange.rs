@@ -1,9 +1,9 @@
-//! Discovery and one-shot text submission over an injected official carrier. The CLI owns only
-//! application handoff, never a second replay cursor, journal or frame parser.
-
+//! Single-session RAEP exchanges over an injected official carrier.
+mod invoke;
 mod output;
 
 use super::CommandKind;
+use output::Output;
 use raep_client::{
     AssemblyError, Carrier, Client, ClientError, ConnectError, Correlated, Delivery,
     MessageAssembler, NextError, Processed, SendError, ShutdownError,
@@ -41,6 +41,10 @@ pub(super) enum Error<E: std::error::Error + 'static> {
     Assembly(#[from] AssemblyError),
     #[error("unable to deliver output; execution not cancelled")]
     Output(#[from] std::io::Error),
+    #[error("expected one exact immediate session operation in discovery")]
+    Operation,
+    #[error("expected valid JSON operation input")]
+    Input,
     #[error("invalid request timestamp")]
     Clock,
     #[error("RAEP request rejected: {0:?}")]
@@ -196,8 +200,12 @@ async fn run<C: Carrier>(
     let Response::Discovery(catalog) = reply(next(client).await?, &discovery)? else {
         return Err(Error::Protocol);
     };
-    let CommandKind::Prompt(text) = command else {
-        return output::catalog(&catalog, output).await;
+    let text = match command {
+        CommandKind::Discover => return output::catalog(&catalog, output).await,
+        CommandKind::Invoke(id, input) => {
+            return invoke::call(client, &catalog, *id, &input, output).await;
+        }
+        CommandKind::Prompt(text) => text,
     };
     let binding = create(client, &catalog).await?;
     let result = submit(client, &binding, text, output).await;
@@ -217,7 +225,7 @@ async fn close<C: Carrier>(
         invocation: InvocationId::generate(),
     });
     let id = send(client, request).await?;
-    match reply(next(client).await?, &id)? {
+    match invoke::answer(client, &id).await? {
         Response::Closed(session) if session == binding.session => Ok(()),
         _ => Err(Error::Protocol),
     }
@@ -288,12 +296,4 @@ async fn consume<C: Carrier>(
         client.confirm_processed(&item)?;
     }
     Err(Error::Limit)
-}
-
-// A terminal may arrive without any message. Only an unfinished message
-// contradicts successful delivery; failure can legitimately end mid-message.
-enum Output {
-    Absent,
-    Streaming,
-    Applied,
 }
