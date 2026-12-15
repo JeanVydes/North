@@ -84,6 +84,7 @@ where
     let owner = spawn_owner(async move {
         let (db, lease) = bootstrap::open(path).await?;
         let store = RelationalStore {
+            namespace: None,
             db: db.clone(),
             epoch: None,
         };

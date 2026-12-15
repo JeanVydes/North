@@ -39,3 +39,29 @@ CREATE TABLE observations(
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX session_pending ON executions(principal,scope,session,state);
 CREATE INDEX owner_pending ON executions(principal,scope,state,execution);
+CREATE TABLE raep_sessions(
+    resource BLOB NOT NULL CHECK(octet_length(resource) = 32),
+    revision INTEGER NOT NULL CHECK(revision >= 0),
+    chunks INTEGER NOT NULL CHECK(chunks BETWEEN 1 AND 1024),
+    PRIMARY KEY(resource)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE raep_segments(
+    resource BLOB NOT NULL CHECK(octet_length(resource) = 32),
+    record_id BLOB NOT NULL CHECK(octet_length(record_id) = 32),
+    segment INTEGER NOT NULL CHECK(segment BETWEEN 0 AND 127),
+    payload BLOB NOT NULL CHECK(octet_length(payload) BETWEEN 1 AND 65536),
+    PRIMARY KEY(resource,record_id,segment),
+    FOREIGN KEY(resource) REFERENCES raep_sessions(resource)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE raep_keys(
+    operation_key BLOB NOT NULL CHECK(octet_length(operation_key) = 32),
+    resource BLOB NOT NULL CHECK(octet_length(resource) = 32),
+    PRIMARY KEY(operation_key),
+    FOREIGN KEY(resource) REFERENCES raep_sessions(resource)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE raep_capacity(
+    singleton INTEGER NOT NULL PRIMARY KEY CHECK(singleton = 1),
+    generation INTEGER NOT NULL CHECK(generation >= 0),
+    occupied INTEGER NOT NULL CHECK(occupied BETWEEN 0 AND 32)
+) STRICT, WITHOUT ROWID;
+INSERT INTO raep_capacity (singleton,generation,occupied) VALUES (1,0,0);

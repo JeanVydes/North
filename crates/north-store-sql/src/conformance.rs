@@ -1,6 +1,7 @@
 //! Mount the same public behavioral oracle in each real relational engine.
 #[path = "../../../tests/storage_contract/mod.rs"]
 mod contract;
+mod journal;
 mod races;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
 mod remote_owner;
@@ -15,11 +16,13 @@ type Test = Result<(), Box<dyn std::error::Error>>;
 async fn sqlite_shared_public_store_contract() -> Test {
     let (_directory, db) = crate::tests::database(false).await?;
     let store = RelationalStore {
+        namespace: None,
         db: db.clone(),
         epoch: None,
     };
     contract::assert_store_contract(&store).await?;
     races::verify(&store).await?;
+    journal::verify(&store).await?;
     db.close().await?;
     Ok(())
 }
@@ -71,6 +74,7 @@ async fn remote_contract(
     let store = remote_owner::verify(&db).await?;
     contract::assert_store_contract(&store).await?;
     races::verify(&store).await?;
+    journal::verify(&store).await?;
     let epoch = store.epoch.as_ref().ok_or("missing remote owner")?;
     crate::owner::release(&db, epoch).await?;
     remote_owner::verify_crash(&db).await?;

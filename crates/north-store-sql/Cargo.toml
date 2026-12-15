@@ -12,6 +12,10 @@ postgres = ["sea-orm/sqlx-postgres", "sqlx/tls-rustls-ring-native-roots"]
 mysql = ["sea-orm/sqlx-mysql", "sqlx/tls-rustls-ring-native-roots"]
 
 [dependencies]
+raep-core.workspace = true
+raep-ports.workspace = true
+raep-types.workspace = true
+sha2.workspace = true
 north-runtime.workspace = true
 norte-core = { version = "=0.1.0", default-features = false }
 serde.workspace = true
@@ -28,5 +32,6 @@ tokio = { workspace = true, optional = true }
 workspace = true
 
 [dev-dependencies]
+raep-conformance.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

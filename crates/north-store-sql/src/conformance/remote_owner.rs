@@ -45,10 +45,12 @@ async fn sequence(db: &DatabaseConnection) -> Result<RelationalStore, Box<dyn St
     ));
     assert_ne!(first, second);
     let stale = RelationalStore {
+        namespace: None,
         db: db.clone(),
         epoch: Some(first),
     };
     let fresh = RelationalStore {
+        namespace: None,
         db: db.clone(),
         epoch: Some(second),
     };

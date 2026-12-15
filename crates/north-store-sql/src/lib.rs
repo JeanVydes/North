@@ -2,6 +2,7 @@
 
 mod admission;
 mod codec;
+mod journal;
 mod observe;
 mod owner;
 mod records;

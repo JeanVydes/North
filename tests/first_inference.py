@@ -3,6 +3,7 @@
 import argparse
 from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -161,7 +162,7 @@ def usage_row(db):
         rows = audit.execute(query).fetchall()
         if rows:
             assert audit.execute("PRAGMA application_id").fetchone() == (0x4E525448,)
-            assert audit.execute("PRAGMA user_version").fetchone() == (3,)
+            assert audit.execute("PRAGMA user_version").fetchone() == (4,)
             assert isinstance(rows[0][0], bytes)
             assert rows[0][4] is None or isinstance(rows[0][4], bytes)
     if rows:
@@ -329,6 +330,29 @@ def reject_unsealed_secure_database(target, root, config, env):
     assert not missing.exists(), "retired selector created state"
     refused(missing)
     assert not missing.exists(), "startup implicitly created state"
+
+    # Independent seal oracle. Exercise stale provenance and a stale header
+    # separately; neither refusal may enter SQLite recovery or enroll the file.
+    current = Path(config["database"])
+    ddl = Path(__file__).resolve().parents[1] / "crates/north-store-sql/src/schema/sqlite.sql"
+    seal = b"north-sql/sqlite-v4/sha256:" + hashlib.sha256(ddl.read_bytes()).hexdigest().encode()
+    attr = "user.north_sql_format"
+    assert os.getxattr(current, attr) == seal
+    prior = root / "prior.sqlite"
+    prior.write_bytes(current.read_bytes())
+    prior.chmod(0o600)
+    old = b"north-sql/sqlite-v3/sha256:d1d2824676c4cab0a1aa3a85053078cb08fa87be07d3e9f58b97a0a93b066d15"
+    for marker, error in [(old, b"SQLite path or provenance rejected"),
+                          (seal, b"SQLite format or sidecar rejected")]:
+        if marker == seal:
+            with prior.open("r+b") as file:
+                file.seek(60)
+                file.write((3).to_bytes(4, "big"))
+        os.setxattr(prior, attr, marker)
+        before = prior.read_bytes()
+        refused(prior, expected=error)
+        assert prior.read_bytes() == before and os.getxattr(prior, attr) == marker
+        assert not list(root.glob("prior.sqlite-*"))
 
     foreign = root / "unsealed.sqlite"
     with closing(sqlite3.connect(foreign)) as con:
@@ -500,7 +524,7 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
             with sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True) as audit:
                 assert audit.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                 assert audit.execute("PRAGMA application_id").fetchone() == (0x4E525448,)
-                assert audit.execute("PRAGMA user_version").fetchone() == (3,)
+                assert audit.execute("PRAGMA user_version").fetchone() == (4,)
                 assert audit.execute("""
                     SELECT principal,scope,typeof(session),state,typeof(usage_payload)
                     FROM executions WHERE state='completed'

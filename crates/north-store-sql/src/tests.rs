@@ -58,15 +58,15 @@ async fn actual_file_replays_exactly_and_preserves_close_exclusion() -> Test {
     let exact = Fingerprint::new("exact-commitment")?;
     let different = Fingerprint::new("other-commitment")?;
     assert_eq!(
-        session::create(&db, None, &alice, &create, &exact, &id).await?,
+        session::create(&db, None, None, &alice, &create, &exact, &id).await?,
         id
     );
     assert_eq!(
-        session::create(&db, None, &alice, &create, &exact, &next).await?,
+        session::create(&db, None, None, &alice, &create, &exact, &next).await?,
         id
     );
     assert!(matches!(
-        session::create(&db, None, &alice, &create, &different, &next).await,
+        session::create(&db, None, None, &alice, &create, &different, &next).await,
         Err(StoreError::Conflict)
     ));
     let call = RequestKey::new("run")?;
@@ -98,6 +98,7 @@ async fn actual_file_replays_exactly_and_preserves_close_exclusion() -> Test {
     ));
     session::create(
         &db,
+        None,
         None,
         &alice,
         &RequestKey::new("create-b")?,

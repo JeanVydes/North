@@ -24,7 +24,7 @@ pub(super) const MAX_DB: u64 = 256 * 1024 * 1024;
 pub(super) struct Lease(File);
 const FORMAT_XATTR: &str = "user.north_sql_format";
 const FORMAT: &[u8] =
-    b"north-sql/sqlite-v3/sha256:d1d2824676c4cab0a1aa3a85053078cb08fa87be07d3e9f58b97a0a93b066d15";
+    b"north-sql/sqlite-v4/sha256:ffa00dcc883da52b31313fd41f79d334251afca85920110cf48b222f830398dc";
 pub(super) struct FreshLease {
     lease: Lease,
     parent: File,

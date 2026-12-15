@@ -69,6 +69,7 @@ async fn secure_profile_refuses_legacy_and_runs_sealed_fresh_store() -> Test {
     })
     .await??;
     assert_eq!(result, expected);
+    durable_capacity(fresh.clone()).await?;
     abandoned_waiter_keeps_lease(fresh).await
 }
 
@@ -214,5 +215,58 @@ async fn secure_profile_crash_child() -> Test {
     tx.rollback().await?;
     super::close(db).await?;
     drop(held);
+    Ok(())
+}
+
+// A failed 33rd create cannot leave a host row. Existing identities remain
+// usable after the original sealed pool has closed and the store reopens.
+async fn durable_capacity(path: std::path::PathBuf) -> Test {
+    use north_runtime::StoreError;
+    use raep_ports::DurableSessionJournal;
+    type Check = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+    let owner = Owner::new(PrincipalId::new("protocol")?, ScopeId::new("capacity")?);
+    let original = owner.clone();
+    let first: Check = run(path.clone(), move |store| async move {
+        let (store, _journal) = store.with_journal(&original);
+        let fp = Fingerprint::new("fresh")?;
+        for i in 0..32 {
+            let id = SessionId::new(format!("id-{i}"))?;
+            let key = RequestKey::new(format!("key-{i}"))?;
+            assert_eq!(store.create(&original, &key, &fp, &id).await?, id);
+        }
+        let extra = SessionId::new("overflow")?;
+        assert!(matches!(
+            store
+                .create(&original, &RequestKey::new("overflow")?, &fp, &extra)
+                .await,
+            Err(StoreError::Limit)
+        ));
+        Ok(())
+    })
+    .await?;
+    first.map_err(|e| e.to_string())?;
+    let reopened: Check = run(path, move |store| async move {
+        let (store, journal) = store.with_journal(&owner);
+        let extra = SessionId::new("overflow")?;
+        assert!(!store.exists(&owner, &extra).await?);
+        let id = store
+            .create(
+                &owner,
+                &RequestKey::new("key-0")?,
+                &Fingerprint::new("fresh")?,
+                &extra,
+            )
+            .await?;
+        assert_eq!(id.as_str(), "id-0");
+        let lease = journal.acquire(id.as_str(), "host", 120_000).await?;
+        let state = journal
+            .recover(id.as_str(), 1, 4096, 1, lease.fencing_token)
+            .await?;
+        assert_eq!(state.high_water, 0);
+        journal.release(&lease).await?;
+        Ok(())
+    })
+    .await?;
+    reopened.map_err(|e| e.to_string())?;
     Ok(())
 }
