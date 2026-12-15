@@ -1,11 +1,12 @@
 # Extensibility contract checkpoint
 
-Status: proposal for architectural review. This does not stabilize an API,
-choose an ABI or loader, authorize implementation, or activate extensions.
+Status: accepted direction for the first experimental contract. The gates
+below authorize bounded experimental witnesses, not a stable API, an ABI or
+loader, production activation, or real extensions.
 North main baseline: `f5b1c82`. The earlier [boundary inventory](extension-boundary-research.md)
 and [supervision boundary](decision-0008-supervision-boundary.md) still apply.
 
-## Decision to make
+## Accepted direction
 
 North owns the lifecycle and authorization of admitted work; the consumer
 owns the behavior and its flow. Review a small, typed embedding contract first,
@@ -17,7 +18,7 @@ process; process isolation and dynamically loaded plugins are separate choices.
 | --- | --- | --- |
 | Admitted work | North owns ID, limits, admission, cancellation, observation, settlement and orderly drain. The selected adapter defines durability. | Define the behavior; submit a scoped request; hold a scoped execution reference. Set the logic for continuation, retry, stopping and orchestration. |
 | Inference | Norte SDK owns typed request, binding, stream events and assembly. North checks the effective binding, budget and permission; ICR contributes evidence, not a grant. | Submit a permitted native request and consume committed typed observations. A tool call observed in a stream is data, not authorization to execute it. |
-| History and context | North owns canonical facts and their scope. Execution observations are not a conversation transcript. | Read explicit, authorized, bounded views. Derive a typed context projection carrying the source revision/cursor and provenance; never rewrite history to realize pruning, compaction or recall. |
+| History and context | North owns canonical facts and their scope. Canonical history is committed domain evidence, not a mandatory conversation, transcript, message-role schema, or model input. | Read explicit, authorized, bounded views. The consumer selects and composes a typed projection with source revision/cursor and provenance; never rewrite history for pruning, compaction or recall. |
 | Tools and operations | Reuse Norte tool types where suitable and RAEP's typed registry for remote operation dispatch. The host checks authority at the effect boundary. | Declare a typed operation or tool, receive only its required invocation capability, and decide whether to request an effect. No credentials or arbitrary store access. |
 | State and results | North owns execution results and observation boundaries, not arbitrary strategy state or its recovery. | Produce typed bounded results. Retain workflow checkpoints only through a separately justified scoped contract or consumer-owned storage; do not extend Store to a universal key-value API. |
 | Interactions and representations | Pending interaction identity, audience, expiry, single resolution and authority belong to the host. A representation is a projection, not state or authorization. | Describe typed input/output or request an interaction. No renderer, approval engine, UI-specific operation or implicit permission. |
@@ -38,7 +39,10 @@ promise exactly-once external effects.
 - In-process consumers use ordinary typed Rust calls with explicit dependency
   injection; no Serde or dynamic JSON in domain contracts. Capabilities are
   directional, scoped and passed only to the component that needs them.
-  Composition selects implementations and declares dependencies before serving.
+  The host selects implementations and declares dependencies before serving.
+  A conforming replacement must be selectable without editing the consumer
+  or North. Typed Rust composition is how implementations are wired, not a
+  restriction on where configuration values originate.
 - For remote operations, register each typed `OperationHandler` once in RAEP's
   existing `OperationRegistry`. Use its contract identity and version,
   schema generation, scope and dispatch. Don't create a North registry,
@@ -49,11 +53,30 @@ promise exactly-once external effects.
   lookups or implicit dependencies. Fail composition on ambiguous identities
   or cycles. No hidden priority or discovery-order overrides. Add an ordering
   contract only for a demonstrated ordered composition.
-- Keep installation, activation and permission separate. The operator
-  selects an explicit composition and typed per-extension configuration.
-  No change in author, package or source location broadens access. Disabled
-  contributions do not register active handlers. Configuration validation and
+- Keep installation, activation and permission separate. An administrator
+  can supply validated configuration at deployment or through a separately
+  authorized control surface; neither compile-time-only configuration nor
+  hot reload is required. Validate one composition before exposing it. A
+  contribution that is disabled must not register an active handler. No
+  change in author, package or location broadens access. Configuration and
   public descriptors are not grants.
+- Keep administration separate from consumption. A centrally hosted North
+  instance may expose execution and observation to ordinary agent clients
+  without letting them configure the host, select trusted code, alter
+  grants, or activate components. Administrative authority belongs to a
+  separately authorized host/operator, not a broader interpretation of
+  controller or discovery scope. No new admin endpoint or multi-tenancy
+  is part of this checkpoint.
+- Distinguish the consumer grant (the authenticated requester may invoke
+  or observe a specific resource), the extension grant (a contribution
+  is allowed to request a capability under the host's policy), and the
+  execution grant (authority for this particular admitted action and
+  resource). The effective execution authority is no broader than the
+  intersection of the applicable grants and conditions. Invoking A grants
+  neither the consumer nor A implicit B authority. B does not lend its
+  permissions to A. A granted handle is not perpetual power: revalidate
+  the current scoped grant at each protected use, even when the consumer
+  already holds the handle.
 - Check current principal, target resource, scope and effective grant before
   disclosure or effect, including after reconnect. Order protected admission
   against revocation and controller changes using proven fences, not a prior
@@ -92,8 +115,9 @@ use the same public contracts.
 | One repository per extension | Independent owners and cadence. | More version coordination, tooling and CI overhead. |
 | Hybrid | Separates genuinely different ownership or cadence. | Justify each additional repository, rather than designing a topology in advance. |
 
-Recommendation for approval: once a real official distribution is needed,
-prefer one independent repository; do not create it now. Keep test-only
+Accepted future direction: once a real official distribution is needed,
+use an independent official-extension repository. Its creation, packaging
+and release are not authorized by this checkpoint. Keep test-only
 external consumers as fixtures. Prove that an official consumer can be moved
 outside the source tree and compiled against public contracts without a
 North edit, private dependency, reserved identity, default activation,
@@ -122,11 +146,15 @@ After the design decision, require the smallest external typed consumer:
 
 1. Compose without private imports, privileges or a North/RAEP/CLI edit;
    verify an empty composition and failure on a conflicting contribution.
+   Show host configuration can select a different conforming capability
+   implementation without any source change in its consumer or in North.
 2. Compose two test consumers: A receives only an explicitly granted typed
    capability of B. Expose A through RAEP without the client knowing B.
-   Disable B and reject activation of A; revoke A's grant on B and reject
-   its next call even when the client can still invoke A. No transitive
-   supervisor access or implicit grants.
+   Disable B and reject activation of A. First use a granted B capability,
+   then revoke that specific grant and demonstrate that the same previously
+   delivered handle denies its next use, even as the client can still invoke
+   A. Test denial of administrative authority separately from ordinary
+   consumption. No transitive supervisor access or implicit grants.
 3. Let A compose a second inference from authorized typed content of the
    first and maintain continuity for the same binding. Read the retained
    result; prove no duplicate admission on reconnect, truthful terminal
@@ -135,11 +163,11 @@ After the design decision, require the smallest external typed consumer:
    observers bounded, and document terminal retention and explicit saturation
    before any broad activation. The prototype's lifetime cap is not that policy.
 
-Decision requested: approve this embedding and authority boundary as a
-first contract target, or keep North supervision limited to admitted
-inferences if the two-consumer witness cannot be expressed without broad
-runtime access. Treat repository placement as a later approval, not a
-condition of the embedding experiment.
+Stop after the four gates and review the actual contracts before exposing
+a stable API or implementing extensions. If the witness needs broad runtime
+access or duplicates lifecycle machinery, report the failed boundary instead
+of expanding the supervisor. Transport, storage, and authority
+continue to be owned by their existing boundaries.
 
 Open decisions for a later justified slice: live streaming and multiple
 owned inference handles, typed cross-process version compatibility, explicit
