@@ -234,3 +234,6 @@ async fn assert_trace(
 
 #[path = "supervision/behavior.rs"]
 mod behavior;
+
+#[path = "supervision/inference.rs"]
+mod inference;

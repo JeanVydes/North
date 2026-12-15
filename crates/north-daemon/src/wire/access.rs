@@ -13,6 +13,7 @@ pub(super) struct Access {
     agent: AgentId,
     principal: Principal,
     gate: Arc<OperationGate>,
+    permits_operation: Arc<dyn Fn(&ScopeCheck) -> bool + Send + Sync>,
 }
 
 impl Access {
@@ -21,6 +22,7 @@ impl Access {
         agent: AgentId,
         principal: Principal,
         gate: Arc<OperationGate>,
+        permits: impl Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
     ) -> Result<Self, WireError> {
         if !(32..=256).contains(&bearer.len()) || !bearer.bytes().all(|b| b.is_ascii_graphic()) {
             return Err(WireError::InvalidEndpoint);
@@ -30,12 +32,18 @@ impl Access {
             agent,
             principal,
             gate,
+            permits_operation: Arc::new(permits),
         })
     }
 
     fn permits(&self, check: &ScopeCheck) -> bool {
-        if check.operation.is_some() {
-            return false;
+        if let Some(contract) = &check.operation {
+            let supported = match (&check.scope, &check.resource) {
+                (Scope::Standard(StandardScope::Discover), ResourceRef::Server) => true,
+                (Scope::Extension(scope), ResourceRef::Session(_)) => scope == &contract.name,
+                _ => false,
+            };
+            return supported && (self.permits_operation)(check);
         }
         match (&check.scope, &check.resource) {
             (Scope::Standard(StandardScope::Discover), ResourceRef::Server)

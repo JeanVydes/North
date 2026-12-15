@@ -56,6 +56,24 @@ where
     F: Future<Output = R> + Send + 'static,
     R: Copy + Send + 'static,
 {
+    admit(supervisor, owner, request, move |id, stop| {
+        bind(id, stop.cancelled_owned())
+    })
+    .await
+}
+
+pub(super) async fn admit<S, B, F, E, R>(
+    supervisor: &Supervisor<S>,
+    owner: &Owner,
+    request: Submission,
+    bind: B,
+) -> Supervised<(Admission, Option<oneshot::Receiver<R>>), S::Error>
+where
+    S: Store + Send + Sync + 'static,
+    B: FnOnce(ExecutionId, CancellationToken) -> Result<F, E> + Send + 'static,
+    F: Future<Output = R> + Send + 'static,
+    R: Send + 'static,
+{
     supervisor.shared.authorize(owner)?;
     if size_of::<R>() > 256 {
         return Err(SupervisionError::Limits);
@@ -63,15 +81,22 @@ where
     let (sender, receiver) = oneshot::channel();
     let body: Body = Box::new(move |id, token| {
         Box::pin(async move {
-            let Ok(future) = bind(id, token.clone().cancelled_owned()) else {
+            let Ok(future) = bind(id, token.clone()) else {
                 return (Outcome::Failed, None);
             };
             if token.is_cancelled() {
                 return (Outcome::Cancelled, None);
             }
-            let Some(value) = token.run_until_cancelled(future).await else {
-                return (Outcome::Indeterminate, None);
+            // Cancelling a parent can wake a child and make the body ready in
+            // the same poll. Never turn that interruption into a success.
+            let value = tokio::select! {
+                biased;
+                () = token.cancelled() => return (Outcome::Indeterminate, None),
+                result = future => result,
             };
+            if token.is_cancelled() {
+                return (Outcome::Indeterminate, None);
+            }
             let send: Deliver = Box::new(move || {
                 let _ = sender.send(value);
             });

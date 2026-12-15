@@ -2,7 +2,7 @@
 
 use crate::{Change, ExecutionId, Outcome, Owner, State, Store, StoreError};
 use futures_util::StreamExt;
-use norte_core::{FinishReason, Model, ModelRequest, StreamAccumulator, StreamEvent};
+use norte_core::{Accumulated, FinishReason, Model, ModelRequest, StreamAccumulator, StreamEvent};
 use std::{sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
@@ -19,27 +19,31 @@ pub(super) async fn run<S: Store + Send + Sync + 'static, M: Model>(
     id: &ExecutionId,
     work: Work,
     stop: &CancellationToken,
-) -> Supervised<(), S::Error> {
+) -> Supervised<Option<Accumulated>, S::Error> {
     if !begin(shared, owner, id, stop).await? {
-        return Ok(());
+        return Ok(None);
     }
     if stop.is_cancelled() {
         // Neither the model nor an external behavior has been invoked.
-        return settle(shared, owner, id, Outcome::Cancelled).await;
+        settle(shared, owner, id, Outcome::Cancelled).await?;
+        return Ok(None);
     }
     let completion = match work {
-        Work::Generation(request) => generation(shared, model, owner, id, *request, stop)
+        Work::Generation(request, _) => generation(shared, model, owner, id, *request, stop)
             .await
-            .map(|outcome| (outcome, None)),
-        Work::Behavior(body) => Ok(super::behavior::execute(body, id.clone(), stop).await),
+            .map(|(outcome, output)| (outcome, None, output)),
+        Work::Behavior(body) => {
+            let (outcome, deliver) = super::behavior::execute(body, id.clone(), stop).await;
+            Ok((outcome, deliver, None))
+        }
     };
     match completion {
-        Ok((outcome, deliver)) => {
+        Ok((outcome, deliver, output)) => {
             settle(shared, owner, id, outcome).await?;
             if let Some(send) = deliver {
                 send();
             }
-            Ok(())
+            Ok(output)
         }
         Err(error) => {
             // Do not claim a known provider rejection or success on a codec,
@@ -57,7 +61,7 @@ async fn generation<S: Store + Send + Sync + 'static, M: Model>(
     id: &ExecutionId,
     request: ModelRequest,
     stop: &CancellationToken,
-) -> Supervised<Outcome, S::Error> {
+) -> Supervised<(Outcome, Option<Accumulated>), S::Error> {
     let deadline = Instant::now()
         .checked_add(MAX_GENERATION_TIME)
         .ok_or(SupervisionError::IncompleteInference)?;
@@ -66,14 +70,14 @@ async fn generation<S: Store + Send + Sync + 'static, M: Model>(
     // Cancellation after entering this race cannot prove no dispatch.
     let mut stream = tokio::select! {
         biased;
-        () = stop.cancelled() => return Ok(Outcome::Indeterminate),
+        () = stop.cancelled() => return Ok((Outcome::Indeterminate, None)),
         result = timeout_at(deadline, model.stream(request)) => translate(result)?,
     };
     let mut finished = false;
     for received in 0..=MAX_EVENTS {
         let event = tokio::select! {
             biased;
-            () = stop.cancelled() => return Ok(Outcome::Indeterminate),
+            () = stop.cancelled() => return Ok((Outcome::Indeterminate, None)),
             result = timeout_at(deadline, stream.next()) => result
                 .map_err(|_| SupervisionError::IncompleteInference)?,
         };
@@ -83,8 +87,8 @@ async fn generation<S: Store + Send + Sync + 'static, M: Model>(
             }
             let result = fold.finish().map_err(SupervisionError::Inference)?;
             return match result.finish_reason {
-                Some(FinishReason::Cancelled) => Ok(Outcome::Cancelled),
-                Some(_) => Ok(Outcome::Completed),
+                Some(FinishReason::Cancelled) => Ok((Outcome::Cancelled, None)),
+                Some(_) => Ok((Outcome::Completed, Some(result))),
                 None => Err(SupervisionError::IncompleteInference),
             };
         };

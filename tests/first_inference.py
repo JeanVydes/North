@@ -527,12 +527,12 @@ def experimental_http_metrics():
         raise RuntimeError("the experimental witness requires Python assertions")
     build = subprocess.run(
         ["cargo", "test", "--offline", "--locked", "-p", "north-daemon",
-         "--bin", "northd", "--no-run", "--message-format=json-render-diagnostics"],
+         "--lib", "--no-run", "--message-format=json-render-diagnostics"],
         cwd=ROOT, check=True, stdout=subprocess.PIPE, timeout=600,
     )
     binary, = (record["executable"] for record in map(json.loads, build.stdout.splitlines())
                if record["reason"] == "compiler-artifact" and record.get("executable")
-               and record["profile"]["test"] and record["target"]["name"] == "northd")
+               and record["profile"]["test"] and record["target"]["name"] == "north_daemon")
     with ThreadingHTTPServer(("127.0.0.1", 0), ProviderPeer) as peer:
         peer.check_propagation = True
         ProviderPeer.release.set()

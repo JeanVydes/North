@@ -15,6 +15,8 @@ use north_runtime::{
     Store,
     supervisor::{SupervisionError, Supervisor},
 };
+use raep_ports::ScopeCheck;
+use raep_server::OperationRegistry;
 
 #[derive(Debug, Error)]
 enum DaemonError<E: std::error::Error + 'static> {
@@ -28,9 +30,14 @@ enum DaemonError<E: std::error::Error + 'static> {
     Io(#[from] io::Error),
     #[error("daemon did not stop before its drain deadline")]
     Drain,
+    #[error("invalid daemon settings")]
+    Settings(#[from] crate::config::ConfigError),
+    #[error("operation composition failed")]
+    Composition,
 }
 
-pub(super) fn start() -> ExitCode {
+/// Run the standard command-line daemon without contributed operations.
+pub fn start() -> ExitCode {
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -94,19 +101,73 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let binding_fingerprint = provider.binding_fingerprint();
     let provider = task::spawn_blocking(move || provider::open(provider)).await??;
     north_store_sql::sqlite_open::run(database, move |store| {
-        run(runtime, store, provider, binding_fingerprint, shutdown)
+        serve_bound(
+            runtime,
+            store,
+            provider,
+            binding_fingerprint,
+            shutdown,
+            |_| {
+                Ok((
+                    OperationRegistry::new(0, 16_384, 16_384),
+                    |_: &ScopeCheck| false,
+                ))
+            },
+        )
     })
     .await??;
     Ok(())
 }
 
-async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
+/// Run a loopback daemon with operations explicitly supplied by a trusted host.
+///
+/// The host owns the store lease through shutdown. Compose synchronously, without
+/// effects, and give handlers only the capabilities they need. Operation grants
+/// apply only to discovery and matching session-scoped calls for the authenticated
+/// principal. Registration alone grants nothing. The host must validate the exact
+/// resource and current controller at protected admission and bound handler work.
+/// Bind the fingerprint to the exact deployed model and route, never its secret.
+///
+/// # Errors
+/// Returns startup, composition, transport, supervisor or drain failures.
+pub async fn run<S, M, P>(
     settings: RuntimeSettings,
     store: S,
     provider: M,
     binding_fingerprint: [u8; 32],
     shutdown: impl Future<Output = ()>,
+    compose: impl FnOnce(&Supervisor<S>) -> Result<(OperationRegistry, P), Box<dyn std::error::Error>>,
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    S: Store + Send + Sync + 'static,
+    M: Model + 'static,
+    P: Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
+{
+    serve_bound(
+        settings,
+        store,
+        provider,
+        binding_fingerprint,
+        shutdown,
+        compose,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn serve_bound<
+    S: Store + Send + Sync + 'static,
+    M: Model + 'static,
+    P: Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
+>(
+    settings: RuntimeSettings,
+    store: S,
+    provider: M,
+    binding_fingerprint: [u8; 32],
+    shutdown: impl Future<Output = ()>,
+    compose: impl FnOnce(&Supervisor<S>) -> Result<(OperationRegistry, P), Box<dyn std::error::Error>>,
 ) -> Result<(), DaemonError<S::Error>> {
+    settings.validate()?;
     let RuntimeSettings {
         listen,
         bearer,
@@ -127,6 +188,12 @@ async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
         stop.clone(),
     )
     .await?;
+    let composition = compose(&supervisor).ok();
+    let Some((operations, permits)) = composition else {
+        stop.cancel();
+        let _drained = worker.await;
+        return Err(DaemonError::Composition);
+    };
     let gate = Arc::new(OperationGate::default());
     let observations = Observations::new(owner.clone(), supervisor.observations(), gate.clone());
     let host = match Host::new(owner, supervisor, model, binding_fingerprint, gate.clone()) {
@@ -143,6 +210,8 @@ async fn run<S: Store + Send + Sync + 'static, M: Model + 'static>(
         bearer,
         host,
         observations,
+        operations,
+        permits,
         carrier_stop.cancelled_owned(),
     ));
     eprintln!("northd: ready http://{address}");
