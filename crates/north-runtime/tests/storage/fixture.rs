@@ -21,6 +21,7 @@ where
 
 impl Store for Memory {
     type Error = Infallible;
+    const RETAINED_RESULTS: bool = true;
 
     fn create(
         &self,
@@ -151,6 +152,11 @@ impl Store for Memory {
         if change == Change::Start && self.reject_start.load(Ordering::SeqCst) {
             return Err(StoreError::Conflict);
         }
+        if matches!(&change, Change::CompleteWithResult(_))
+            && let Some(wait) = &self.before_result
+        {
+            wait.pause().await?;
+        }
         let (next, cancelling) = {
             let mut state = lock(&self.state)?;
             let records = &mut state.executions;
@@ -208,5 +214,20 @@ impl Store for Memory {
             }
             Ok(pending)
         })
+    }
+}
+
+// Only the cancelled-before-CAS path is modeled here. The fixture has no
+// result storage; exercising a successful retained write/read is a test fault.
+impl north_runtime::RetainedResultStore for Memory {
+    type Error = Infallible;
+
+    fn read_retained(
+        &self,
+        _owner: &Owner,
+        _session: Option<&SessionId>,
+        _id: &ExecutionId,
+    ) -> impl std::future::Future<Output = ResultOf<north_runtime::RetainedStatus>> + Send {
+        std::future::ready(Err(StoreError::Corrupt))
     }
 }

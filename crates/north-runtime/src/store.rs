@@ -3,8 +3,8 @@
 use std::{error::Error, future::Future, num::NonZeroUsize};
 
 use crate::{
-    Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision, SessionId,
-    Snapshot,
+    Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, RetentionPolicy,
+    Revision, SessionId, Snapshot,
 };
 
 /// Host request commitment. The prompt stays with the single dispatch owner;
@@ -15,6 +15,7 @@ pub struct Submission {
     key: RequestKey,
     fingerprint: Fingerprint,
     execution: ExecutionId,
+    retention: Option<RetentionPolicy>,
 }
 
 impl Submission {
@@ -31,7 +32,21 @@ impl Submission {
             key,
             fingerprint,
             execution,
+            retention: None,
         }
+    }
+
+    /// Opt in before admission. Exact receipt equality includes this policy.
+    #[must_use]
+    pub fn with_retention(mut self, policy: RetentionPolicy) -> Self {
+        self.retention = Some(policy);
+        self
+    }
+
+    /// Immutable policy to reserve with a fresh receipt, if requested.
+    #[must_use]
+    pub const fn retention(&self) -> Option<&RetentionPolicy> {
+        self.retention.as_ref()
     }
 
     /// Optional grouping. Embedded execution does not require a session.
@@ -81,6 +96,16 @@ pub enum StoreError<E> {
     /// The operation would exceed the work or storage envelope.
     #[error("capacity exceeded")]
     Limit,
+    /// Fresh retained admission exceeded the available slots before any
+    /// receipt or reservation committed; never report this after dispatch.
+    #[error("retained result capacity exceeded")]
+    ResultCapacity,
+    /// Trusted wall clock is unavailable or cannot represent the expiry.
+    #[error("retention clock unavailable")]
+    ClockUnavailable,
+    /// Trusted time precedes an already observed clock floor.
+    #[error("retention clock rollback")]
+    ClockRollback,
     /// Untrustworthy stored data. Do not replay or silently repair it.
     #[error("incoherent stored record")]
     Corrupt,
@@ -104,6 +129,9 @@ pub type Stored<T, E> = Result<T, StoreError<E>>;
 pub trait Store {
     /// Typed operational cause, never a formatted substitute.
     type Error: Error + Send + Sync + 'static;
+
+    /// Supports reserving and settling retained results in this store.
+    const RETAINED_RESULTS: bool = false;
 
     /// Return the original open session on exact replay.
     ///
@@ -156,7 +184,7 @@ pub trait Store {
     ///
     /// # Errors
     /// Missing for foreign or closed sessions, conflict if the scoped key already
-    /// commits to another fingerprint. Storage failures must not become misses.
+    /// commits to another fingerprint or retention policy. Storage failures must not become misses.
     fn receipt(
         &self,
         owner: &Owner,
@@ -164,6 +192,10 @@ pub trait Store {
     ) -> impl Future<Output = Stored<Option<ExecutionId>, Self::Error>> + Send;
 
     /// Establish exactly one initial state and receipt for this request.
+    /// Exact replay precedes capacity checks. A fresh retained submission
+    /// reserves one result slot in the same mutation as its receipt, or is
+    /// rejected before effects. Adapters that do not support retention must
+    /// reject requests carrying a policy.
     ///
     /// # Errors
     /// Invisible or closed sessions yield missing. A changed fingerprint or
@@ -186,6 +218,9 @@ pub trait Store {
 
     /// Check scope and expected revision, apply [`Snapshot::advance`], and
     /// commit state and observation atomically before returning success.
+    /// Accept a completion with a result only from Active and commit its payload
+    /// in that same mutation or reject the entire change. Apply the ordinary Completed transition to
+    /// the snapshot only when committing the extracted payload atomically.
     ///
     /// # Errors
     /// Reject stale or illegal changes; never dispatch on backend error.

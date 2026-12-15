@@ -29,6 +29,7 @@ pub(crate) struct Memory {
     reject_start: Arc<AtomicBool>,
     after_commit: Option<Arc<ReceiptBarrier>>,
     after_cancel: Option<Arc<ReceiptBarrier>>,
+    before_result: Option<Arc<ReceiptBarrier>>,
 }
 
 #[derive(Default)]
@@ -74,6 +75,13 @@ impl Memory {
     pub(crate) fn pause_cancel(after_cancel: Arc<ReceiptBarrier>) -> Self {
         Self {
             after_cancel: Some(after_cancel),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn pause_result(before_result: Arc<ReceiptBarrier>) -> Self {
+        Self {
+            before_result: Some(before_result),
             ..Self::default()
         }
     }

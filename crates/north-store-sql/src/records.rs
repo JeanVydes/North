@@ -50,9 +50,19 @@ pub(super) async fn load(
     owner: &Owner,
     id: &ExecutionId,
 ) -> ResultOf<Snapshot> {
+    load_with_policy(tx, owner, id)
+        .await
+        .map(|(snapshot, _)| snapshot)
+}
+
+async fn load_with_policy(
+    tx: &DatabaseTransaction,
+    owner: &Owner,
+    id: &ExecutionId,
+) -> ResultOf<(Snapshot, Option<north_runtime::RetentionPolicy>)> {
     let query = bound(
         tx.get_database_backend(),
-        "SELECT e.revision,e.observation_cursor,
+        "SELECT e.revision,e.observation_cursor,e.result_contract,e.result_ttl,
          CASE WHEN octet_length(e.state) BETWEEN 1 AND 16 THEN e.state END AS state,
          e.usage_payload IS NOT NULL AS has_usage,
          CASE WHEN octet_length(e.usage_payload) BETWEEN 1 AND 98304 THEN e.usage_payload END AS usage_payload,
@@ -70,7 +80,7 @@ pub(super) async fn load(
         .await
         .map_err(database)?
         .ok_or(StoreError::Missing)?;
-    decode_snapshot(&row)
+    Ok((decode_snapshot(&row)?, crate::retained::policy(&row)?))
 }
 
 fn decode_snapshot(row: &QueryResult) -> ResultOf<Snapshot> {
@@ -130,10 +140,19 @@ pub(super) async fn change(
     operation: Change,
 ) -> ResultOf<Snapshot> {
     let tx = mutation(db, epoch).await?;
-    let prior = load(&tx, owner, id).await?;
+    let (prior, policy) = load_with_policy(&tx, owner, id).await?;
     if prior.revision() != expected {
         return Err(StoreError::Conflict);
     }
+    let (operation, result) = match operation {
+        Change::CompleteWithResult(result)
+            if prior.state() == State::Active && policy.is_some() =>
+        {
+            (Change::Settle(Outcome::Completed), Some(result))
+        }
+        Change::CompleteWithResult(_) => return Err(StoreError::Conflict),
+        other => (other, None),
+    };
     let encoded = match &operation {
         Change::Observe(event) => {
             if !matches!(prior.state(), State::Active | State::Cancelling) {
@@ -145,6 +164,17 @@ pub(super) async fn change(
     };
     let (updated, event) = prior.advance(operation).map_err(|_| StoreError::Conflict)?;
     compare_and_swap(&tx, owner, id, expected, &updated).await?;
+    if let Some(policy) = policy.as_ref() {
+        match (updated.state(), result.as_ref()) {
+            (State::Terminal(Outcome::Completed), Some(result)) => {
+                crate::retained::promote(&tx, owner, id, policy, result).await?;
+            }
+            (State::Terminal(Outcome::Completed), None) => return Err(StoreError::Conflict),
+            (State::Terminal(_), None) => crate::retained::release(&tx, owner, id).await?,
+            (_, None) => {}
+            (_, Some(_)) => return Err(StoreError::Corrupt),
+        }
+    }
     if let Some(event) = event.as_ref() {
         crate::observe::append(&tx, owner, id, updated.cursor(), event, encoded).await?;
     }

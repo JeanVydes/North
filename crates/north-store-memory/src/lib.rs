@@ -1,13 +1,14 @@
 //! A bounded, volatile North storage adapter.
 mod codec;
+mod result;
 mod store;
 
 const MAX_SESSIONS: usize = 128;
 const MAX_EXECUTIONS: usize = 128;
 
 use north_runtime::{
-    Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, SessionId, Snapshot,
-    StoreError, Stored, Submission,
+    Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, RetentionPolicy, SessionId,
+    Snapshot, StoreError, Stored, Submission, UtcMillis,
 };
 use std::{
     convert::Infallible,
@@ -43,6 +44,7 @@ impl Default for Memory {
 struct Tables {
     sessions: Vec<Session>,
     executions: Vec<Record>,
+    result_floor: Option<UtcMillis>,
 }
 
 struct Session {
@@ -63,6 +65,8 @@ struct Record {
     events: Vec<(Cursor, Observation)>,
     native_bytes: usize,
     native_count: usize,
+    retention: Option<RetentionPolicy>,
+    result: result::Slot,
 }
 
 fn lock<T>(value: &Mutex<T>) -> ResultOf<MutexGuard<'_, T>> {
@@ -103,7 +107,9 @@ impl Tables {
         if let Some(e) = self.executions.iter().find(|e| {
             &e.owner == owner && e.session.as_ref() == request.session() && &e.key == request.key()
         }) {
-            return if &e.fingerprint == request.fingerprint() {
+            return if &e.fingerprint == request.fingerprint()
+                && e.retention.as_ref() == request.retention()
+            {
                 Ok(Some(e.id.clone()))
             } else {
                 Err(StoreError::Conflict)

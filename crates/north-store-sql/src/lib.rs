@@ -5,6 +5,7 @@ mod codec;
 mod observe;
 mod owner;
 mod records;
+mod retained;
 mod session;
 #[cfg(all(target_os = "linux", feature = "sqlite-secure"))]
 pub mod sqlite_open;

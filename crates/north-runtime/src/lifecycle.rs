@@ -78,6 +78,8 @@ pub enum Change {
     Cancel,
     /// Supply the best supported outcome without changing observed usage.
     Settle(Outcome),
+    /// Atomically retain a bounded result and settle successfully.
+    CompleteWithResult(crate::EncodedResult),
     /// Reconcile abandoned work under exclusive ownership during startup.
     Recover,
 }
@@ -220,7 +222,10 @@ impl Snapshot {
             (State::Active | State::Cancelling, Change::Settle(outcome)) => {
                 Some(Observation::Terminal(outcome))
             }
-            (State::Admitted, Change::Observe(_) | Change::Settle(_))
+            // A backend must explicitly extract and persist the result in the
+            // same transaction before projecting the ordinary terminal state.
+            (_, Change::CompleteWithResult(_))
+            | (State::Admitted, Change::Observe(_) | Change::Settle(_))
             | (State::Active | State::Cancelling, Change::Start)
             | (State::Cancelling, Change::Cancel)
             | (State::Terminal(_), _) => return Err(InvalidTransition::State),

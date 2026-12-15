@@ -94,6 +94,8 @@ pub struct ParentScope<'a, S: Store> {
     pub(super) supervisor: &'a Supervisor<S>,
     pub(super) session: Option<&'a SessionId>,
     pub(super) stop: &'a CancellationToken,
+    pub(super) policy: Option<&'a crate::RetentionPolicy>,
+    pub(super) retention: &'a std::cell::OnceCell<oneshot::Receiver<crate::EncodedResult>>,
 }
 
 impl<S: Store> ParentScope<'_, S> {
@@ -118,5 +120,24 @@ impl<S: Store> ParentScope<'_, S> {
             request: Box::new(request),
             prior_deployment: None,
         }
+    }
+}
+
+impl<S: Store + crate::RetainedResultStore> ParentScope<'_, S> {
+    /// Bind one writer for the result policy already reserved at admission.
+    /// Staging does not settle, disclose, or grant permission to read.
+    ///
+    /// # Errors
+    /// Rejects a missing admission policy or a second writer.
+    pub fn retain_result(&self) -> Supervised<super::ResultSender, <S as Store>::Error> {
+        let policy = self.policy.ok_or(SupervisionError::Binding)?;
+        let (sender, receiver) = oneshot::channel();
+        self.retention
+            .set(receiver)
+            .map_err(|_| SupervisionError::Conflict)?;
+        Ok(super::ResultSender {
+            sender,
+            contract: policy.contract().clone(),
+        })
     }
 }

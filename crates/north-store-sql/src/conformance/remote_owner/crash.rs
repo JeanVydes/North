@@ -1,8 +1,9 @@
 //! A killed process leaves committed ownership intact; no implicit takeover.
 
 use north_runtime::{
-    Admission, Change, ExecutionId, Fingerprint, Owner, PrincipalId, RequestKey, Revision, ScopeId,
-    State, Store, StoreError, Submission,
+    Admission, Change, ExecutionId, Fingerprint, Owner, PrincipalId, RequestKey, ResultContract,
+    ResultTtl, RetainedResultStore, RetainedStatus, RetentionPolicy, Revision, ScopeId, State,
+    Store, StoreError, Submission,
 };
 use sea_orm::{ConnectOptions, Database, DatabaseBackend, DatabaseConnection};
 use std::{
@@ -24,7 +25,11 @@ fn request() -> Result<(Owner, Submission), Box<dyn StdError>> {
         RequestKey::new("started")?,
         Fingerprint::new("exact")?,
         ExecutionId::new("stranded")?,
-    );
+    )
+    .with_retention(RetentionPolicy::new(
+        ResultContract::new("crashed", std::num::NonZeroU32::MIN)?,
+        ResultTtl::new(60_000)?,
+    ));
     Ok((owner, request))
 }
 
@@ -69,6 +74,12 @@ pub(in crate::conformance) async fn verify_crash(
     let observed = store.snapshot(&owner, request.execution()).await?;
     assert_eq!(observed.state(), State::Active);
     assert_eq!(observed.revision(), Revision::new(1));
+    assert_eq!(
+        store
+            .read_retained(&owner, None, request.execution())
+            .await?,
+        RetainedStatus::Pending
+    );
     assert!(matches!(
         store.pending(&owner, std::num::NonZeroUsize::MIN).await,
         Err(StoreError::Backend(Error::Ownership))

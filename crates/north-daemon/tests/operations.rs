@@ -29,6 +29,9 @@ use std::{
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
+#[path = "operations/retained.rs"]
+mod retained;
+use retained::handler::read_descriptor;
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const TOKEN: &str = "loopback-test-operation-discovery-only";
@@ -60,31 +63,10 @@ impl<I: JsonSchema, O: JsonSchema> OperationSpec for Read<I, O> {
     type Input = I;
     type Output = O;
     fn descriptor(&self) -> OperationDescriptor {
-        OperationDescriptor {
-            id: OperationContractId {
-                name: self.name.clone(),
-                version: self.version.clone(),
-            },
-            title: "Fixture".into(),
-            scope: Scope::Extension(self.name.clone()),
-            description: None,
-            input_schema: SchemaSettings::draft2020_12()
-                .into_generator()
-                .into_root_schema_for::<I>()
-                .into(),
-            output_schema: SchemaSettings::draft2020_12()
-                .for_serialize()
-                .into_generator()
-                .into_root_schema_for::<O>()
-                .into(),
-            resources: vec![ResourceKind::Session],
-            requires: CapabilitySet::new(),
-            side_effect: SideEffect::ReadOnly,
-            mode: InvocationMode::Immediate,
-            idempotency: Idempotency::Natural,
-        }
+        read_descriptor::<I, O>(self.name.clone(), self.version.clone())
     }
 }
+
 impl<I: JsonSchema + Send + 'static, O: JsonSchema + Send + 'static> OperationHandler
     for Read<I, O>
 {

@@ -30,7 +30,6 @@ fn admit_behavior<R, F>(
     &self,
     owner: &Owner,
     request: Submission,
-    result: ResultContract<R>, // Provisional, not required if a narrow result port suffices.
     bind_and_run: F,
 ) -> impl Future<Output = Result<Admission, SupervisionError<E>>> + Send
 where
@@ -58,10 +57,9 @@ where
   body. `Started` records attempt reservation, not proof of an effect. An
   exact retry returns the original receipt and does not bind again.
 - Returning a typed result is a proposal for settlement, not an
-  authoritative transition. `ResultContract<R>` is provisional and limited
-  to the concrete retention/query need. Prefer a small, explicitly bounded
-  volatile result path; arbitrary serialization, unlimited bytes or durable
-  recovery do not follow from `R: Send`. Do not add a result framework.
+  authoritative transition. A host that needs subsequent reads explicitly
+  reserves a bounded [retained result](retained-results.md) at admission.
+  Arbitrary serialization or durability does not follow from `R: Send`.
 - A child relationship applies only to an independently and freshly
   admitted child for which the host granted authority. Cancellation uses
   that scope and does not automatically take ownership of a replay.
@@ -220,7 +218,10 @@ The single entry point accepts owned results without requiring `Copy`; the
 existing 256-byte inline check cannot bound indirect memory. The trusted
 host and consumer must bound all content, item counts and error payloads.
 A returned computation can contain a typed failure. Check it separately
-from parent settlement. There is no retained behavior result or retry.
+from parent settlement. A host may opt in to a bounded
+[retained result](retained-results.md) when its store supports that contract.
+Neither successful receipt matching nor loss of the transient channel
+authorizes re-execution.
 
 ## Host composition
 

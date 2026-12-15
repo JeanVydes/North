@@ -130,3 +130,56 @@ async fn cancellation_progresses_during_an_unrelated_admission() -> Check {
     tokio::time::timeout(DEADLINE, worker).await???;
     result?
 }
+
+#[tokio::test]
+async fn committed_cancel_wins_over_in_flight_result_cas() -> Check {
+    tokio::time::timeout(DEADLINE, cancel_before_result_cas()).await?
+}
+
+async fn cancel_before_result_cas() -> Check {
+    use north_runtime::{
+        ResultContract, ResultTtl, RetentionPolicy,
+        supervisor::{SupervisionError, admit_behavior},
+    };
+    let (release, unblock) = mpsc::channel();
+    let barrier = Arc::new(ReceiptBarrier {
+        waiting: Notify::new(),
+        release: Mutex::new(unblock),
+    });
+    let db = Memory::pause_result(Arc::clone(&barrier));
+    let user = owner("local")?;
+    let initial = request("result", "result-v1", "original")?;
+    let id = initial.execution().clone();
+    let stop = CancellationToken::new();
+    let cap = NonZeroUsize::MIN;
+    let (runtime, worker) = Supervisor::start(db.clone(), &user, cap, cap, stop.clone()).await?;
+    let policy = RetentionPolicy::new(
+        ResultContract::new("result", std::num::NonZeroU32::MIN)?,
+        ResultTtl::new(1000)?,
+    );
+    let initial = initial.with_retention(policy);
+    let (_, transient) = admit_behavior(&runtime, &user, initial, |_, _, scope| {
+        let result = scope.retain_result()?;
+        Ok::<_, SupervisionError<std::convert::Infallible>>(async move {
+            result.stage(Box::new(42_u16.to_be_bytes())).ok()
+        })
+    })
+    .await?;
+    barrier.waiting.notified().await;
+    runtime.cancel(&user, &id).await?;
+    assert_eq!(db.snapshot(&user, &id).await?.state(), State::Cancelling);
+    release.send(())?;
+    assert!(transient.ok_or("missing transient result")?.await.is_err());
+    assert_eq!(
+        db.snapshot(&user, &id).await?.state(),
+        State::Terminal(Outcome::Indeterminate)
+    );
+    let terminal = db
+        .next(&user, &id, Cursor::new(1))
+        .await?
+        .ok_or("missing terminal record")?;
+    assert_eq!(terminal.1, Observation::Terminal(Outcome::Indeterminate));
+    stop.cancel();
+    worker.await??;
+    Ok(())
+}

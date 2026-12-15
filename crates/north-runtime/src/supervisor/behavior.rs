@@ -1,22 +1,43 @@
 //! Typed embedded work. Type erasure ends at the existing dispatch queue.
 
 use super::{ParentScope, Supervised, SupervisionError, Supervisor, Work};
-use crate::{Admission, ExecutionId, Outcome, Owner, Store, Submission};
+use crate::{
+    Admission, Change, EncodedResult, ExecutionId, Outcome, Owner, Snapshot, State, Store,
+    Submission,
+};
 use futures_util::{FutureExt, future::BoxFuture};
-use std::{future::Future, panic::AssertUnwindSafe};
+use std::{cell::OnceCell, future::Future, panic::AssertUnwindSafe};
 use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
+pub(super) enum Terminal {
+    Outcome(Outcome),
+    Retained(EncodedResult),
+}
+
+impl Terminal {
+    pub(super) fn change(&self, prior: &Snapshot) -> Change {
+        match self {
+            Self::Outcome(outcome) => Change::Settle(*outcome),
+            Self::Retained(_) if prior.state() == State::Cancelling => {
+                Change::Settle(Outcome::Indeterminate)
+            }
+            Self::Retained(result) => Change::CompleteWithResult(result.clone()),
+        }
+    }
+}
+
 pub(super) type Deliver = Box<dyn FnOnce() + Send>;
 pub(super) type Body = Box<
-    dyn FnOnce(ExecutionId, CancellationToken) -> BoxFuture<'static, (Outcome, Option<Deliver>)>
+    dyn FnOnce(ExecutionId, CancellationToken) -> BoxFuture<'static, (Terminal, Option<Deliver>)>
         + Send,
 >;
 
 /// Admit a trusted host's typed behavior under the existing execution lifecycle.
 ///
-/// **Experimental:** this embedding interface is not stable. The daemon
-/// does not expose it. No public extension ABI or durable result is implied.
+/// The standard daemon installs no behavior operations. Retention is an
+/// explicit admission choice available on supporting stores; it is not a
+/// property of the process-local completion channel.
 ///
 /// The host authorizes admission first. As for [`Supervisor::submit`], the host
 /// must commit to the exact request in its fingerprint, including execution
@@ -38,8 +59,9 @@ pub(super) type Body = Box<
 /// result of at most 256 bytes. The trusted host must bound all indirect
 /// resources, including errors. This is not a heap bound. The value is sent only after successful
 /// settlement. Dropping the receiver does not cancel work. Disconnect, replay
-/// or restart cannot recover this value. A closed channel is not a status;
-/// read the committed observations independently.
+/// or restart cannot recover this channel value. A closed channel is not a status;
+/// read the committed observations independently. A requested result reserves
+/// capacity with fresh admission, before binding or allowing effects.
 ///
 /// # Errors
 /// Reports incompatible result size, scope, capacity, admission or storage
@@ -61,6 +83,10 @@ where
     let source = supervisor.clone();
     let session = request.session().cloned();
     supervisor.shared.authorize(owner)?;
+    let policy = request.retention().cloned();
+    if policy.is_some() && !S::RETAINED_RESULTS {
+        return Err(SupervisionError::Binding);
+    }
     if size_of::<R>() > 256 {
         return Err(SupervisionError::Limits);
     }
@@ -69,31 +95,37 @@ where
         Box::pin(async move {
             let children = token.child_token();
             let _lifetime = children.clone().drop_guard();
+            let retention = OnceCell::new();
             let scope = ParentScope {
                 supervisor: &source,
                 session: session.as_ref(),
                 stop: &children,
+                retention: &retention,
+                policy: policy.as_ref(),
             };
             let Ok(future) = bind(id, token.clone().cancelled_owned(), scope) else {
-                return (Outcome::Failed, None);
+                return (Terminal::Outcome(Outcome::Failed), None);
             };
             if token.is_cancelled() {
-                return (Outcome::Cancelled, None);
+                return (Terminal::Outcome(Outcome::Cancelled), None);
             }
             // Cancelling a parent can wake a child and make the body ready in
             // the same poll. Never turn that interruption into a success.
             let value = tokio::select! {
                 biased;
-                () = token.cancelled() => return (Outcome::Indeterminate, None),
+                () = token.cancelled() => return (Terminal::Outcome(Outcome::Indeterminate), None),
                 result = future => result,
             };
             if token.is_cancelled() {
-                return (Outcome::Indeterminate, None);
+                return (Terminal::Outcome(Outcome::Indeterminate), None);
             }
+            let Some(change) = completion(policy.as_ref(), retention.into_inner()) else {
+                return (Terminal::Outcome(Outcome::Failed), None);
+            };
             let send: Deliver = Box::new(move || {
                 let _ = sender.send(value);
             });
-            (Outcome::Completed, Some(send))
+            (change, Some(send))
         })
     });
     let admission = supervisor
@@ -107,9 +139,19 @@ pub(super) async fn execute(
     body: Body,
     id: ExecutionId,
     stop: &CancellationToken,
-) -> (Outcome, Option<Deliver>) {
+) -> (Terminal, Option<Deliver>) {
     AssertUnwindSafe(async { body(id, stop.clone()).await })
         .catch_unwind()
         .await
-        .unwrap_or((Outcome::Indeterminate, None))
+        .unwrap_or((Terminal::Outcome(Outcome::Indeterminate), None))
+}
+
+fn completion(
+    policy: Option<&crate::RetentionPolicy>,
+    slot: Option<oneshot::Receiver<EncodedResult>>,
+) -> Option<Terminal> {
+    if policy.is_none() {
+        return Some(Terminal::Outcome(Outcome::Completed));
+    }
+    slot?.try_recv().ok().map(Terminal::Retained)
 }
