@@ -22,12 +22,12 @@ type Check<T = ()> = Result<T, Box<dyn Error>>;
 
 fn fixture() -> Check<ProviderConfig> {
     let port: u16 = std::env::var("NORTH_WITNESS_PORT")?.parse()?;
-    if std::env::var("NORTH_PROVIDER_WITNESS")? != "north-ci-provider-fixture-only" {
+    if std::env::var("FIXTURE_API_KEY")? != "north-ci-provider-fixture-only" {
         return Err("expected the local witness credential".into());
     }
     Ok(serde_json::from_str(&format!(
         r#"{{"provider":"fixture","model":"private-model","route":"chat/completions",
-        "base_url":"http://127.0.0.1:{port}/","credential_env":"NORTH_PROVIDER_WITNESS",
+        "base_url":"http://127.0.0.1:{port}/","credential_env":"FIXTURE_API_KEY",
         "selection":{{"mode":"explicit"}}}}"#
     ))?)
 }

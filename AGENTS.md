@@ -50,19 +50,5 @@ Do not force push, write directly to `main`, create a permanent dev branch,
 or publish releases, tags, or packages. Delete branches or worktrees only
 after verifying their contents are integrated or otherwise preserved.
 
-For every exact commit introduced by a pull request, record two separate
-explicit technical approvals: one from a GPT-6.3 Astra architecture
-decision-maker and one from an independent GPT-6.3 Astra lead auditor. The
-implementer cannot fill either role, and the reviewers must be distinct.
-If either is unavailable, stop and report the blocker; another model, CI,
-or the author's assessment cannot substitute. A changed commit needs both
-approvals again; unchanged ancestors retain their recorded approvals.
-
-Both reviewers must also explicitly review the complete change at the exact
-final PR head, including how its commits compose. Present that head, the
-technical approvals, and passing CI for that head to Jean. Only Jean may
-approve the PR and merge it, after explicitly approving that exact head.
-Any new head requires renewed review of the complete change, passing CI,
-and renewed human approval. Technical approval and CI are not PR approval
-or merge authority. Record every decision against the exact reviewed SHA.
-Never infer approval from silence, prior authorization, or passing checks.
+Follow the mandatory [W19 review and integration procedure](docs/acceptance.md#w19-review-and-integration)
+for every change, including documentation. Preservation alone never authorizes deletion.

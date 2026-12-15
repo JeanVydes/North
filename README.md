@@ -42,3 +42,18 @@ A trusted Linux host can instead compose the experimental
 `north_daemon::run` with its own model, store, RAEP registry and scoped
 grants. See the [embedding boundary](docs/extensibility-signatures.md).
 A visible contract is not permission to invoke it.
+
+### API key references
+
+Only the trusted daemon owner selects an endpoint and its API key reference in
+the startup configuration. For the bearer-key adapter, set `credential_env` to
+the uppercase provider name followed by `_API_KEY`, for example `SUBQ_API_KEY`
+for `subq`. References begin with an ASCII letter, contain only uppercase ASCII
+letters, digits and underscores, and are limited to 128 bytes including the
+suffix. Protect this file: the owner explicitly grants that exact lookup for
+the configured deployment. SDK provider IDs may contain slashes or hyphens;
+the host never normalizes them into environment variable names. ICR records,
+remote requests and extension capabilities do not grant such access.
+Neither credentials nor their references
+belong in deployment fingerprints. This convention is not an authentication
+contract for OAuth, SigV4 or temporary credentials.
