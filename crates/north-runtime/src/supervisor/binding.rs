@@ -64,33 +64,65 @@ impl BoundModel {
         ))
     }
 
+    pub(super) const fn deployment(&self) -> [u8; 32] {
+        self.deployment
+    }
+
     // Never silently edit the request after the host has committed to it.
-    pub(super) fn accepts(&self, input: &ModelRequest) -> bool {
+    pub(super) fn accepts(&self, input: &ModelRequest, previous: Option<[u8; 32]>) -> bool {
+        let replay = previous.is_none_or(|stamp| stamp == self.deployment);
         input.model == self.reference
             && self.port.reference() == &input.model
             && input
                 .messages
                 .iter()
-                .all(|message| self.replayable(input, &message.parts, 64))
+                .all(|message| self.replayable(input, &message.parts, 64, replay))
     }
 
     // SDK tool results can contain more native parts. Bound recursion even
     // for trusted embedded callers constructing requests without a decoder.
-    fn replayable(&self, input: &ModelRequest, parts: &[Part], remaining: u8) -> bool {
+    fn replayable(
+        &self,
+        input: &ModelRequest,
+        parts: &[Part],
+        remaining: u8,
+        replay: bool,
+    ) -> bool {
         parts.iter().all(|part| {
             if let Part::ToolResult(result) = part {
                 return remaining
                     .checked_sub(1)
-                    .is_some_and(|depth| self.replayable(input, &result.parts, depth));
+                    .is_some_and(|depth| self.replayable(input, &result.parts, depth, replay));
             }
             part.continuity().is_none_or(|token| {
-                matches!(
+                deployment_allows_replay(replay, || {
                     self.port
                         .continuity()
-                        .replay(&input.model, &input.messages, token),
-                    ReplayDecision::Replay
-                )
+                        .replay(&input.model, &input.messages, token)
+                })
             })
         })
     }
+}
+
+fn deployment_allows_replay(same: bool, sdk: impl FnOnce() -> ReplayDecision) -> bool {
+    same && matches!(sdk(), ReplayDecision::Replay)
+}
+
+#[test]
+fn exact_sdk_scope_does_not_authorize_a_deployment_change() -> Result<(), norte_core::Error> {
+    use norte_core::{ContinuityScope, ContinuityToken, WireFamily};
+    let reference: ModelRef = "same/identity".parse()?;
+    let token = ContinuityToken::new(
+        WireFamily::new("fixture")?,
+        ContinuityScope::Exact(reference.clone()),
+        1,
+        vec![42],
+    );
+    let current = [2; 32];
+    let sdk = || ReplayDecision::default_for(&reference, &token);
+    assert_eq!(sdk(), ReplayDecision::Replay);
+    assert!(!deployment_allows_replay([1; 32] == current, sdk));
+    assert!(deployment_allows_replay([2; 32] == current, sdk));
+    Ok(())
 }

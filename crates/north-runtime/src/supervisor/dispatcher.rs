@@ -34,7 +34,7 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         generation: ModelRequest,
     ) -> Supervised<ExecutionId, S::Error> {
         match self
-            .generate(owner, request, binding, generation, None)
+            .generate(owner, request, binding, generation, None, None)
             .await?
         {
             Admission::Fresh(id) | Admission::Replay(id) => Ok(id),
@@ -48,9 +48,10 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         binding: BoundModel,
         generation: ModelRequest,
         link: Option<super::inference::Link>,
+        previous: Option<[u8; 32]>,
     ) -> Supervised<Admission, S::Error> {
         self.shared.authorize(owner)?;
-        if !binding.accepts(&generation) {
+        if !binding.accepts(&generation, previous) {
             return Err(SupervisionError::Binding);
         }
         if !stream_within_bounds(generation.limits) {

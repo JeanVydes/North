@@ -190,6 +190,12 @@ not the HTTP profile, so the host must distinguish providers, endpoints,
 wires and policy versions, and check history provenance across deployments.
 A shared model name is not permission to reuse continuity. North rejects
 native tokens unless the selected SDK adapter permits replay unchanged.
+On one sequential grant, a changed deployment also rejects all native
+continuity tokens, even if it presents the same SDK model identity.
+For the first request, independently composed grants, or imported history,
+the trusted host must establish deployment provenance. As in the official
+agent host, bind each current turn to one actual deployment. Never infer
+provenance from the stamped receipt or from an SDK model name.
 Transform or remove incompatible material before fingerprinting, never after.
 
 For receipt matching, `BoundModel::commitment` computes SHA-256 over

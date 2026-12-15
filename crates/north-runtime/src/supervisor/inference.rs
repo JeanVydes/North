@@ -28,6 +28,7 @@ pub struct Inference<S: Store> {
     stop: CancellationToken,
     revoked: CancellationToken,
     request: BindRequest<S::Error>,
+    prior_deployment: Option<[u8; 32]>,
 }
 
 impl<S: Store + Send + Sync + 'static> Inference<S> {
@@ -63,14 +64,23 @@ impl<S: Store + Send + Sync + 'static> Inference<S> {
             revoked: self.revoked.clone(),
             output,
         };
+        let deployment = binding.deployment();
         let owner = &self.supervisor.shared.owner;
         let Admission::Fresh(id) = self
             .supervisor
-            .generate(owner, request, binding, generation, Some(link))
+            .generate(
+                owner,
+                request,
+                binding,
+                generation,
+                Some(link),
+                self.prior_deployment,
+            )
             .await?
         else {
             return Err(SupervisionError::Conflict);
         };
+        self.prior_deployment = Some(deployment);
         let value = received.await.map_err(|_| SupervisionError::Unknown)?;
         self.check()?;
         Ok((id, value))
@@ -106,6 +116,7 @@ impl<S: Store> ParentScope<'_, S> {
             stop: self.stop.clone(),
             revoked,
             request: Box::new(request),
+            prior_deployment: None,
         }
     }
 }
