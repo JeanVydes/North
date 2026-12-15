@@ -3,7 +3,9 @@ use std::num::NonZeroUsize;
 use north_runtime::{
     Change, Cursor, ExecutionId, Outcome, Owner, Revision, Snapshot, State, StoreError,
 };
-use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, QueryResult};
+use sea_orm::{
+    ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, QueryResult,
+};
 
 use crate::{ResultOf, bound, codec, consistent_read, database, identity, mutation, owner_keys};
 
@@ -134,6 +136,46 @@ pub(super) async fn change(
     if prior.revision() != expected {
         return Err(StoreError::Conflict);
     }
+    persist(tx, owner, id, prior, operation).await
+}
+
+pub(super) async fn request_cancel(
+    db: &DatabaseConnection,
+    epoch: Option<&crate::owner::WriteEpoch>,
+    owner: &Owner,
+    id: &ExecutionId,
+) -> ResultOf<Snapshot> {
+    let tx = mutation(db, epoch).await?;
+    let backend = tx.get_database_backend();
+    if backend != DatabaseBackend::Sqlite {
+        // Epoch protection alone permits other writers using the same epoch.
+        // Serialize with their updates before loading the current snapshot.
+        let row = bound(
+            backend,
+            "SELECT revision FROM executions WHERE principal=? AND scope=? AND execution=? FOR UPDATE",
+            owner_keys(owner).into_iter().chain([identity(id.as_str())]),
+        )?;
+        tx.query_one_raw(row)
+            .await
+            .map_err(database)?
+            .ok_or(StoreError::Missing)?;
+    }
+    let prior = load(&tx, owner, id).await?;
+    if matches!(prior.state(), State::Cancelling | State::Terminal(_)) {
+        tx.commit().await.map_err(database)?;
+        return Ok(prior);
+    }
+    persist(tx, owner, id, prior, Change::Cancel).await
+}
+
+async fn persist(
+    tx: DatabaseTransaction,
+    owner: &Owner,
+    id: &ExecutionId,
+    prior: Snapshot,
+    operation: Change,
+) -> ResultOf<Snapshot> {
+    let expected = prior.revision();
     let encoded = match &operation {
         Change::Observe(event) => {
             if !matches!(prior.state(), State::Active | State::Cancelling) {

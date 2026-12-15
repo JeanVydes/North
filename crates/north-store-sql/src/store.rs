@@ -88,6 +88,10 @@ impl Store for RelationalStore {
         records::change(&self.db, self.epoch.as_ref(), owner, id, expected, change).await
     }
 
+    async fn request_cancel(&self, owner: &Owner, id: &ExecutionId) -> ResultOf<Snapshot> {
+        records::request_cancel(&self.db, self.epoch.as_ref(), owner, id).await
+    }
+
     async fn next(
         &self,
         owner: &Owner,

@@ -151,25 +151,24 @@ impl Store for Memory {
         if change == Change::Start && self.reject_start.load(Ordering::SeqCst) {
             return Err(StoreError::Conflict);
         }
-        let (next, cancelling) = {
-            let mut state = lock(&self.state)?;
-            let records = &mut state.executions;
-            let e = records
-                .iter_mut()
-                .find(|e| &e.owner == owner && &e.id == id)
-                .ok_or(StoreError::Missing)?;
-            if e.value.revision() != expected {
+        let (next, changed) = self.update(owner, id, |current| {
+            if current.revision() != expected {
                 return Err(StoreError::Conflict);
             }
-            let cancelling = change == Change::Cancel;
-            let (next, event) = e.value.advance(change).map_err(|_| StoreError::Conflict)?;
-            if let Some(event) = event {
-                e.events.push((next.cursor(), event));
-            }
-            e.value = next.clone();
-            (next, cancelling)
-        };
-        if cancelling && let Some(wait) = &self.after_cancel {
+            Ok(Some(change))
+        })?;
+        if changed && let Some(wait) = &self.after_cancel {
+            wait.pause().await?;
+        }
+        Ok(next)
+    }
+    async fn request_cancel(&self, owner: &Owner, id: &ExecutionId) -> ResultOf<Snapshot> {
+        let (next, changed) =
+            self.update(owner, id, |current| {
+                Ok(matches!(current.state(), State::Admitted | State::Active)
+                    .then_some(Change::Cancel))
+            })?;
+        if changed && let Some(wait) = &self.after_cancel {
             wait.pause().await?;
         }
         Ok(next)
@@ -208,5 +207,34 @@ impl Store for Memory {
             }
             Ok(pending)
         })
+    }
+}
+
+impl Memory {
+    fn update(
+        &self,
+        owner: &Owner,
+        id: &ExecutionId,
+        decide: impl FnOnce(&Snapshot) -> ResultOf<Option<Change>>,
+    ) -> ResultOf<(Snapshot, bool)> {
+        let mut state = lock(&self.state)?;
+        let record = state
+            .executions
+            .iter_mut()
+            .find(|entry| &entry.owner == owner && &entry.id == id)
+            .ok_or(StoreError::Missing)?;
+        let Some(change) = decide(&record.value)? else {
+            return Ok((record.value.clone(), false));
+        };
+        let cancelling = change == Change::Cancel;
+        let (next, event) = record
+            .value
+            .advance(change)
+            .map_err(|_| StoreError::Conflict)?;
+        if let Some(event) = event {
+            record.events.push((next.cursor(), event));
+        }
+        record.value = next.clone();
+        Ok((next, cancelling))
     }
 }

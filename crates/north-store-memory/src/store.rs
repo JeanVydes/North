@@ -163,24 +163,24 @@ impl Store for Memory {
         change: Change,
     ) -> impl std::future::Future<Output = ResultOf<Snapshot>> + Send {
         on_poll(move || {
-            let mut state = lock(&self.state)?;
-            let records = &mut state.executions;
-            let e = records
-                .iter_mut()
-                .find(|e| &e.owner == owner && &e.id == id)
-                .ok_or(StoreError::Missing)?;
-            if e.value.revision() != expected {
-                return Err(StoreError::Conflict);
-            }
-            let (change, bytes, count) = codec::prepare(e, change)?;
-            let (next, event) = e.value.advance(change).map_err(|_| StoreError::Conflict)?;
-            if let Some(event) = event {
-                e.events.push((next.cursor(), event));
-            }
-            e.value = next.clone();
-            e.native_bytes = bytes;
-            e.native_count = count;
-            Ok(next)
+            self.update(owner, id, |current| {
+                if current.revision() != expected {
+                    return Err(StoreError::Conflict);
+                }
+                Ok(Some(change))
+            })
+        })
+    }
+    fn request_cancel(
+        &self,
+        owner: &Owner,
+        id: &ExecutionId,
+    ) -> impl std::future::Future<Output = ResultOf<Snapshot>> + Send {
+        on_poll(move || {
+            self.update(owner, id, |current| {
+                Ok(matches!(current.state(), State::Admitted | State::Active)
+                    .then_some(Change::Cancel))
+            })
         })
     }
     fn next(
@@ -226,5 +226,33 @@ impl Store for Memory {
             }
             Ok(pending)
         })
+    }
+}
+
+impl Memory {
+    fn update(
+        &self,
+        owner: &Owner,
+        id: &ExecutionId,
+        decide: impl FnOnce(&Snapshot) -> ResultOf<Option<Change>>,
+    ) -> ResultOf<Snapshot> {
+        let mut state = lock(&self.state)?;
+        let e = state
+            .executions
+            .iter_mut()
+            .find(|e| &e.owner == owner && &e.id == id)
+            .ok_or(StoreError::Missing)?;
+        let Some(change) = decide(&e.value)? else {
+            return Ok(e.value.clone());
+        };
+        let (change, bytes, count) = codec::prepare(e, change)?;
+        let (next, event) = e.value.advance(change).map_err(|_| StoreError::Conflict)?;
+        if let Some(event) = event {
+            e.events.push((next.cursor(), event));
+        }
+        e.value = next.clone();
+        e.native_bytes = bytes;
+        e.native_count = count;
+        Ok(next)
     }
 }

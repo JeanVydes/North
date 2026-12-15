@@ -197,6 +197,23 @@ pub trait Store {
         change: Change,
     ) -> impl Future<Output = Stored<Snapshot, Self::Error>> + Send;
 
+    /// Atomically request cancellation against the current scoped state.
+    ///
+    /// Admitted work settles as cancelled with a terminal observation. Active
+    /// work becomes cancelling without advancing the observation cursor.
+    /// Cancelling and terminal work return the current snapshot unchanged.
+    /// Return success only after the decision and its observation are committed.
+    ///
+    /// # Errors
+    /// Missing for unknown or foreign work; propagate storage, ownership,
+    /// counter exhaustion, and ambiguous commitment failures. Do not implement
+    /// this as a read followed by a bounded retry of a caller-side CAS.
+    fn request_cancel(
+        &self,
+        owner: &Owner,
+        execution: &ExecutionId,
+    ) -> impl Future<Output = Stored<Snapshot, Self::Error>> + Send;
+
     /// Read one consecutive committed observation after a host cursor. This
     /// never consumes the observation or causes a transition.
     ///
