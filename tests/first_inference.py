@@ -52,6 +52,8 @@ class ProviderPeer(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         body = json.loads(self.rfile.read(length))
+        if getattr(self.server, "check_propagation", False):
+            assert not any(name in self.headers for name in ("traceparent", "tracestate", "baggage"))
         self.calls.put((self.path, self.headers.get("Authorization"), body))
         truncated = body["messages"][-1]["content"] == "truncate before Finish"
         base = {"id": "provider-witness", "object": "chat.completion.chunk",
@@ -67,6 +69,8 @@ class ProviderPeer(BaseHTTPRequestHandler):
             {"choices": [], "usage": usage},
         ]
         self.send_response(200)
+        if getattr(self.server, "check_propagation", False):
+            self.send_header("X-Request-Id", "private-fixture-request")
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         for index, message in enumerate(messages):
@@ -517,15 +521,57 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
         server.join(timeout=5)
 
 
+def experimental_http_metrics():
+    """Exercise the existing SDK binding twice, not a daemon or provider benchmark."""
+    if not __debug__:
+        raise RuntimeError("the experimental witness requires Python assertions")
+    build = subprocess.run(
+        ["cargo", "test", "--offline", "--locked", "-p", "north-daemon",
+         "--bin", "northd", "--no-run", "--message-format=json-render-diagnostics"],
+        cwd=ROOT, check=True, stdout=subprocess.PIPE, timeout=600,
+    )
+    binary, = (record["executable"] for record in map(json.loads, build.stdout.splitlines())
+               if record["reason"] == "compiler-artifact" and record.get("executable")
+               and record["profile"]["test"] and record["target"]["name"] == "northd")
+    with ThreadingHTTPServer(("127.0.0.1", 0), ProviderPeer) as peer:
+        peer.check_propagation = True
+        ProviderPeer.release.set()
+        serving = threading.Thread(target=peer.serve_forever, daemon=True)
+        serving.start()
+        try:
+            subprocess.run(
+                [binary, "--ignored", "--exact",
+                 "provider::experimental_http_metrics::same_binding_without_export"],
+                check=True, timeout=30,
+                env={"NORTH_PROVIDER_WITNESS": KEY, "NO_PROXY": "*",
+                     "NORTH_WITNESS_PORT": str(peer.server_port),
+                     "OTEL_RESOURCE_ATTRIBUTES": "private.secret=must-not-appear"},
+            )
+            first, second = ProviderPeer.calls.get_nowait(), ProviderPeer.calls.get_nowait()
+            assert first == second and ProviderPeer.calls.empty()
+            assert first[:2] == ("/chat/completions", f"Bearer {KEY}")
+            assert first[2]["model"] == "private-model"
+            print("PASS: identical requests, one POST per binding, no trace propagation")
+        finally:
+            peer.shutdown()
+            serving.join(timeout=5)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", type=Path, default=Path("target/debug"))
     parser.add_argument("--icr", action="store_true")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--experimental-http-metrics", action="store_true")
     mode.add_argument("--usage-recovery", action="store_true")
     mode.add_argument("--fault-then-ok", action="store_true")
     mode.add_argument("--live-reconnect", action="store_true")
     mode.add_argument("--ready-shutdown", action="store_true")
     args = parser.parse_args()
+    if args.experimental_http_metrics:
+        if args.icr:
+            parser.error("the metrics experiment uses a fixed local binding")
+        experimental_http_metrics()
+        raise SystemExit(0)
     verify(args.target.resolve(), args.icr, args.usage_recovery, args.fault_then_ok,
            args.live_reconnect, args.ready_shutdown)
