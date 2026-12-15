@@ -187,7 +187,10 @@ impl<E> SupervisionError<E> {
     /// indeterminate outcome, rather than a failure to drain or store state.
     #[must_use]
     pub const fn is_settled_inference_failure(&self) -> bool {
-        matches!(self, Self::Inference(_) | Self::IncompleteInference)
+        matches!(
+            self,
+            Self::Inference(_) | Self::IncompleteInference | Self::ObservationLimit
+        )
     }
 }
 
