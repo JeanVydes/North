@@ -36,8 +36,9 @@ pub(super) type Body = Box<
 ///
 /// Only the fresh caller receives a process-local channel for one inline
 /// result of at most 256 bytes. The trusted host must bound all indirect
-/// resources, including errors. This is not a heap bound. The value is sent only after successful
-/// settlement. Dropping the receiver does not cancel work. Disconnect, replay
+/// resources, including errors. This is not a heap bound. The value is sent
+/// only after successful settlement and release of its behavior capacity.
+/// Dropping the receiver does not cancel work. Disconnect, replay
 /// or restart cannot recover this value. A closed channel is not a status;
 /// read the committed observations independently.
 ///

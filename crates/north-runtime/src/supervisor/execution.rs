@@ -12,13 +12,18 @@ use super::{Shared, Supervised, SupervisionError, Work, store_error};
 const MAX_EVENTS: usize = 16_384;
 const MAX_GENERATION_TIME: Duration = Duration::from_secs(120);
 
+pub(super) enum Delivery {
+    Behavior(super::behavior::Deliver),
+    Inference(Accumulated),
+}
+
 pub(super) async fn run<S: Store + Send + Sync + 'static>(
     shared: &Arc<Shared<S>>,
     owner: &Owner,
     id: &ExecutionId,
     work: Work,
     stop: &CancellationToken,
-) -> Supervised<Option<Accumulated>, S::Error> {
+) -> Supervised<Option<Delivery>, S::Error> {
     if !begin(shared, owner, id, stop).await? {
         return Ok(None);
     }
@@ -31,20 +36,17 @@ pub(super) async fn run<S: Store + Send + Sync + 'static>(
         Work::Generation(binding, request, _) => {
             generation(shared, binding.port.as_ref(), owner, id, *request, stop)
                 .await
-                .map(|(outcome, output)| (outcome, None, output))
+                .map(|(outcome, output)| (outcome, output.map(Delivery::Inference)))
         }
         Work::Behavior(body) => {
             let (outcome, deliver) = super::behavior::execute(body, id.clone(), stop).await;
-            Ok((outcome, deliver, None))
+            Ok((outcome, deliver.map(Delivery::Behavior)))
         }
     };
     match completion {
-        Ok((outcome, deliver, output)) => {
+        Ok((outcome, delivery)) => {
             settle(shared, owner, id, outcome).await?;
-            if let Some(send) = deliver {
-                send();
-            }
-            Ok(output)
+            Ok(delivery)
         }
         Err(error) => {
             // Do not claim a known provider rejection or success on a codec,

@@ -277,8 +277,12 @@ async fn dispatch<S: Store + Send + Sync + 'static>(
                     execution::run(&guard.owner, &owner, &guard.id, work, &guard.run.stop).await;
                 drop(guard);
                 drop(lease);
-                if let (Some(child), Some(output)) = (link, result?) {
-                    let _ = child.output.send(output);
+                match (link, result?) {
+                    (_, Some(execution::Delivery::Behavior(send))) => send(),
+                    (Some(child), Some(execution::Delivery::Inference(output))) => {
+                        let _ = child.output.send(output);
+                    }
+                    _ => (),
                 }
                 Ok(())
             });

@@ -253,3 +253,6 @@ async fn busy_shared_inbox_preserves_receipts_across_work_kinds() -> Check {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     Ok(())
 }
+
+#[path = "behavior/delivery.rs"]
+mod delivery;
