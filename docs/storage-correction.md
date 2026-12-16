@@ -8,9 +8,10 @@ independent of extension policy.
 
 The asynchronous `Store` contract serves the independent volatile Memory
 adapter and SeaORM. The [daemon](../crates/north-daemon/SEAORM-SQLITE.md)
-uses only sealed SQLite on Linux. Unsupported platforms reject startup
-and provisioning. Memory is available to embedded consumers and tests,
-not as a fallback. PostgreSQL and MySQL are conformance targets, not
+defaults to volatile Memory on Linux when no database is configured. Sealed
+SQLite is explicitly selected and requires the optional build feature.
+Unsupported platforms reject startup and provisioning. Memory is not a
+fallback for rejected persistence. PostgreSQL and MySQL are conformance targets, not
 daemon options.
 
 Retire the experimental rusqlite implementation without a compatibility

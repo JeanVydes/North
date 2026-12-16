@@ -1,4 +1,4 @@
-//! North daemon entry point. The sealed SQLite profile requires Linux.
+//! North daemon entry point. The stock daemon requires Linux.
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
@@ -7,6 +7,6 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(target_os = "linux"))]
 fn main() -> std::process::ExitCode {
-    eprintln!("northd: sealed SQLite storage requires Linux");
+    eprintln!("northd: the stock daemon requires Linux");
     std::process::ExitCode::FAILURE
 }

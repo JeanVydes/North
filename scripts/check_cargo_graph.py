@@ -36,7 +36,7 @@ def lint_inheritance(manifest):
     return [f"{manifest}: expected [lints] with workspace = true"]
 
 
-def check(graph):
+def check(graph, stock_sqlite=True):
     errors = []
     packages = {pkg["id"]: pkg for pkg in graph["packages"]}
     members = {packages[key]["name"]: key for key in graph["workspace_members"]}
@@ -60,7 +60,7 @@ def check(graph):
         if missing := sorted(required - linked):
             errors.append(f"{member}: missing normal production dependencies: {', '.join(missing)}")
 
-    def closure(start, *, include_dev=True, stop_at=None):
+    def closure(start, *, include_dev=True, stop_at=None, omit=None):
         visited = set()
         todo = [start] if start else []
         while todo:
@@ -71,30 +71,50 @@ def check(graph):
             todo.extend(edge["pkg"] for edge in nodes[current]["deps"]
                         if any(kind["kind"] != "dev" or (include_dev and current == start)
                                for kind in edge["dep_kinds"]))
-        return [packages[key]["name"] for key in visited]
+        return [packages[key]["name"] for key in visited if key != omit]
 
-    # Inspect the declaration too: --all-features can conceal a missing
-    # production feature or an optional dependency in a normal build.
+    # Inspect the declaration too: --all-features cannot prove the stock
+    # default or rule out a second activation path.
     daemon = members.get("north-daemon")
     sql = members.get("north-store-sql")
-    declared_sql = [d for d in packages.get(daemon, {}).get("dependencies", [])
+    daemon_package = packages.get(daemon, {})
+    sql_package = packages.get(sql, {})
+    declared_sql = [d for d in daemon_package.get("dependencies", [])
                     if d["name"] == "north-store-sql"]
-    if len(declared_sql) != 1 or any(
-        d["kind"] is not None or d["target"] != LINUX or d["optional"]
-        or set(d["features"]) != {"sqlite-secure"} for d in declared_sql
+    sql_manifest = sql_package.get("manifest_path")
+    if len(declared_sql) != 1 or not sql_manifest or any(
+        d["kind"] is not None or d["target"] != LINUX or not d["optional"]
+        or d["rename"] is not None or d["source"] is not None
+        or d["path"] != str(Path(sql_manifest).parent)
+        or not d["uses_default_features"] or set(d["features"]) != {"sqlite-secure"}
+        for d in declared_sql
     ):
-        errors.append("Daemon requires the non-optional Linux sqlite-secure adapter")
+        errors.append("Daemon must declare only the optional Linux sqlite-secure workspace adapter")
+    if daemon_package.get("features") != {
+        "default": [], "stock-sqlite": ["dep:north-store-sql"]
+    }:
+        errors.append("Daemon must activate SQL only through its explicit stock-sqlite feature")
+    stock_targets = [t for t in daemon_package.get("targets", [])
+                     if {"bin", "custom-build"}.intersection(t["kind"])]
+    if (len(stock_targets) != 1 or stock_targets[0]["kind"] != ["bin"]
+            or stock_targets[0]["name"] != "northd"
+            or stock_targets[0].get("required-features")):
+        errors.append("Daemon must have only the ungated northd binary and no build script")
     linked_sql = [kind for edge in nodes.get(daemon, {}).get("deps", [])
                   if edge["pkg"] == sql for kind in edge["dep_kinds"]]
-    if not sql or linked_sql != [{"kind": None, "target": LINUX}]:
+    if not sql or linked_sql != ([{"kind": None, "target": LINUX}] if stock_sqlite else []):
         errors.append("Daemon must link the workspace SQL adapter only on Linux")
     for edge in nodes.get(daemon, {}).get("deps", []):
         name = packages[edge["pkg"]]["name"]
         if storage_implementation(name) and edge["pkg"] not in {sql, members.get("north-store-memory")}:
             errors.append(f"Unexpected direct daemon storage dependency: {name}")
-    # Stop only at the approved package identity, not at similarly named
-    # dependencies. Memory is permitted in daemon tests, never as fallback.
-    for name in sorted(set(closure(daemon, include_dev=False, stop_at=sql))):
+    memory = members.get("north-store-memory")
+    linked_memory = [kind for edge in nodes.get(daemon, {}).get("deps", [])
+                     if edge["pkg"] == memory for kind in edge["dep_kinds"]]
+    if not memory or linked_memory != [{"kind": None, "target": None}]:
+        errors.append("Daemon must link the canonical Memory adapter")
+    # Follow Memory too; stop only at the approved optional SQL package.
+    for name in sorted(set(closure(daemon, include_dev=False, stop_at=sql, omit=memory))):
         if storage_implementation(name):
             errors.append(f"Daemon bypasses its storage adapter: {name}")
     for name in sorted(set(closure(sql)) & {"north-cli", "north-daemon", "north-store-memory", "rusqlite"}):
@@ -163,7 +183,7 @@ def check(graph):
 if __name__ == "__main__":
     cmd = ["cargo", "metadata", "--locked", "--format-version", "1", *sys.argv[1:]]
     resolved = json.loads(subprocess.check_output(cmd))
-    problems = check(resolved)
+    problems = check(resolved, "--all-features" in sys.argv)
     members = set(resolved["workspace_members"])
     for package in resolved["packages"]:
         if package["id"] in members:

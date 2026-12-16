@@ -1,7 +1,7 @@
 //! Real daemon admission before any provider request. The model service is a
 //! nonblocking sentinel: no startup variant should establish a connection.
 
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", feature = "stock-sqlite"))]
 
 use std::{
     error::Error,

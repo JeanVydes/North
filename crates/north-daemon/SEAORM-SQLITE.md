@@ -35,7 +35,7 @@ every artifact.
 
 ```sh
 export LIBSQLITE3_FLAGS='SQLITE_MAX_LENGTH=131072 SQLITE_MAX_SQL_LENGTH=131072'
-cargo build --locked -p north-daemon -p north-cli
+cargo build --locked -p north-daemon -p north-cli --features north-daemon/stock-sqlite
 mkdir -m 700 "$HOME/north-fresh" &&
   target/debug/northd --provision-sqlite "$HOME/north-fresh/state.sqlite"
 ```

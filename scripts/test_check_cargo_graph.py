@@ -29,11 +29,18 @@ def graph():
     daemon = next(node for node in nodes if node["id"] == "north-daemon")
     daemon["deps"].append({"name": "db", "pkg": "north-store-sql",
                            "dep_kinds": [{"kind": None, "target": linux}]})
+    daemon["deps"].insert(0, {"name": "memory", "pkg": "north-store-memory",
+                              "dep_kinds": [{"kind": None, "target": None}]})
     packages = [{"id": key, "source": source, "name": key, "version": "0.1.0"}
                 for key, source in references.items()]
-    next(p for p in packages if p["id"] == "north-daemon")["dependencies"] = [
-        {"name": "north-store-sql", "kind": None, "target": linux,
-         "optional": False, "features": ["sqlite-secure"]}]
+    next(p for p in packages if p["id"] == "north-store-sql")["manifest_path"] = "/sql/Cargo.toml"
+    next(p for p in packages if p["id"] == "north-daemon").update({
+        "dependencies": [{"name": "north-store-sql", "kind": None, "target": linux,
+                          "optional": True, "features": ["sqlite-secure"], "rename": None,
+                          "source": None, "path": "/sql", "uses_default_features": True}],
+        "features": {"default": [], "stock-sqlite": ["dep:north-store-sql"]},
+        "targets": [{"name": "northd", "kind": ["bin"]}],
+    })
     return {
         "workspace_members": [key for key, source in references.items() if source is None],
         "packages": packages,
@@ -43,28 +50,49 @@ def graph():
 
 class CargoGraphTest(unittest.TestCase):
     def test_daemon_cannot_rely_on_feature_unification_or_target_drift(self):
-        for change in ({"optional": True}, {"features": ["sqlite"]}, {"kind": "dev"},
-                       {"features": ["sqlite-secure", "postgres"]}, {"target": None}):
+        for change in ({"optional": False}, {"features": ["sqlite"]}, {"kind": "dev"},
+                       {"features": ["sqlite-secure", "postgres"]}, {"target": None},
+                       {"rename": "store"}, {"source": "registry"}, {"path": "/other"},
+                       {"uses_default_features": False}):
             with self.subTest(change=change):
                 data = graph()
                 daemon = next(p for p in data["packages"] if p["id"] == "north-daemon")
                 daemon["dependencies"][0].update(change)
-                self.assertTrue(any("non-optional Linux" in item for item in check(data)))
+                self.assertTrue(any("optional Linux sqlite-secure workspace adapter" in item for item in check(data)))
         data = graph()
         daemon = next(n for n in data["resolve"]["nodes"] if n["id"] == "north-daemon")
         daemon["deps"][-1]["dep_kinds"][0]["target"] = "cfg(unix)"
         self.assertTrue(any("only on Linux" in item for item in check(data)))
 
-    def test_daemon_memory_is_test_only_and_drivers_stay_inside_sql(self):
+    def test_daemon_stock_feature_and_target_cannot_be_bypassed(self):
+        for section, change, message in (
+            ("features", {"default": ["stock-sqlite"]}, "only through"),
+            ("features", {"stock-sqlite": ["north-store-sql"]}, "only through"),
+            ("features", {"other": ["north-store-sql?/sqlite-secure"]}, "only through"),
+            ("targets", [{"name": "northd", "kind": ["bin"], "required-features": ["stock-sqlite"]}], "ungated northd"),
+            ("targets", [{"name": "build-script-build", "kind": ["custom-build"]}], "no build script"),
+        ):
+            with self.subTest(change=change):
+                data = graph()
+                daemon = next(p for p in data["packages"] if p["id"] == "north-daemon")
+                if section == "features":
+                    daemon[section].update(change)
+                else:
+                    daemon[section] = change if change[0]["name"] == "northd" else daemon[section] + change
+                self.assertTrue(any(message in item for item in check(data)))
+
+    def test_default_daemon_requires_memory_and_cannot_resolve_sql(self):
         data = graph()
         nodes = {n["id"]: n for n in data["resolve"]["nodes"]}
-        edge = {"name": "test_store", "pkg": "north-store-memory",
-                "dep_kinds": [{"kind": "dev", "target": None}]}
-        nodes["north-daemon"]["deps"].append(edge)
-        self.assertEqual([], check(data))
-        edge["dep_kinds"][0]["kind"] = None
-        self.assertIn("Daemon bypasses its storage adapter: north-store-memory", check(data))
-        nodes["north-daemon"]["deps"].pop()
+        sql = nodes["north-daemon"]["deps"].pop()
+        self.assertEqual([], check(data, stock_sqlite=False))
+        nodes["north-daemon"]["deps"].append(sql)
+        self.assertTrue(check(data, stock_sqlite=False))
+        nodes["north-daemon"]["deps"].pop(0)
+        self.assertIn("Daemon must link the canonical Memory adapter", check(data))
+        data = graph()
+        nodes = {n["id"]: n for n in data["resolve"]["nodes"]}
+        edge = {"name": "driver", "pkg": "driver", "dep_kinds": [{"kind": None, "target": None}]}
         data["packages"].append({"id": "driver", "name": "sqlx", "source": REGISTRY})
         data["resolve"]["nodes"].append({"id": "driver", "deps": []})
         edge["pkg"] = "driver"

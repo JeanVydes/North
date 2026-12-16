@@ -7,4 +7,5 @@ mod service;
 mod wire;
 
 pub use config::RuntimeSettings;
-pub use service::{run, start};
+pub use service::run;
+pub use service::start;

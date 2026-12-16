@@ -1,13 +1,13 @@
 //! Compose a sealed database owner with the daemon lifecycle.
-use std::{future::Future, io, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+use std::{future::Future, io, sync::Arc, time::Duration};
+use std::{path::PathBuf, process::ExitCode};
 use thiserror::Error;
 use tokio::{net::TcpListener, task, time};
 use tokio_util::sync::CancellationToken;
 
+use crate::{config::Instance, provider};
 use crate::{
-    config::Instance,
     config::RuntimeSettings,
-    provider,
     wire::{self, Host, Observations, OperationGate},
 };
 use norte::Model;
@@ -44,7 +44,6 @@ pub fn start() -> ExitCode {
         .map_err(Box::<dyn std::error::Error>::from)
         .and_then(|runtime| {
             let result = runtime.block_on(entry());
-            // The sealed owner has closed its pool and released its lease.
             runtime.shutdown_timeout(Duration::ZERO);
             result
         });
@@ -57,8 +56,8 @@ pub fn start() -> ExitCode {
     }
 }
 
+const USAGE: &str = "usage: northd --config <path> | northd --provision-sqlite <absolute-path>";
 async fn entry() -> Result<(), Box<dyn std::error::Error>> {
-    const USAGE: &str = "usage: northd --config <path> | northd --provision-sqlite <absolute-path>";
     let mut args = std::env::args_os().skip(1);
     let (Some(flag), Some(path), None) = (args.next(), args.next(), args.next()) else {
         return Err(USAGE.into());
@@ -69,9 +68,16 @@ async fn entry() -> Result<(), Box<dyn std::error::Error>> {
     if flag != "--provision-sqlite" {
         return Err(USAGE.into());
     }
+    #[cfg(not(feature = "stock-sqlite"))]
+    return Err("SQLite provisioning requires stock-sqlite".into());
+    #[cfg(feature = "stock-sqlite")]
+    provision(path.into()).await
+}
+
+#[cfg(feature = "stock-sqlite")]
+async fn provision(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     // A local, create-only action. Never read service configuration or
     // credentials, construct a provider, bind a socket, or start recovery.
-    let path = PathBuf::from(path);
     if !path.is_absolute()
         || path.to_str().is_none_or(|name| {
             // Never claim an adjacent database's SQLite sidecar name.
@@ -95,28 +101,41 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = shutdown_signal()?;
     let Instance {
         runtime,
+        #[cfg(feature = "stock-sqlite")]
         database,
         provider,
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
     let binding_fingerprint = provider.binding_fingerprint();
     let provider = task::spawn_blocking(move || provider::open(provider)).await??;
-    north_store_sql::sqlite_open::run(database, move |store| {
-        serve_bound(
-            runtime,
-            store,
-            provider,
-            binding_fingerprint,
-            shutdown,
-            |_| {
-                Ok((
-                    OperationRegistry::new(0, 16_384, 16_384),
-                    |_: &ScopeCheck| false,
-                ))
-            },
-        )
-    })
-    .await??;
+    #[cfg(feature = "stock-sqlite")]
+    if let Some(database) = database {
+        north_store_sql::sqlite_open::run(database, move |store| {
+            serve_bound(
+                runtime,
+                store,
+                provider,
+                binding_fingerprint,
+                shutdown,
+                |_| Ok(stock_operations()),
+            )
+        })
+        .await??;
+        return Ok(());
+    }
+    serve_bound(
+        runtime,
+        north_store_memory::Memory::new(),
+        provider,
+        binding_fingerprint,
+        shutdown,
+        |_| Ok(stock_operations()),
+    )
+    .await?;
     Ok(())
+}
+
+fn stock_operations() -> (OperationRegistry, fn(&ScopeCheck) -> bool) {
+    (OperationRegistry::new(0, 16_384, 16_384), |_| false)
 }
 
 /// Run a loopback daemon with operations explicitly supplied by a trusted host.

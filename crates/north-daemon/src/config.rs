@@ -1,17 +1,19 @@
 //! Typed daemon configuration and checks for the local trust boundary.
 
-use north_runtime::{Owner, PrincipalId, ScopeId};
-use serde::Deserialize;
-use std::{
-    fs::{self, File},
-    io::{self, Read},
-    net::SocketAddr,
-    num::NonZeroUsize,
-    path::{Component, Path, PathBuf},
-};
+use north_runtime::Owner;
+use std::{net::SocketAddr, num::NonZeroUsize};
 use thiserror::Error;
 
-use crate::provider::ProviderConfig;
+use {
+    crate::provider::ProviderConfig,
+    north_runtime::{PrincipalId, ScopeId},
+    serde::Deserialize,
+    std::{
+        fs::File,
+        io::{self, Read},
+        path::{Path, PathBuf},
+    },
+};
 
 const CONFIG_LIMIT: u64 = 64 * 1024;
 
@@ -23,17 +25,22 @@ pub(crate) enum ConfigError {
     Format(#[from] serde_json::Error),
     #[error("binding, owner or resource limit is invalid")]
     Invalid,
+    #[cfg(feature = "stock-sqlite")]
     #[error("the database needs a private absolute directory")]
     Directory,
     #[error("set NORTH_DAEMON_TOKEN to an independent credential")]
     Credential,
+    #[cfg(not(feature = "stock-sqlite"))]
+    #[error("SQLite persistence requires stock-sqlite")]
+    PersistenceUnavailable,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
     listen: SocketAddr,
-    database: PathBuf,
+    #[serde(default, deserialize_with = "database_path")]
+    database: Option<PathBuf>,
     principal: String,
     scope: String,
     parallelism: NonZeroUsize,
@@ -76,7 +83,8 @@ impl RuntimeSettings {
 
 pub(crate) struct Instance {
     pub(crate) runtime: RuntimeSettings,
-    pub(crate) database: PathBuf,
+    #[cfg(feature = "stock-sqlite")]
+    pub(crate) database: Option<PathBuf>,
     pub(crate) provider: ProviderConfig,
 }
 
@@ -89,7 +97,16 @@ impl Instance {
             return Err(ConfigError::Invalid);
         }
         let config: Settings = serde_json::from_slice(&bytes)?;
-        let database = checked_store_path(&config.database)?;
+        #[cfg(not(feature = "stock-sqlite"))]
+        if config.database.is_some() {
+            return Err(ConfigError::PersistenceUnavailable);
+        }
+        #[cfg(feature = "stock-sqlite")]
+        let database = config
+            .database
+            .as_deref()
+            .map(checked_store_path)
+            .transpose()?;
         let principal = PrincipalId::new(config.principal).map_err(|_| ConfigError::Invalid)?;
         let scope = ScopeId::new(config.scope).map_err(|_| ConfigError::Invalid)?;
         let bearer = std::env::var("NORTH_DAEMON_TOKEN").map_err(|_| ConfigError::Credential)?;
@@ -103,13 +120,22 @@ impl Instance {
         runtime.validate()?;
         Ok(Self {
             runtime,
+            #[cfg(feature = "stock-sqlite")]
             database,
             provider: config.provider,
         })
     }
 }
 
+fn database_path<'de, D: serde::Deserializer<'de>>(
+    decoder: D,
+) -> Result<Option<PathBuf>, D::Error> {
+    PathBuf::deserialize(decoder).map(Some)
+}
+
+#[cfg(feature = "stock-sqlite")]
 fn checked_store_path(path: &Path) -> Result<PathBuf, ConfigError> {
+    use std::{fs, path::Component};
     if !path.is_absolute()
         || path
             .components()
