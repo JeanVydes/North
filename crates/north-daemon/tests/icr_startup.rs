@@ -122,7 +122,7 @@ impl Profile<'_> {
         model: &str,
         mode: &str,
     ) -> Result<(Running, String), Box<dyn Error>> {
-        let config = self.directory.join("northd.json");
+        let config = self.directory.join("config.toml");
         let database = serde_json::to_string(&self.directory.join("north.sqlite"))?;
         let registry = serde_json::to_string(self.registry)?;
         let digest = serde_json::to_string(&self.digest)?;
@@ -133,19 +133,34 @@ impl Profile<'_> {
         fs::write(
             &config,
             format!(
-                r#"{{
-           "listen":"{listener}", "database":{database}, "principal":"test-owner", "scope":"test",
-           "parallelism":1,"recovery_bound":8,
-           "provider":{{
-              "provider":"openai","model":{model},"base_url":"http://{endpoint}/v1",
-              "route":"chat/completions","credential_env":"OPENAI_API_KEY",
-              "selection":{{"mode":"icr","registry":{registry},"digest":{digest},
-                 "request":{{"offering":"openai/gpt-6.3-astra","surface":"openai/chat-completions",
-                   "operation":"generation","conditions":{{"execution":[{{"mode":{mode}}}]}},
-                   "as_of":"2026-12-14T09:00:00Z"}}
-              }}
-           }}
-        }}"#
+                r#"
+[daemon]
+listen = "{listener}"
+principal = "test-owner"
+scope = "test"
+[supervisor]
+parallelism = 1
+recovery_bound = 8
+[provider]
+provider = "openai"
+model = {model}
+base_url = "http://{endpoint}/v1"
+route = "chat/completions"
+credential_env = "OPENAI_API_KEY"
+[provider.selection]
+mode = "icr"
+registry = {registry}
+digest = {digest}
+[provider.selection.request]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/chat-completions"
+operation = "generation"
+as_of = "2026-12-14T09:00:00Z"
+conditions = {{ execution = [{{ mode = {mode} }}] }}
+[storage]
+backend = "sqlite"
+path = {database}
+"#
             ),
         )?;
         launch(&config)

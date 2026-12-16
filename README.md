@@ -33,10 +33,45 @@ and the native SQLite build flags in the provisioning guide. Run
 SSE fixture; no live provider credentials are needed.
 
 Start a foreground daemon with `north service run --config <path>` and
-supply its origin explicitly to the CLI. This slice does not advertise
+supply its origin explicitly to the CLI. The distribution accepts only typed
+TOML configuration, conventionally named `config.toml`. See the example below. This slice does not advertise
 durable RAEP recovery, protected controller responses, or legacy
 compatibility. The SQLite adapter rejects the previous schema rather than
 modifying existing files. No package is distributed.
+
+The required tables are `[daemon]`, `[supervisor]`, and `[provider]`.
+This example uses a local fixture; the values are not production defaults.
+
+```toml
+[daemon]
+listen = "127.0.0.1:8080"
+principal = "local-owner"
+scope = "local"
+
+[supervisor]
+parallelism = 2
+recovery_bound = 16
+
+[provider]
+provider = "fixture"
+model = "demo"
+base_url = "http://127.0.0.1:9000/"
+route = "chat/completions"
+credential_env = "FIXTURE_API_KEY"
+
+[provider.selection]
+mode = "explicit"
+```
+
+`daemon.listen` must be a loopback socket; the typed principal and scope
+identify the daemon's sole owner. `supervisor.parallelism` is a per-class
+count (1–32); `recovery_bound` is a work count between `parallelism` and
+1024. The provider fields select the existing native binding; credentials
+come from the named environment variable and `NORTH_DAEMON_TOKEN`, not
+the file. Omitting `[storage]` selects volatile Memory; explicit
+`backend = "memory"` is equivalent. For explicit SQLite, see the
+[provisioning guide](crates/north-daemon/SEAORM-SQLITE.md). Files over
+64 KiB, unknown keys, invalid values, and legacy JSON are rejected.
 
 Run `north discover --endpoint <origin> --token-env NORTH_DAEMON_TOKEN`
 to print the authenticated RAEP discovery result as one JSON line without
