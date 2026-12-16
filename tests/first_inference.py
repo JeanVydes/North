@@ -341,12 +341,33 @@ def provision_fresh(target, root, db):
     assert not blocked.exists() and sidecar.read_bytes() == b"preserve"
 
 
+def write_settings(path, config, storage=None):
+    # The fixture authors TOML independently of the daemon DTOs. Nested
+    # values here are the typed fixture's ICR request, not wire documents.
+    def literal(value):
+        if isinstance(value, dict):
+            return "{ " + ", ".join(f"{k} = {literal(v)}" for k, v in value.items()) + " }"
+        if isinstance(value, list):
+            return "[" + ", ".join(map(literal, value)) + "]"
+        if isinstance(value, str):
+            return json.dumps(value, ensure_ascii=False)
+        return str(value)
+
+    tables = dict(config)
+    if storage is not None:
+        tables["storage"] = storage
+    path.write_text("\n".join(
+        f"[{table}]\n" + "\n".join(f"{k} = {literal(v)}" for k, v in fields.items())
+        for table, fields in tables.items()
+    ) + "\n", encoding="utf-8")
+
+
 def reject_unsealed_secure_database(target, root, config, env):
-    settings = root / "unsealed.json"
+    settings = root / "unsealed.toml"
     missing = root / "missing.sqlite"
 
     def refused(path, extra=None, expected=b"SQLite path or provenance rejected"):
-        settings.write_text(json.dumps(config | {"database": str(path)} | (extra or {})))
+        write_settings(settings, config, {"backend": "sqlite", "path": str(path)} | (extra or {}))
         result = subprocess.run(
             [target / "northd", "--config", settings], cwd=root, env=env,
             capture_output=True, timeout=15,
@@ -452,27 +473,26 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
     try:
         with tempfile.TemporaryDirectory(prefix="north-e2e-", dir=Path.home()) as temporary:
             root = Path(temporary)
-            settings = root / "north.json"
+            settings = root / "config.toml"
             db = root / "north.sqlite"
             config = {
-                "listen": "127.0.0.1:0", "database": str(db), "principal": "ci-owner",
-                "scope": "local-ci", "parallelism": 2, "recovery_bound": 16,
+                "daemon": {"listen": "127.0.0.1:0", "principal": "ci-owner", "scope": "local-ci"},
+                "supervisor": {"parallelism": 2, "recovery_bound": 16},
                 "provider": {"provider": provider, "model": model,
                              "base_url": f"http://127.0.0.1:{peer.server_port}/",
                              "route": "chat/completions",
                              "credential_env": credential_env,
                              "selection": selection}
             }
-            if memory:
-                config.pop("database")
-            else:
+            storage = None if memory else {"backend": "sqlite", "path": str(db)}
+            if not memory:
                 provision_fresh(target, root, db)
-            settings.write_text(json.dumps(config))
+            write_settings(settings, config, storage)
             env = os.environ | {"NORTH_DAEMON_TOKEN": TOKEN, credential_env: KEY}
             if memory:
                 for invalid_db in (None, "", str(db)):
-                    invalid = root / "must-not-start.json"
-                    invalid.write_text(json.dumps(config | {"database": invalid_db}))
+                    invalid = root / "must-not-start.toml"
+                    write_settings(invalid, config, {"backend": "sqlite", "path": invalid_db})
                     rejected = subprocess.run([target / "northd", "--config", invalid],
                                               cwd=root, env=env, capture_output=True, timeout=15)
                     assert rejected.returncode != 0 and b"ready" not in rejected.stderr
@@ -495,8 +515,8 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
                 return
             if icr:
                 invalid = config | {"provider": config["provider"] | {"model": "wrong-model"}}
-                wrong = root / "wrong.json"
-                wrong.write_text(json.dumps(invalid))
+                wrong = root / "wrong.toml"
+                write_settings(wrong, invalid, storage)
                 rejected = subprocess.run(
                     [target / "northd", "--config", wrong], cwd=root, env=env,
                     capture_output=True, timeout=15,

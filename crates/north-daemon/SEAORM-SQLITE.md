@@ -50,8 +50,8 @@ for diagnosis, keep the service stopped and use a different fresh path.
 Do not retry by deleting files, manually copying seals, or trusting a seal
 as evidence of data migration.
 
-Set `database` in the daemon JSON configuration to the exact provisioned
-path. Do not supply `storage_backend`; unknown fields are rejected.
+In `config.toml`, set `[storage]` with `backend = "sqlite"` and set `path`
+to the exact provisioned file. Unknown fields and unsupported backends are rejected.
 Start `northd --config <path>` with the normal service credentials.
 A missing file, absent seal or incompatible format fails before readiness.
 Startup does not enroll existing files or provision a replacement.
