@@ -248,6 +248,7 @@ async fn memory_runs_shared_native_supervision() -> Check {
     assert_open_cancellation(north_store_memory::Memory::new()).await
 }
 
+#[cfg(feature = "stock-sqlite")]
 #[tokio::test]
 async fn sealed_sqlite_runs_shared_native_supervision() -> Check {
     use north_store_sql::sqlite_open::{provision, run};

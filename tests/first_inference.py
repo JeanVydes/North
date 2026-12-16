@@ -255,6 +255,8 @@ def verify_discovery(target, root, origin, env, db):
     assert [agent["id"] for agent in catalog["agents"]] == ["north"]
     assert catalog["operations"] == []
     assert ProviderPeer.calls.empty(), "discovery dispatched inference"
+    if db is None:
+        return
     with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as audit:
         assert audit.execute("SELECT COUNT(*) FROM sessions").fetchone() == (0,)
         assert audit.execute("SELECT COUNT(*) FROM executions").fetchone() == (0,)
@@ -440,7 +442,7 @@ def immediately_term_ready_daemon(target, root, settings, env):
 
 
 def verify(target, icr, usage_recovery=False, fault_then_ok=False,
-           live_reconnect=False, ready_shutdown=False):
+           live_reconnect=False, ready_shutdown=False, memory=False, no_sql=False):
     provider, model, selection = provider_selection(icr)
     credential_env = f"{provider.upper()}_API_KEY"
     handler = UsagePeer if usage_recovery else ProviderPeer
@@ -461,10 +463,32 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
                              "credential_env": credential_env,
                              "selection": selection}
             }
-            provision_fresh(target, root, db)
+            if memory:
+                config.pop("database")
+            else:
+                provision_fresh(target, root, db)
             settings.write_text(json.dumps(config))
             env = os.environ | {"NORTH_DAEMON_TOKEN": TOKEN, credential_env: KEY}
-            reject_unsealed_secure_database(target, root, config, env)
+            if memory:
+                for invalid_db in (None, "", str(db)):
+                    invalid = root / "must-not-start.json"
+                    invalid.write_text(json.dumps(config | {"database": invalid_db}))
+                    rejected = subprocess.run([target / "northd", "--config", invalid],
+                                              cwd=root, env=env, capture_output=True, timeout=15)
+                    assert rejected.returncode != 0 and b"ready" not in rejected.stderr
+                    assert not db.exists() and handler.calls.empty()
+                    if no_sql and invalid_db == str(db):
+                        assert b"SQLite persistence requires stock-sqlite" in rejected.stderr
+                if no_sql:
+                    rejected = subprocess.run(
+                        [target / "northd", "--provision-sqlite", db], cwd=root, env={},
+                        capture_output=True, timeout=15,
+                    )
+                    assert rejected.returncode != 0 and b"ready" not in rejected.stderr
+                    assert b"SQLite provisioning requires stock-sqlite" in rejected.stderr
+                    assert not db.exists() and handler.calls.empty()
+            if not memory:
+                reject_unsealed_secure_database(target, root, config, env)
             if ready_shutdown:
                 immediately_term_ready_daemon(target, root, settings, env)
                 assert handler.calls.empty(), "shutdown dispatched inference"
@@ -496,7 +520,7 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
                 )
                 try:
                     origin = await_ready(process, logs)
-                    verify_discovery(target, root, origin, env, db)
+                    verify_discovery(target, root, origin, env, None if memory else db)
                     args = [target / "north", "prompt", "--endpoint", origin,
                             "--token-env", "NORTH_DAEMON_TOKEN", "orientation"]
                     denied = subprocess.run(
@@ -535,6 +559,10 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
                             process.wait()
                             raise
                 assert process.returncode == 0, "daemon did not shut down cleanly"
+            if memory:
+                assert not db.exists(), "Memory created a database"
+                print("PASS: volatile Memory CLI inference and clean shutdown")
+                return
             with sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True) as audit:
                 assert audit.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                 assert audit.execute("PRAGMA application_id").fetchone() == (0x4E525448,)
@@ -603,6 +631,8 @@ if __name__ == "__main__":
     parser.add_argument("--target", type=Path, default=Path("target/debug"))
     parser.add_argument("--icr", action="store_true")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--memory", action="store_true")
+    mode.add_argument("--memory-no-sql", action="store_true")
     mode.add_argument("--experimental-http-metrics", action="store_true")
     mode.add_argument("--usage-recovery", action="store_true")
     mode.add_argument("--fault-then-ok", action="store_true")
@@ -615,4 +645,5 @@ if __name__ == "__main__":
         experimental_http_metrics()
         raise SystemExit(0)
     verify(args.target.resolve(), args.icr, args.usage_recovery, args.fault_then_ok,
-           args.live_reconnect, args.ready_shutdown)
+           args.live_reconnect, args.ready_shutdown, args.memory or args.memory_no_sql,
+           args.memory_no_sql)

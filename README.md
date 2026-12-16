@@ -17,10 +17,14 @@ See the [architecture](ARCHITECTURE.md), [acceptance gates](docs/acceptance.md),
 and [traceability](docs/traceability.md). The three [historical source
 documents](docs/mandate/) are preserved unchanged.
 
-The standard daemon binary requires Linux and a [freshly provisioned, sealed SQLite
-database](crates/north-daemon/SEAORM-SQLITE.md). Other platforms reject
-daemon startup and provisioning; they do not fall back to Memory. This
-restriction belongs to the daemon, not the runtime's storage contract.
+The Linux daemon defaults to volatile Memory when `database` is absent.
+It retains at most 128 session records and 128 execution records per
+instance, including closed and terminal records. Restart loses state; it
+does not provide durable recovery. For explicit persistence, build with
+`north-daemon/stock-sqlite` and configure a [provisioned, sealed SQLite
+database](crates/north-daemon/SEAORM-SQLITE.md). Invalid or unsupported
+persistence is rejected, never replaced by Memory. Other platforms reject
+daemon startup and provisioning.
 
 For verification, install stable Rust, Rust 1.94.0, Python 3, cargo-deny
 and cargo-machete. Use the [disposable relational services](docs/relational-evidence.md)

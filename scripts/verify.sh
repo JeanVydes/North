@@ -7,11 +7,20 @@ if [ -n "${NORTH_CHECK_HEAD:-}" ]; then
 fi
 case "${1:-all}" in
   architecture) exit 0 ;;
+  memory)
+    python3 scripts/test_check_cargo_graph.py
+    python3 scripts/check_cargo_graph.py
+    python3 scripts/check_cargo_graph.py --no-default-features
+    cargo +1.94.0 build --locked -p north-daemon -p north-cli
+    python3 tests/first_inference.py --memory-no-sql
+    exit 0 ;;
   all) ;;
-  *) echo "Usage: scripts/verify.sh [all|architecture]" >&2; exit 2 ;;
+  *) echo "Usage: scripts/verify.sh [all|architecture|memory]" >&2; exit 2 ;;
 esac
 test -f Cargo.toml || { echo "Architecture only: Rust verification not yet available" >&2; exit 2; }
 python3 scripts/test_check_cargo_graph.py
+python3 scripts/check_cargo_graph.py
+python3 scripts/check_cargo_graph.py --no-default-features
 python3 scripts/check_cargo_graph.py --all-features
 python3 - <<'CHECK_SOURCE'
 from pathlib import Path
@@ -40,6 +49,9 @@ cargo deny --all-features --locked check
 cargo machete
 cargo build --workspace --locked
 if [ "$(uname -s)" = Linux ]; then
+    python3 tests/first_inference.py --memory-no-sql
+    cargo build --workspace --features north-daemon/stock-sqlite --locked
+    python3 tests/first_inference.py --memory
     python3 tests/first_inference.py
     python3 tests/first_inference.py --icr
     python3 tests/first_inference.py --live-reconnect
