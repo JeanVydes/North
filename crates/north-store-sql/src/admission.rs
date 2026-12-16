@@ -17,7 +17,7 @@ async fn lookup(
     }
     let query = bound(
         tx.get_database_backend(),
-        "SELECT CASE WHEN octet_length(execution) BETWEEN 1 AND 256 THEN execution END AS execution,CASE WHEN octet_length(fingerprint) BETWEEN 1 AND 256 THEN fingerprint END AS fingerprint FROM executions WHERE principal=? AND scope=? AND receipt_scope=? AND request=?",
+        "SELECT CASE WHEN octet_length(execution) BETWEEN 1 AND 256 THEN execution END AS execution,CASE WHEN octet_length(fingerprint) BETWEEN 1 AND 256 THEN fingerprint END AS fingerprint,result_contract,result_ttl FROM executions WHERE principal=? AND scope=? AND receipt_scope=? AND request=?",
         owner_keys(owner)
             .into_iter()
             .chain([receipt_scope(request), identity(request.key().as_str())]),
@@ -28,7 +28,9 @@ async fn lookup(
     let actual: Vec<u8> = row
         .try_get("", "fingerprint")
         .map_err(|_| StoreError::Corrupt)?;
-    if actual != request.fingerprint().as_str().as_bytes() {
+    if actual != request.fingerprint().as_str().as_bytes()
+        || crate::retained::policy(&row)?.as_ref() != request.retention()
+    {
         return Err(StoreError::Conflict);
     }
     let bytes: Vec<u8> = row
@@ -72,19 +74,37 @@ pub(super) async fn admit(
     let session = request
         .session()
         .map(|session| session.as_str().as_bytes().to_vec());
+    let policy = request.retention();
+    if let Some(policy) = policy {
+        crate::retained::validate_fresh(policy)?;
+    }
+    let contract = policy.map(|policy| policy.contract().as_str().as_bytes().to_vec());
+    let ttl = policy
+        .map(|policy| crate::records::counter(policy.ttl().get()))
+        .transpose()?;
     let insert = bound(
         tx.get_database_backend(),
-        "INSERT INTO executions (principal,scope,execution,session,receipt_scope,request,fingerprint,revision,observation_cursor,state,usage_payload) VALUES (?,?,?,?,?,?,?,0,0,'admitted',NULL)",
+        "INSERT INTO executions (principal,scope,execution,session,receipt_scope,request,fingerprint,revision,observation_cursor,state,usage_payload,result_contract,result_ttl) VALUES (?,?,?,?,?,?,?,0,0,'admitted',NULL,?,?)",
         owner_keys(owner).into_iter().chain([
             identity(request.execution().as_str()),
             session.into(),
             receipt_scope(request),
             identity(request.key().as_str()),
             identity(request.fingerprint().as_str()),
+            contract.into(),
+            ttl.into(),
         ]),
     )?;
     match tx.execute_raw(insert).await {
         Ok(row) if row.rows_affected() == 1 => {
+            if let Some(policy) = policy {
+                let reserved =
+                    crate::retained::reserve(&tx, owner, request.execution(), policy).await;
+                if let Err(error) = reserved {
+                    tx.rollback().await.map_err(database)?;
+                    return Err(error);
+                }
+            }
             tx.commit().await.map_err(database)?;
             Ok(Admission::Fresh(request.execution().clone()))
         }

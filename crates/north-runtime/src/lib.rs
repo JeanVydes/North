@@ -17,14 +17,21 @@
 
 mod identity;
 mod lifecycle;
+mod result;
+pub mod retained_read;
 mod store;
 pub mod supervisor;
 
 pub use identity::{
-    ExecutionId, Fingerprint, InvalidInput, Owner, PrincipalId, RequestKey, ScopeId, SessionId,
+    ExecutionId, Fingerprint, InvalidInput, Owner, PrincipalId, RequestKey, ResultContract,
+    ScopeId, SessionId,
 };
 pub use lifecycle::{
     Change, Cursor, InvalidTransition, Observation, Outcome, Revision, Snapshot, State,
 };
 pub use norte_core::Usage;
+pub use result::{
+    EncodedResult, ResultTtl, RetainedResultStore, RetainedStatus, RetainedValue, RetentionPolicy,
+    UtcMillis,
+};
 pub use store::{Admission, Store, StoreError, Stored, Submission, recover};

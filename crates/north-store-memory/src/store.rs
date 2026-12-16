@@ -8,7 +8,7 @@ use north_runtime::{
 
 use super::{MAX_EXECUTIONS, MAX_SESSIONS, Memory, Record, ResultOf, Session, codec, lock};
 
-fn on_poll<T, F>(operation: F) -> impl std::future::Future<Output = ResultOf<T>> + Send
+pub(super) fn on_poll<T, F>(operation: F) -> impl std::future::Future<Output = ResultOf<T>> + Send
 where
     F: FnOnce() -> ResultOf<T> + Send,
 {
@@ -25,6 +25,7 @@ where
 
 impl Store for Memory {
     type Error = Infallible;
+    const RETAINED_RESULTS: bool = true;
 
     fn create(
         &self,
@@ -124,7 +125,7 @@ impl Store for Memory {
             if let Some(id) = state.receipt(owner, request)? {
                 return Ok(Admission::Replay(id));
             }
-            let entries = &mut state.executions;
+            let entries = &state.executions;
             if entries
                 .iter()
                 .any(|e| &e.owner == owner && &e.id == request.execution())
@@ -134,7 +135,8 @@ impl Store for Memory {
             if entries.len() >= MAX_EXECUTIONS {
                 return Err(StoreError::Limit);
             }
-            entries.push(Record {
+            let result = state.reserve_result(owner, request.retention())?;
+            state.executions.push(Record {
                 owner: owner.clone(),
                 id: request.execution().clone(),
                 session: request.session().cloned(),
@@ -144,6 +146,8 @@ impl Store for Memory {
                 events: Vec::new(),
                 native_bytes: 0,
                 native_count: 0,
+                retention: request.retention().cloned(),
+                result,
             });
             Ok(Admission::Fresh(request.execution().clone()))
         })
@@ -237,14 +241,19 @@ impl Memory {
         decide: impl FnOnce(&Snapshot) -> ResultOf<Option<Change>>,
     ) -> ResultOf<Snapshot> {
         let mut state = lock(&self.state)?;
-        let e = state
-            .executions
+        let super::Tables {
+            executions,
+            result_floor,
+            ..
+        } = &mut *state;
+        let e = executions
             .iter_mut()
             .find(|e| &e.owner == owner && &e.id == id)
             .ok_or(StoreError::Missing)?;
         let Some(change) = decide(&e.value)? else {
             return Ok(e.value.clone());
         };
+        let (change, result) = super::result::prepare(e, change, *result_floor)?;
         let (change, bytes, count) = codec::prepare(e, change)?;
         let (next, event) = e.value.advance(change).map_err(|_| StoreError::Conflict)?;
         if let Some(event) = event {
@@ -253,6 +262,13 @@ impl Memory {
         e.value = next.clone();
         e.native_bytes = bytes;
         e.native_count = count;
+        if let Some((ready, now)) = result {
+            e.result = super::result::Slot::Ready(ready);
+            *result_floor = Some(now);
+        } else if matches!(next.state(), State::Terminal(_)) {
+            e.result = super::result::Slot::Empty;
+        }
+
         Ok(next)
     }
 }

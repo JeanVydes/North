@@ -17,8 +17,9 @@ use std::{
 
 use norte_core as scenario_sdk;
 use north_runtime::{
-    Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
-    SessionId, Snapshot, State, Store, StoreError, Stored, Submission,
+    Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey,
+    RetainedValue, RetentionPolicy, Revision, SessionId, Snapshot, State, Store, StoreError,
+    Stored, Submission,
 };
 
 type ResultOf<T> = Stored<T, Infallible>;
@@ -29,6 +30,7 @@ pub(crate) struct Memory {
     reject_start: Arc<AtomicBool>,
     after_commit: Option<Arc<ReceiptBarrier>>,
     after_cancel: Option<Arc<ReceiptBarrier>>,
+    before_result: Option<Arc<ReceiptBarrier>>,
     reads: Option<Arc<embedded::fanout::Recorder>>,
 }
 
@@ -53,6 +55,8 @@ struct Record {
     key: RequestKey,
     fingerprint: Fingerprint,
     value: Snapshot,
+    retention: Option<RetentionPolicy>,
+    result: Option<RetainedValue>,
     events: Vec<(Cursor, Observation)>,
 }
 
@@ -75,6 +79,13 @@ impl Memory {
     pub(crate) fn pause_cancel(after_cancel: Arc<ReceiptBarrier>) -> Self {
         Self {
             after_cancel: Some(after_cancel),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn pause_result(before_result: Arc<ReceiptBarrier>) -> Self {
+        Self {
+            before_result: Some(before_result),
             ..Self::default()
         }
     }
@@ -111,7 +122,9 @@ impl Tables {
         if let Some(e) = self.executions.iter().find(|e| {
             &e.owner == owner && e.session.as_ref() == request.session() && &e.key == request.key()
         }) {
-            return if &e.fingerprint == request.fingerprint() {
+            return if &e.fingerprint == request.fingerprint()
+                && e.retention.as_ref() == request.retention()
+            {
                 Ok(Some(e.id.clone()))
             } else {
                 Err(StoreError::Conflict)

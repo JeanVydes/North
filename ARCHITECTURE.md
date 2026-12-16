@@ -41,6 +41,11 @@ Select storage in composition. A conforming Memory adapter must run the same sup
 
 Commit intent through the selected adapter before I/O. For a durable adapter that commit must survive a restart; for Memory it is limited to the lifetime of the process. A reservation left by a crash does not establish provider state. Do not repeat potentially initiated effects or automatically resume inference. Reopen durable state with settled outcomes and explicit uncertainty; verify ownership and revision. If publishing an already settled response fails, re-emit the observation without repeating the effect. Observer failure does not cancel execution. Recover authorized history without making replay fragments or client output canonical. Preserve opaque continuity without interpretation, only under its original identity, binding, and preconditions. Do not define truncation, projection, or prompt policies here.
 
+A trusted host may request [retained behavior results](docs/retained-results.md).
+Fresh admission reserves bounded capacity in the same mutation as the receipt;
+settlement publishes its result, terminal state and existing observation
+atomically. Retained result reads are a separate scoped capability.
+
 ## A4. Authority, fencing, and trust
 
 Treat external input as untrusted. RAEP authentication is not authorization. Validate scope, resource-to-session binding, active grant, identities, lease, and expiry at the appropriate boundary. Deny by default and do not disclose missing or invisible resources. Valid configuration does not broaden grants. Order revocation against admission, with minimal non-clonable authority to reserve a mutation. Never hold protocol or domain locks across I/O, arbitrary futures, or product callbacks. Use monotonic time for intervals; monotonic timestamps from an earlier process cannot prove current authority.

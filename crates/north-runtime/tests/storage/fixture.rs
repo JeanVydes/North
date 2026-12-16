@@ -1,9 +1,17 @@
 //! Public Store implementation for deterministic runtime fault injection.
+//! Its single retained slot exercises the runtime contract, not restart or clock-rollback conformance.
 use super::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Infallible, Memory, NonZeroUsize,
     Observation, Ordering, Owner, Record, RequestKey, ResultOf, Revision, Session, SessionId,
     Snapshot, State, Store, StoreError, Submission, lock,
 };
+#[path = "fixture/retained.rs"]
+mod retained;
+use retained::{now, prepare_result};
+
+pub(super) const RETAINED_BYTES: NonZeroUsize = NonZeroUsize::MIN.saturating_add(16_384);
+const RETAINED_TTL_MS: u64 = 60_000;
+
 fn on_poll<T, F>(operation: F) -> impl std::future::Future<Output = ResultOf<T>> + Send
 where
     F: FnOnce() -> ResultOf<T> + Send,
@@ -21,6 +29,7 @@ where
 
 impl Store for Memory {
     type Error = Infallible;
+    const RETAINED_RESULTS: bool = true;
 
     fn create(
         &self,
@@ -113,6 +122,22 @@ impl Store for Memory {
                 return Ok(Admission::Replay(id));
             }
             let entries = &mut state.executions;
+            let retention = request.retention();
+            if let Some(policy) = retention {
+                if policy.max_encoded_bytes() > RETAINED_BYTES
+                    || policy.ttl().get() > RETAINED_TTL_MS
+                {
+                    return Err(StoreError::Limit);
+                }
+                policy
+                    .ttl()
+                    .expires_at(now()?)
+                    .map_err(|_| StoreError::ClockUnavailable)?;
+                // The fixture reserves one retained record for its entire lifetime.
+                if entries.iter().any(|entry| entry.retention.is_some()) {
+                    return Err(StoreError::ResultCapacity);
+                }
+            }
             if entries
                 .iter()
                 .any(|e| &e.owner == owner && &e.id == request.execution())
@@ -126,6 +151,8 @@ impl Store for Memory {
                 key: request.key().clone(),
                 fingerprint: request.fingerprint().clone(),
                 value: Snapshot::admitted(),
+                retention: retention.cloned(),
+                result: None,
                 events: Vec::new(),
             });
         }
@@ -155,6 +182,11 @@ impl Store for Memory {
     ) -> ResultOf<Snapshot> {
         if change == Change::Start && self.reject_start.load(Ordering::SeqCst) {
             return Err(StoreError::Conflict);
+        }
+        if matches!(&change, Change::CompleteWithResult(_))
+            && let Some(wait) = &self.before_result
+        {
+            wait.pause().await?;
         }
         let (next, changed) = self.update(owner, id, |current| {
             if current.revision() != expected {
@@ -235,6 +267,7 @@ impl Memory {
             return Ok((record.value.clone(), false));
         };
         let cancelling = change == Change::Cancel;
+        let (change, result) = prepare_result(record, change)?;
         let (next, event) = record
             .value
             .advance(change)
@@ -242,6 +275,7 @@ impl Memory {
         if let Some(event) = event {
             record.events.push((next.cursor(), event));
         }
+        record.result = result;
         record.value = next.clone();
         Ok((next, cancelling))
     }

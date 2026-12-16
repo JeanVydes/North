@@ -11,6 +11,15 @@ pub enum InvalidInput {
     /// The persisted revision, observation cursor and lifecycle disagree.
     #[error("incoherent execution snapshot")]
     Snapshot,
+    /// Encoded result exceeds the retention ceiling.
+    #[error("encoded result exceeds retention limit")]
+    ResultSize,
+    /// Retention duration must be whole milliseconds within the permitted range.
+    #[error("invalid result retention duration")]
+    ResultTtl,
+    /// A UTC timestamp is unavailable or arithmetic exceeded its representation.
+    #[error("result time unavailable")]
+    ResultTime,
 }
 
 fn identity(value: &str) -> Result<(), InvalidInput> {
@@ -88,6 +97,88 @@ bounded!(
     "Host-computed commitment to the exact request semantics.",
     identity
 );
+/// An encoding name and an explicit nonzero version, independent of RAEP.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub struct ResultContract {
+    canonical: String,
+    version: std::num::NonZeroU32,
+}
+
+impl ResultContract {
+    /// Validate an encoding name and version. A colon separates them on disk.
+    ///
+    /// # Errors
+    /// Rejects an invalid name or a canonical identity over the byte ceiling.
+    pub fn new(
+        name: impl Into<String>,
+        version: std::num::NonZeroU32,
+    ) -> Result<Self, InvalidInput> {
+        let name = name.into();
+        identity(&name)?;
+        if name.contains(':') {
+            return Err(InvalidInput::Identity);
+        }
+        let canonical = format!("{name}:{version}");
+        identity(&canonical)?;
+        Ok(Self { canonical, version })
+    }
+
+    /// Decode the exact canonical identity without accepting aliases.
+    ///
+    /// # Errors
+    /// Rejects an invalid identity, missing or zero version, or a noncanonical
+    /// version representation.
+    pub fn parse(value: impl Into<String>) -> Result<Self, InvalidInput> {
+        let value = value.into();
+        identity(&value)?;
+        let (name, version) = value.rsplit_once(':').ok_or(InvalidInput::Identity)?;
+        let version = version.parse().map_err(|_| InvalidInput::Identity)?;
+        let result = Self::new(name, version)?;
+        if result.canonical != value {
+            return Err(InvalidInput::Identity);
+        }
+        Ok(result)
+    }
+
+    /// Exact name and version used for receipts and persistence.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.canonical
+    }
+
+    /// Explicit application encoding version.
+    #[must_use]
+    pub const fn version(&self) -> std::num::NonZeroU32 {
+        self.version
+    }
+}
+
+impl fmt::Debug for ResultContract {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ResultContract([redacted])")
+    }
+}
+
+#[test]
+fn canonical_encoding_contract_requires_a_nonzero_version() -> Result<(), InvalidInput> {
+    let version = std::num::NonZeroU32::MIN;
+    let contract = ResultContract::new("example.encoding", version)?;
+    assert_eq!(contract.as_str(), "example.encoding:1");
+    assert_eq!(contract.version(), version);
+    assert_eq!(ResultContract::parse(contract.as_str())?, contract);
+    for invalid in [
+        "example.encoding",
+        "name:0",
+        "name:01",
+        "name:+1",
+        "name:extra:1",
+        ":1",
+    ] {
+        assert!(ResultContract::parse(invalid).is_err());
+    }
+    Ok(())
+}
+
 /// Identity of a storage partition, not a grant or a bearer credential.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Owner {

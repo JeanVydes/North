@@ -20,7 +20,7 @@ use super::{
 
 const DDL: &str = include_str!("../schema/sqlite.sql");
 const APP: u32 = 0x4e52_5448;
-const VERSION: u32 = 3;
+const VERSION: u32 = 5;
 const HOT_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 
 fn pool(path: Option<&Path>, readonly: bool) -> DatabaseConnection {
@@ -143,11 +143,11 @@ async fn schema(db: &impl ConnectionTrait) -> Result<(), OpenError> {
     let mut expected: Vec<&str> = DDL
         .split_terminator(';')
         .map(str::trim)
-        .filter(|sql| !sql.is_empty())
+        .filter(|sql| sql.starts_with("CREATE "))
         .collect();
     expected.sort_unstable();
     let rows = db.query_all_raw(statement(
-        "SELECT CASE WHEN octet_length(sql) <= 4096 THEN sql END FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY sql COLLATE BINARY LIMIT 6",
+        "SELECT CASE WHEN octet_length(sql) <= 4096 THEN sql END FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY sql COLLATE BINARY LIMIT 8",
     )).await.map_err(|_| OpenError::Format)?;
     let actual = rows
         .into_iter()
@@ -190,7 +190,7 @@ pub(super) async fn provision(path: PathBuf) -> Result<(), OpenError> {
         tx.execute_unprepared(DDL)
             .await
             .map_err(|_| OpenError::Unavailable)?;
-        tx.execute_unprepared("PRAGMA application_id=1314018376; PRAGMA user_version=3")
+        tx.execute_unprepared("PRAGMA application_id=1314018376; PRAGMA user_version=5")
             .await
             .map_err(|_| OpenError::Unavailable)?;
         schema(&tx).await?;

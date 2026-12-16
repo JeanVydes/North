@@ -22,6 +22,7 @@ pub struct RelationalStore {
 
 impl Store for RelationalStore {
     type Error = Error;
+    const RETAINED_RESULTS: bool = true;
 
     async fn create(
         &self,

@@ -7,10 +7,12 @@ mod dispatcher;
 mod execution;
 mod inference;
 mod observe;
+mod retained_result;
 pub use behavior::admit_behavior;
 pub use binding::BoundModel;
 pub use inference::{Inference, ParentScope};
 pub use observe::ObservationReader;
+pub use retained_result::{ResultSender, RetainedReader, StageError};
 
 use crate::{
     Admission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store, StoreError,
@@ -104,8 +106,9 @@ fn store_error<E: std::error::Error + Send + Sync + 'static>(
     match source {
         StoreError::Missing => SupervisionError::Missing,
         StoreError::Conflict => SupervisionError::Conflict,
-        StoreError::Limit => SupervisionError::Limit,
+        StoreError::Limit | StoreError::ResultCapacity => SupervisionError::Limit,
         StoreError::Corrupt => SupervisionError::Corrupt,
+        StoreError::ClockRollback | StoreError::ClockUnavailable => SupervisionError::Unknown,
         StoreError::Backend(source) => SupervisionError::Store(source),
     }
 }

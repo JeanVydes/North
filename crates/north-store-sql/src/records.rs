@@ -31,6 +31,15 @@ pub(super) fn outcome(kind: &str) -> ResultOf<Outcome> {
     }
 }
 
+pub(super) fn state(kind: &str) -> ResultOf<State> {
+    match kind {
+        "admitted" => Ok(State::Admitted),
+        "active" => Ok(State::Active),
+        "cancelling" => Ok(State::Cancelling),
+        other => outcome(other).map(State::Terminal),
+    }
+}
+
 fn field<T: sea_orm::TryGetable>(row: &QueryResult, column: &str) -> ResultOf<T> {
     row.try_get("", column).map_err(|_| StoreError::Corrupt)
 }
@@ -52,9 +61,19 @@ pub(super) async fn load(
     owner: &Owner,
     id: &ExecutionId,
 ) -> ResultOf<Snapshot> {
+    load_with_policy(tx, owner, id)
+        .await
+        .map(|(snapshot, _)| snapshot)
+}
+
+async fn load_with_policy(
+    tx: &DatabaseTransaction,
+    owner: &Owner,
+    id: &ExecutionId,
+) -> ResultOf<(Snapshot, Option<north_runtime::RetentionPolicy>)> {
     let query = bound(
         tx.get_database_backend(),
-        "SELECT e.revision,e.observation_cursor,
+        "SELECT e.revision,e.observation_cursor,e.result_contract,e.result_ttl,
          CASE WHEN octet_length(e.state) BETWEEN 1 AND 16 THEN e.state END AS state,
          e.usage_payload IS NOT NULL AS has_usage,
          CASE WHEN octet_length(e.usage_payload) BETWEEN 1 AND 98304 THEN e.usage_payload END AS usage_payload,
@@ -72,19 +91,13 @@ pub(super) async fn load(
         .await
         .map_err(database)?
         .ok_or(StoreError::Missing)?;
-    decode_snapshot(&row)
+    Ok((decode_snapshot(&row)?, crate::retained::policy(&row)?))
 }
 
 fn decode_snapshot(row: &QueryResult) -> ResultOf<Snapshot> {
     let revision = unsigned(field(row, "revision")?)?;
     let cursor = unsigned(field(row, "observation_cursor")?)?;
-    let tag = checked_tag(row, "state")?;
-    let state = match tag.as_str() {
-        "admitted" => State::Admitted,
-        "active" => State::Active,
-        "cancelling" => State::Cancelling,
-        other => State::Terminal(outcome(other)?),
-    };
+    let state = state(&checked_tag(row, "state")?)?;
     let expected_tail = match state {
         State::Admitted => None,
         State::Active | State::Cancelling if cursor == 1 => Some("started"),
@@ -99,15 +112,11 @@ fn decode_snapshot(row: &QueryResult) -> ResultOf<Snapshot> {
     {
         return Err(StoreError::Corrupt);
     }
-    let bytes = payload(row, "usage_payload", "has_usage")?;
-    if bytes.is_none() != matches!(state, State::Admitted) {
-        return Err(StoreError::Corrupt);
-    }
-    let usage = bytes
-        .as_deref()
-        .map(codec::decode)
-        .transpose()?
-        .unwrap_or_default();
+    let usage = match (state, payload(row, "usage_payload", "has_usage")?) {
+        (State::Admitted, None) => norte_core::Usage::default(),
+        (State::Admitted, Some(_)) | (_, None) => return Err(StoreError::Corrupt),
+        (_, Some(bytes)) => codec::decode(&bytes)?,
+    };
     Snapshot::restore(Revision::new(revision), Cursor::new(cursor), state, usage)
         .map_err(|_| StoreError::Corrupt)
 }
@@ -132,11 +141,11 @@ pub(super) async fn change(
     operation: Change,
 ) -> ResultOf<Snapshot> {
     let tx = mutation(db, epoch).await?;
-    let prior = load(&tx, owner, id).await?;
+    let (prior, policy) = load_with_policy(&tx, owner, id).await?;
     if prior.revision() != expected {
         return Err(StoreError::Conflict);
     }
-    persist(tx, owner, id, prior, operation).await
+    persist(tx, owner, id, prior, policy, operation).await
 }
 
 pub(super) async fn request_cancel(
@@ -160,12 +169,12 @@ pub(super) async fn request_cancel(
             .map_err(database)?
             .ok_or(StoreError::Missing)?;
     }
-    let prior = load(&tx, owner, id).await?;
+    let (prior, policy) = load_with_policy(&tx, owner, id).await?;
     if matches!(prior.state(), State::Cancelling | State::Terminal(_)) {
         tx.commit().await.map_err(database)?;
         return Ok(prior);
     }
-    persist(tx, owner, id, prior, Change::Cancel).await
+    persist(tx, owner, id, prior, policy, Change::Cancel).await
 }
 
 async fn persist(
@@ -173,20 +182,39 @@ async fn persist(
     owner: &Owner,
     id: &ExecutionId,
     prior: Snapshot,
+    policy: Option<north_runtime::RetentionPolicy>,
     operation: Change,
 ) -> ResultOf<Snapshot> {
-    let expected = prior.revision();
-    let encoded = match &operation {
-        Change::Observe(event) => {
-            if !matches!(prior.state(), State::Active | State::Cancelling) {
-                return Err(StoreError::Conflict);
-            }
-            Some(codec::prepare(event)?)
+    let (operation, result) = match operation {
+        Change::CompleteWithResult(result)
+            if prior.state() == State::Active && policy.is_some() =>
+        {
+            (Change::Settle(Outcome::Completed), Some(result))
         }
-        _ => None,
+        Change::CompleteWithResult(_) => return Err(StoreError::Conflict),
+        other => (other, None),
+    };
+    let encoded = if let Change::Observe(event) = &operation {
+        if !matches!(prior.state(), State::Active | State::Cancelling) {
+            return Err(StoreError::Conflict);
+        }
+        Some(codec::prepare(event)?)
+    } else {
+        None
     };
     let (updated, event) = prior.advance(operation).map_err(|_| StoreError::Conflict)?;
-    compare_and_swap(&tx, owner, id, expected, &updated).await?;
+    compare_and_swap(&tx, owner, id, prior.revision(), &updated).await?;
+    if let Some(policy) = policy.as_ref() {
+        match (updated.state(), result.as_ref()) {
+            (State::Terminal(Outcome::Completed), Some(result)) => {
+                crate::retained::promote(&tx, owner, id, policy, result).await?;
+            }
+            (State::Terminal(Outcome::Completed), None) => return Err(StoreError::Conflict),
+            (State::Terminal(_), None) => crate::retained::release(&tx, owner, id).await?,
+            (_, None) => {}
+            (_, Some(_)) => return Err(StoreError::Corrupt),
+        }
+    }
     if let Some(event) = event.as_ref() {
         crate::observe::append(&tx, owner, id, updated.cursor(), event, encoded).await?;
     }
