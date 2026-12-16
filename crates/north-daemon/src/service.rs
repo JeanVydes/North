@@ -116,7 +116,7 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
                 provider,
                 binding_fingerprint,
                 shutdown,
-                stock_operations,
+                |_| Ok(stock_operations()),
             )
         })
         .await??;
@@ -128,16 +128,14 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         provider,
         binding_fingerprint,
         shutdown,
-        stock_operations,
+        |_| Ok(stock_operations()),
     )
     .await?;
     Ok(())
 }
 
-fn stock_operations<S: Store>(
-    _: &Supervisor<S>,
-) -> Result<(OperationRegistry, fn(&ScopeCheck) -> bool), Box<dyn std::error::Error>> {
-    Ok((OperationRegistry::new(0, 16_384, 16_384), |_| false))
+fn stock_operations() -> (OperationRegistry, fn(&ScopeCheck) -> bool) {
+    (OperationRegistry::new(0, 16_384, 16_384), |_| false)
 }
 
 /// Run a loopback daemon with operations explicitly supplied by a trusted host.
