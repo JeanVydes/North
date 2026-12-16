@@ -46,7 +46,7 @@ futures-util.workspace = true
 raep-client.workspace = true
 raep-net.workspace = true
 async-trait = "0.1"
-norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "22e137b20a8f12d40e56362118c8a5de349cdb1b", version = "=0.1.0" }
+norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "7584316a65c814069133d32b1793a7ea048e1191", version = "=0.1.0" }
 
 [lints]
 workspace = true
