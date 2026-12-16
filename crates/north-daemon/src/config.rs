@@ -1,34 +1,42 @@
 //! Typed daemon configuration and checks for the local trust boundary.
 
-use north_runtime::{Owner, PrincipalId, ScopeId};
-use serde::Deserialize;
-use std::{
-    fs::{self, File},
-    io::{self, Read},
-    net::SocketAddr,
-    num::NonZeroUsize,
-    path::{Component, Path, PathBuf},
-};
+use north_runtime::Owner;
+use std::{net::SocketAddr, num::NonZeroUsize};
 use thiserror::Error;
 
-use crate::provider::ProviderConfig;
+#[cfg(feature = "stock-sqlite")]
+use {
+    crate::provider::ProviderConfig,
+    north_runtime::{PrincipalId, ScopeId},
+    serde::Deserialize,
+    std::{
+        fs::{self, File},
+        io::{self, Read},
+        path::{Component, Path, PathBuf},
+    },
+};
 
+#[cfg(feature = "stock-sqlite")]
 const CONFIG_LIMIT: u64 = 64 * 1024;
 
 #[derive(Debug, Error)]
 pub(crate) enum ConfigError {
+    #[cfg(feature = "stock-sqlite")]
     #[error("configuration I/O failed")]
     Io(#[from] io::Error),
+    #[cfg(feature = "stock-sqlite")]
     #[error("expected a bounded typed configuration")]
     Format(#[from] serde_json::Error),
     #[error("binding, owner or resource limit is invalid")]
     Invalid,
+    #[cfg(feature = "stock-sqlite")]
     #[error("the database needs a private absolute directory")]
     Directory,
     #[error("set NORTH_DAEMON_TOKEN to an independent credential")]
     Credential,
 }
 
+#[cfg(feature = "stock-sqlite")]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
@@ -74,12 +82,14 @@ impl RuntimeSettings {
     }
 }
 
+#[cfg(feature = "stock-sqlite")]
 pub(crate) struct Instance {
     pub(crate) runtime: RuntimeSettings,
     pub(crate) database: PathBuf,
     pub(crate) provider: ProviderConfig,
 }
 
+#[cfg(feature = "stock-sqlite")]
 impl Instance {
     pub(crate) fn load(path: &Path) -> Result<Self, ConfigError> {
         let mut bytes = Vec::new();
@@ -109,6 +119,7 @@ impl Instance {
     }
 }
 
+#[cfg(feature = "stock-sqlite")]
 fn checked_store_path(path: &Path) -> Result<PathBuf, ConfigError> {
     if !path.is_absolute()
         || path

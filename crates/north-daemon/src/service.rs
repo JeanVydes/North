@@ -1,13 +1,15 @@
 //! Compose a sealed database owner with the daemon lifecycle.
-use std::{future::Future, io, path::PathBuf, process::ExitCode, sync::Arc, time::Duration};
+use std::{future::Future, io, sync::Arc, time::Duration};
+#[cfg(feature = "stock-sqlite")]
+use std::{path::PathBuf, process::ExitCode};
 use thiserror::Error;
 use tokio::{net::TcpListener, task, time};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(feature = "stock-sqlite")]
+use crate::{config::Instance, provider};
 use crate::{
-    config::Instance,
     config::RuntimeSettings,
-    provider,
     wire::{self, Host, Observations, OperationGate},
 };
 use norte::Model;
@@ -37,6 +39,7 @@ enum DaemonError<E: std::error::Error + 'static> {
 }
 
 /// Run the standard command-line daemon without contributed operations.
+#[cfg(feature = "stock-sqlite")]
 pub fn start() -> ExitCode {
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -57,6 +60,7 @@ pub fn start() -> ExitCode {
     }
 }
 
+#[cfg(feature = "stock-sqlite")]
 async fn entry() -> Result<(), Box<dyn std::error::Error>> {
     const USAGE: &str = "usage: northd --config <path> | northd --provision-sqlite <absolute-path>";
     let mut args = std::env::args_os().skip(1);
@@ -91,6 +95,7 @@ enum End<E> {
     Carrier(Result<Result<(), wire::WireError>, task::JoinError>),
     Worker(Result<Result<(), SupervisionError<E>>, task::JoinError>),
 }
+#[cfg(feature = "stock-sqlite")]
 async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = shutdown_signal()?;
     let Instance {
@@ -266,6 +271,7 @@ fn drained_worker<E: std::error::Error + 'static>(
 
 // Register synchronously before starting any owned daemon work. The
 // returned future waits on receivers that are already subscribed.
+#[cfg(feature = "stock-sqlite")]
 fn shutdown_signal() -> io::Result<impl Future<Output = ()> + Send> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut terminate = signal(SignalKind::terminate())?;

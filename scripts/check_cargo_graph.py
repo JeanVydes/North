@@ -73,17 +73,33 @@ def check(graph):
                                for kind in edge["dep_kinds"]))
         return [packages[key]["name"] for key in visited]
 
-    # Inspect the declaration too: --all-features can conceal a missing
-    # production feature or an optional dependency in a normal build.
+    # Inspect the declaration too: --all-features cannot prove the stock
+    # default or rule out a second activation path.
     daemon = members.get("north-daemon")
     sql = members.get("north-store-sql")
-    declared_sql = [d for d in packages.get(daemon, {}).get("dependencies", [])
+    daemon_package = packages.get(daemon, {})
+    sql_package = packages.get(sql, {})
+    declared_sql = [d for d in daemon_package.get("dependencies", [])
                     if d["name"] == "north-store-sql"]
-    if len(declared_sql) != 1 or any(
-        d["kind"] is not None or d["target"] != LINUX or d["optional"]
-        or set(d["features"]) != {"sqlite-secure"} for d in declared_sql
+    sql_manifest = sql_package.get("manifest_path")
+    if len(declared_sql) != 1 or not sql_manifest or any(
+        d["kind"] is not None or d["target"] != LINUX or not d["optional"]
+        or d["rename"] is not None or d["source"] is not None
+        or d["path"] != str(Path(sql_manifest).parent)
+        or not d["uses_default_features"] or set(d["features"]) != {"sqlite-secure"}
+        for d in declared_sql
     ):
-        errors.append("Daemon requires the non-optional Linux sqlite-secure adapter")
+        errors.append("Daemon must declare only the optional Linux sqlite-secure workspace adapter")
+    if daemon_package.get("features") != {
+        "default": ["stock-sqlite"], "stock-sqlite": ["dep:north-store-sql"]
+    }:
+        errors.append("Daemon must activate SQL only through its default stock-sqlite feature")
+    stock_targets = [t for t in daemon_package.get("targets", [])
+                     if {"bin", "custom-build"}.intersection(t["kind"])]
+    if (len(stock_targets) != 1 or stock_targets[0]["kind"] != ["bin"]
+            or stock_targets[0]["name"] != "northd"
+            or stock_targets[0].get("required-features") != ["stock-sqlite"]):
+        errors.append("Daemon must have only the stock-sqlite-gated northd binary and no build script")
     linked_sql = [kind for edge in nodes.get(daemon, {}).get("deps", [])
                   if edge["pkg"] == sql for kind in edge["dep_kinds"]]
     if not sql or linked_sql != [{"kind": None, "target": LINUX}]:
