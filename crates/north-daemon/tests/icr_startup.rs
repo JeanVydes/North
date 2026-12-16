@@ -113,6 +113,7 @@ struct Profile<'a> {
     registry: &'a Path,
     digest: Digest,
     endpoint: SocketAddr,
+    as_of: &'static str,
 }
 
 impl Profile<'_> {
@@ -129,6 +130,7 @@ impl Profile<'_> {
         let model = serde_json::to_string(model)?;
         let mode = serde_json::to_string(mode)?;
         let endpoint = self.endpoint;
+        let as_of = serde_json::to_string(self.as_of)?;
         // Deliberately author the user's configuration independently of daemon DTOs.
         fs::write(
             &config,
@@ -141,8 +143,9 @@ impl Profile<'_> {
               "route":"chat/completions","credential_env":"OPENAI_API_KEY",
               "selection":{{"mode":"icr","registry":{registry},"digest":{digest},
                  "request":{{"offering":"openai/gpt-6.3-astra","surface":"openai/chat-completions",
-                   "operation":"generation","conditions":{{"execution":[{{"mode":{mode}}}]}},
-                   "as_of":"2026-12-14T09:00:00Z"}}
+                   "operation":"generation","conditions":{{"execution":[{{"mode":{mode}}}],
+                     "validity":{{"start":"2026-12-14T09:00:00Z","end":"2026-12-14T10:00:00Z"}}}},
+                   "as_of":{as_of}}}
               }}
            }}
         }}"#
@@ -195,6 +198,7 @@ fn locked_registry_controls_real_daemon_before_serving() -> Result<(), Box<dyn E
         registry: &registry,
         digest: Digest::of(b"untrusted revision"),
         endpoint: upstream.local_addr()?,
+        as_of: "2026-12-14T09:00:00Z",
     };
     profile.refused("gpt-6.3-astra", "stream", "digest or schema")?;
     profile.digest = verified;
@@ -204,6 +208,9 @@ fn locked_registry_controls_real_daemon_before_serving() -> Result<(), Box<dyn E
         "unary",
         "required capability is unsupported",
     )?;
+    profile.as_of = "2026-12-14T10:00:00Z";
+    profile.refused("gpt-6.3-astra", "stream", "binding not applicable")?;
+    profile.as_of = "2026-12-14T09:00:00Z";
     assert!(matches!(upstream.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     let provisioned = Command::new(env!("CARGO_BIN_EXE_northd"))
         .env_clear()
