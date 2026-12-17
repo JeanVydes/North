@@ -3,15 +3,15 @@
 
 #![cfg(all(target_os = "linux", feature = "stock-sqlite"))]
 
+mod startup;
+use startup::Running;
+
 use std::{
     error::Error,
-    fs,
-    io::{self, BufRead, BufReader, Read},
+    fs, io,
     net::{SocketAddr, TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::mpsc,
-    thread,
+    process::Command,
     time::Duration,
 };
 
@@ -64,18 +64,8 @@ fn registry_path() -> Result<PathBuf, Box<dyn Error>> {
     Ok(repository.join("registry"))
 }
 
-/// Keep diagnostic IO bounded even if the process never announces readiness.
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 fn launch(config: &Path) -> Result<(Running, String), Box<dyn Error>> {
-    let mut daemon = Running(
+    startup::launch(
         Command::new(env!("CARGO_BIN_EXE_northd"))
             .arg("--config")
             .arg(config)
@@ -85,27 +75,8 @@ fn launch(config: &Path) -> Result<(Running, String), Box<dyn Error>> {
             )
             .env("OPENAI_API_KEY", "local-fixture-only")
             .env("NO_PROXY", "127.0.0.1")
-            .env("no_proxy", "127.0.0.1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?,
-    );
-    let pipe = daemon.0.stderr.take().ok_or("missing child diagnostics")?;
-    let (tx, rx) = mpsc::sync_channel(1);
-    let reader = thread::spawn(move || {
-        let mut line = String::new();
-        let result = BufReader::new(pipe.take(4096))
-            .read_line(&mut line)
-            .map(|_| line);
-        let _ = tx.send(result);
-    });
-    let first = rx.recv_timeout(Duration::from_secs(15));
-    if first.is_err() {
-        let _ = daemon.0.kill();
-    }
-    reader.join().map_err(|_| "failed diagnostic reader")?;
-    Ok((daemon, first??))
+            .env("no_proxy", "127.0.0.1"),
+    )
 }
 
 struct Profile<'a> {
@@ -177,17 +148,7 @@ path = {database}
             "{first}"
         );
         assert!(!self.directory.join("north.sqlite").exists());
-        let deadline = std::time::Instant::now()
-            .checked_add(Duration::from_secs(5))
-            .ok_or("deadline")?;
-        while std::time::Instant::now() < deadline {
-            if let Some(status) = daemon.0.try_wait()? {
-                assert!(!status.success());
-                return Ok(());
-            }
-            thread::yield_now();
-        }
-        Err("rejected profile did not exit".into())
+        daemon.wait_failed()
     }
 }
 

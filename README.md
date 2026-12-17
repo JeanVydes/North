@@ -34,7 +34,7 @@ No package is distributed.
 
 The file must be UTF-8 TOML, at most 64 KiB, with `[daemon]`, `[supervisor]`,
 and `[provider]` settings, including `provider.selection`. The loader rejects
-unknown keys in these tables, invalid settings, and legacy JSON. The values
+unknown keys, invalid settings, and legacy JSON. The values
 in this local fixture example are not production defaults.
 
 ```toml
@@ -57,6 +57,15 @@ credential_env = "FIXTURE_API_KEY"
 [provider.selection]
 mode = "explicit"
 ```
+
+The optional `[raep]` table accepts positive integers `replay_events` (default
+1024 retained events per protocol stream) and `effect_tasks` (default 16
+concurrent RAEP effect tasks per server). The separate replay-byte ceiling
+can bind earlier; neither value changes inference-event limits, execution
+capacity or permissions. RAEP validates its effective limits before provider
+or storage startup. The daemon announces Ready only after assembling the
+actual protocol server and authenticated carrier; this is not a guarantee
+that a later request will be admitted.
 
 `daemon.listen` must be a loopback socket; the typed principal and scope
 identify the daemon's sole owner. The provider fields select the existing

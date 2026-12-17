@@ -20,7 +20,7 @@ TOKEN = "north-ci-test-client-credential-only-" * 2
 KEY = "north-ci-provider-fixture-only-" * 2
 PROVIDER_ERROR = "north-ci-upstream-error-canary"
 ROOT = Path(__file__).resolve().parent.parent
-ICR_DATASET_DIGEST = "867096518d6ce86f6364f672e06b6ae2b8f173082cffd4b81b868ce86685d13d"
+ICR_DATASET_DIGEST = "3b1d173f69c7b0300c45cecfe8cf10d5b5234d126eb8853f0fcf4ac5c1b054f9"
 
 
 RICH_USAGE = {
