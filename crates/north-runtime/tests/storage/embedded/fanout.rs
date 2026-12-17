@@ -1,15 +1,19 @@
-//! Verify execution-scoped notification fanout through public readers.
+//! Verify execution-scoped observation sampling and notification through public readers.
 use super::{
-    Arc, Check, Cursor, DEADLINE, ExecutionId, Memory, NonZeroUsize, Observation, Owner, State,
-    Store, Supervisor, generation, owner, probe, request,
+    Arc, Check, Cursor, DEADLINE, ExecutionId, Memory, Mutex, NonZeroUsize, Observation, Outcome,
+    Owner, ReceiptBarrier, State, Store, Supervisor, generation, mpsc, owner, probe, request,
 };
-use north_runtime::supervisor::BoundModel;
+use north_runtime::{
+    Admission,
+    supervisor::{BoundModel, admit_behavior},
+};
 use std::{
+    convert::Infallible,
     future::Future,
     sync::atomic::{AtomicUsize, Ordering},
     task::{Context, Poll, Wake, Waker},
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Default)]
@@ -29,8 +33,19 @@ pub(crate) struct Recorder {
     owner: Owner,
     a: (ExecutionId, Counts),
     b: (ExecutionId, Counts),
+    after_empty: Option<Arc<ReceiptBarrier>>,
 }
 impl Recorder {
+    pub(crate) fn after_empty(
+        &self,
+        owner: &Owner,
+        id: &ExecutionId,
+    ) -> Option<&Arc<ReceiptBarrier>> {
+        self.after_empty
+            .as_ref()
+            .filter(|_| owner == &self.owner && id == &self.a.0)
+    }
+
     pub(crate) fn record(&self, owner: &Owner, id: &ExecutionId, next: bool) {
         let side = if owner != &self.owner {
             return;
@@ -69,6 +84,7 @@ async fn only_the_affected_reader_wakes_then_guard_loss_wakes_its_waiter() -> Ch
         owner: owner.clone(),
         a: (a.execution().clone(), Counts::default()),
         b: (b.execution().clone(), Counts::default()),
+        after_empty: None,
     });
     let db = Memory {
         reads: Some(Arc::clone(&reads)),
@@ -199,7 +215,8 @@ fn assert_isolation(wakes: (usize, usize), reads_a: (usize, usize), reads_b: (us
         "A wakes={} snapshots={} next={}; B wakes={} snapshots={} next={}",
         wakes.0, reads_a.0, reads_a.1, wakes.1, reads_b.0, reads_b.1
     );
-    assert_eq!((wakes, reads_a, reads_b), ((1, 0), (2, 1), (0, 0)));
+    // The worker reads one snapshot for persistence; its reader needs only next.
+    assert_eq!((wakes, reads_a, reads_b), ((1, 0), (1, 1), (0, 0)));
 }
 
 fn assert_next_observation(next: Option<(Cursor, Observation)>) -> Check<Cursor> {
@@ -207,4 +224,69 @@ fn assert_next_observation(next: Option<(Cursor, Observation)>) -> Check<Cursor>
     assert!(matches!(event, Observation::Inference(_)));
     assert_eq!(cursor, Cursor::new(2));
     Ok(cursor)
+}
+
+#[tokio::test]
+async fn terminal_committed_after_empty_read_is_not_skipped() -> Check {
+    let owner = owner("terminal-race")?;
+    let work = request("terminal-race", "exact", "terminal-race")?;
+    let (resume, blocked) = mpsc::channel();
+    let barrier = Arc::new(ReceiptBarrier {
+        waiting: Notify::new(),
+        release: Mutex::new(blocked),
+    });
+    let reads = Arc::new(Recorder {
+        owner: owner.clone(),
+        a: (work.execution().clone(), Counts::default()),
+        b: (ExecutionId::new("unused")?, Counts::default()),
+        after_empty: Some(Arc::clone(&barrier)),
+    });
+    let db = Memory {
+        reads: Some(Arc::clone(&reads)),
+        ..Memory::default()
+    };
+    let stop = CancellationToken::new();
+    let one = NonZeroUsize::MIN;
+    let (runtime, worker) = Supervisor::start(db, &owner, one, one, stop.clone()).await?;
+    let result = tokio::time::timeout(DEADLINE, async {
+        let (complete, finish) = oneshot::channel();
+        let (entered, running) = oneshot::channel();
+        let (receipt, result) = admit_behavior(&runtime, &owner, work, |_, _, _| {
+            Ok::<_, Infallible>(async move {
+                let _ = entered.send(());
+                finish.await
+            })
+        })
+        .await?;
+        assert_eq!(receipt, Admission::Fresh(reads.a.0.clone()));
+        running.await?;
+        let _startup = reads.a.1.take();
+
+        let reader = runtime.observations();
+        let next = reader.next(&owner, &reads.a.0, Cursor::new(1));
+        tokio::pin!(next);
+        tokio::select! {
+            () = barrier.waiting.notified() => (),
+            _ = &mut next => return Err("reader did not pause after the empty read".into()),
+        }
+        assert_eq!(reads.a.1.take(), (0, 1));
+        complete.send(()).map_err(|()| "behavior lost")?;
+        result.ok_or("missing result")?.await??;
+        resume.send(())?;
+
+        assert_eq!(
+            next.await?,
+            Some((Cursor::new(2), Observation::Terminal(Outcome::Completed)))
+        );
+        // The worker settled and retired its guard. The stale sample reads the
+        // advanced snapshot and retries the old cursor; guard loss then forces
+        // one new read, rather than returning a sample from the former owner.
+        assert_eq!(reads.a.1.take(), (2, 2));
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
+    .await;
+    drop(resume);
+    stop.cancel();
+    tokio::time::timeout(DEADLINE, worker).await???;
+    result?
 }

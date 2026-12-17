@@ -178,23 +178,30 @@ impl Store for Memory {
         }
         Ok(next)
     }
-    fn next(
+    async fn next(
         &self,
         owner: &Owner,
         id: &ExecutionId,
         after: Cursor,
-    ) -> impl std::future::Future<Output = ResultOf<Option<(Cursor, Observation)>>> + Send {
-        on_poll(move || {
-            if let Some(reads) = &self.reads {
-                reads.record(owner, id, true);
+    ) -> ResultOf<Option<(Cursor, Observation)>> {
+        if let Some(reads) = &self.reads {
+            reads.record(owner, id, true);
+        }
+        let next = self.read(owner, id, |e| {
+            if after > e.value.cursor() {
+                return Err(StoreError::Conflict);
             }
-            self.read(owner, id, |e| {
-                if after > e.value.cursor() {
-                    return Err(StoreError::Conflict);
-                }
-                Ok(e.events.iter().find(|(cursor, _)| *cursor > after).cloned())
-            })
-        })
+            Ok(e.events.iter().find(|(cursor, _)| *cursor > after).cloned())
+        })?;
+        if next.is_none()
+            && let Some(wait) = self
+                .reads
+                .as_ref()
+                .and_then(|reads| reads.after_empty(owner, id))
+        {
+            wait.pause().await?;
+        }
+        Ok(next)
     }
     fn pending(
         &self,

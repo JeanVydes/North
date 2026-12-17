@@ -2,9 +2,14 @@
 
 use crate::{Cursor, ExecutionId, Observation, Owner, State, Store};
 
-use std::sync::Arc;
+use std::{cmp::Ordering, sync::Arc};
 
 use super::{Shared, Supervised, SupervisionError, Supervisor, store_error};
+
+enum Sample {
+    Ready(Option<(Cursor, Observation)>),
+    Pending,
+}
 
 /// Read committed observations without authority to submit or cancel work.
 ///
@@ -61,8 +66,7 @@ impl<S: Store + Send + Sync + 'static> ObservationReader<S> {
                 {
                     continue;
                 }
-                let (state, next) = sample?;
-                if next.is_some() || matches!(state, State::Terminal(_)) {
+                if let Sample::Ready(next) = sample? {
                     return Ok(next);
                 }
                 wake.await;
@@ -71,8 +75,7 @@ impl<S: Store + Send + Sync + 'static> ObservationReader<S> {
                 if self.shared.active(id)?.is_some() {
                     continue;
                 }
-                let (state, next) = sample?;
-                if next.is_some() || matches!(state, State::Terminal(_)) {
+                if let Sample::Ready(next) = sample? {
                     return Ok(next);
                 }
                 // A run could have completed while the initial sample was in
@@ -81,8 +84,7 @@ impl<S: Store + Send + Sync + 'static> ObservationReader<S> {
                 if self.shared.active(id)?.is_some() {
                     continue;
                 }
-                let (state, next) = sample?;
-                if next.is_some() || matches!(state, State::Terminal(_)) {
+                if let Sample::Ready(next) = sample? {
                     return Ok(next);
                 }
                 return Err(SupervisionError::Unknown);
@@ -95,14 +97,28 @@ impl<S: Store + Send + Sync + 'static> ObservationReader<S> {
         owner: &Owner,
         id: &ExecutionId,
         cursor: Cursor,
-    ) -> Supervised<(State, Option<(Cursor, Observation)>), S::Error> {
+    ) -> Supervised<Sample, S::Error> {
         let store = &self.shared.store;
-        let state = store
-            .snapshot(owner, id)
-            .await
-            .map_err(store_error)?
-            .state();
-        let next = store.next(owner, id, cursor).await.map_err(store_error)?;
-        Ok((state, next))
+        if let Some(next) = store.next(owner, id, cursor).await.map_err(store_error)? {
+            return Ok(Sample::Ready(Some(next)));
+        }
+        let snapshot = store.snapshot(owner, id).await.map_err(store_error)?;
+        match snapshot.cursor().cmp(&cursor) {
+            Ordering::Less => Err(SupervisionError::Corrupt),
+            Ordering::Equal if matches!(snapshot.state(), State::Terminal(_)) => {
+                Ok(Sample::Ready(None))
+            }
+            Ordering::Equal => Ok(Sample::Pending),
+            Ordering::Greater => {
+                // A commit advanced the store after the empty read.
+                // Resume at the caller's cursor, not at the new snapshot.
+                let next = store
+                    .next(owner, id, cursor)
+                    .await
+                    .map_err(store_error)?
+                    .ok_or(SupervisionError::Corrupt)?;
+                Ok(Sample::Ready(Some(next)))
+            }
+        }
     }
 }
