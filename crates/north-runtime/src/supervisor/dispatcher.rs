@@ -235,6 +235,7 @@ async fn dispatch<S: Store + Send + Sync + 'static>(
     // The final grant check orders this local admission before subsequent revocation.
     // Revocation never rolls back a previously authorized external effect.
     if link.as_ref().is_some_and(super::inference::Link::closed) {
+        drop(lease);
         let _ = reply.send(Err(SupervisionError::Missing));
         return;
     }
@@ -288,11 +289,10 @@ async fn dispatch<S: Store + Send + Sync + 'static>(
             });
             let _ = reply.send(Ok(Admission::Fresh(id)));
         }
-        Ok(Admission::Replay(id)) => {
-            let _ = reply.send(Ok(Admission::Replay(id)));
-        }
-        Err(error) => {
-            let _ = reply.send(Err(error));
+        response @ (Ok(Admission::Replay(_)) | Err(_)) => {
+            // No worker owns this slot. A reply can wake the next admission inline.
+            drop(lease);
+            let _ = reply.send(response);
         }
     }
 }
