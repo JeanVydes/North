@@ -12,7 +12,7 @@ NORTE_REV = "b3925067a3ae16b0e4f19a089e034791dc056025"
 NORTE_SOURCE = f"git+https://github.com/JeanVydes/Norte?rev={NORTE_REV}#{NORTE_REV}"
 REQUIRED_SDK = {"norte", "norte-core", "norte-http", "norte-macros", "norte-openai", "norte-otel", "norte-types"}
 RAEP_REV = "37feed294983c21a8016e57a2e70ed1fd37ae5d6"
-ICR_REV = "36a4f3bd03908ee077c6db022ed7ce5335b6c5d1"
+ICR_REV = "8cdd13e46de3ace90b58523d8ba2c24201390a56"
 RAEP_SOURCE = f"git+https://github.com/JeanVydes/RAEP?rev={RAEP_REV}#{RAEP_REV}"
 ICR_SOURCE = f"git+https://github.com/JeanVydes/ICR?rev={ICR_REV}#{ICR_REV}"
 REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon", "north-store-memory", "north-store-sql"}

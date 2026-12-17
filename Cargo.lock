@@ -940,7 +940,7 @@ dependencies = [
 [[package]]
 name = "icr"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/ICR?rev=36a4f3bd03908ee077c6db022ed7ce5335b6c5d1#36a4f3bd03908ee077c6db022ed7ce5335b6c5d1"
+source = "git+https://github.com/JeanVydes/ICR?rev=8cdd13e46de3ace90b58523d8ba2c24201390a56#8cdd13e46de3ace90b58523d8ba2c24201390a56"
 dependencies = [
  "jiff",
  "norte",
