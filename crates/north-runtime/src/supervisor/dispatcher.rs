@@ -228,71 +228,68 @@ async fn dispatch<S: Store + Send + Sync + 'static>(
         lease,
         reply,
     } = submit;
-    let link = match &mut work {
-        Work::Generation(_, _, link) => link.take(),
-        Work::Behavior(_) => None,
-    };
-    // The final grant check orders this local admission before subsequent revocation.
-    // Revocation never rolls back a previously authorized external effect.
-    if link.as_ref().is_some_and(super::inference::Link::closed) {
-        drop(lease);
-        let _ = reply.send(Err(SupervisionError::Missing));
-        return;
-    }
-    let admission = shared
-        .store
-        .admit(&owner, &request)
-        .await
-        .map_err(store_error);
-    match admission {
-        Ok(Admission::Fresh(id)) => {
-            let token = link
-                .as_ref()
-                .map_or_else(|| stop.child_token(), |child| child.stop.clone());
-            let run = Arc::new(super::Active {
-                stop: token,
-                changed: tokio::sync::Notify::new(),
-            });
-            let registered =
-                shared
-                    .active
-                    .lock()
-                    .is_ok_and(|mut active| match active.entry(id.clone()) {
-                        std::collections::hash_map::Entry::Vacant(entry) => {
-                            entry.insert(Arc::clone(&run));
-                            true
-                        }
-                        std::collections::hash_map::Entry::Occupied(_) => false,
-                    });
-            if !registered {
-                let _ = reply.send(Err(SupervisionError::Unknown));
-                return;
-            }
-            let guard = ActiveRun {
-                owner: Arc::clone(shared),
-                id: id.clone(),
-                run,
-            };
-            running.spawn(async move {
-                let result =
-                    execution::run(&guard.owner, &owner, &guard.id, work, &guard.run.stop).await;
-                drop(guard);
-                drop(lease);
-                match (link, result?) {
-                    (_, Some(execution::Delivery::Behavior(send))) => send(),
-                    (Some(child), Some(execution::Delivery::Inference(output))) => {
-                        let _ = child.output.send(output);
+    // A reply can wake the next admission inline. Finish the scope owning the lease first.
+    let response = async move {
+        let link = match &mut work {
+            Work::Generation(_, _, link) => link.take(),
+            Work::Behavior(_) => None,
+        };
+        // The final grant check orders this local admission before subsequent revocation.
+        // Revocation never rolls back a previously authorized external effect.
+        if link.as_ref().is_some_and(super::inference::Link::closed) {
+            return Err(SupervisionError::Missing);
+        }
+        let admission = shared
+            .store
+            .admit(&owner, &request)
+            .await
+            .map_err(store_error)?;
+        let id = match admission {
+            Admission::Fresh(id) => id,
+            replay @ Admission::Replay(_) => return Ok(replay),
+        };
+        let token = link
+            .as_ref()
+            .map_or_else(|| stop.child_token(), |child| child.stop.clone());
+        let run = Arc::new(super::Active {
+            stop: token,
+            changed: tokio::sync::Notify::new(),
+        });
+        let registered =
+            shared
+                .active
+                .lock()
+                .is_ok_and(|mut active| match active.entry(id.clone()) {
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        entry.insert(Arc::clone(&run));
+                        true
                     }
-                    _ => (),
-                }
-                Ok(())
-            });
-            let _ = reply.send(Ok(Admission::Fresh(id)));
+                    std::collections::hash_map::Entry::Occupied(_) => false,
+                });
+        if !registered {
+            return Err(SupervisionError::Unknown);
         }
-        response @ (Ok(Admission::Replay(_)) | Err(_)) => {
-            // No worker owns this slot. A reply can wake the next admission inline.
+        let guard = ActiveRun {
+            owner: Arc::clone(shared),
+            id: id.clone(),
+            run,
+        };
+        running.spawn(async move {
+            let result =
+                execution::run(&guard.owner, &owner, &guard.id, work, &guard.run.stop).await;
+            drop(guard);
             drop(lease);
-            let _ = reply.send(response);
-        }
+            match (link, result?) {
+                (_, Some(execution::Delivery::Behavior(send))) => send(),
+                (Some(child), Some(execution::Delivery::Inference(output))) => {
+                    let _ = child.output.send(output);
+                }
+                _ => (),
+            }
+            Ok(())
+        });
+        Ok(Admission::Fresh(id))
     }
+    .await;
+    let _ = reply.send(response);
 }
