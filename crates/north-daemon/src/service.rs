@@ -94,13 +94,14 @@ async fn provision(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 
 enum End<E> {
     Signal,
-    Carrier(Result<Result<(), wire::WireError>, task::JoinError>),
+    Carrier(Result<io::Result<()>, task::JoinError>),
     Worker(Result<Result<(), SupervisionError<E>>, task::JoinError>),
 }
 async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = shutdown_signal()?;
     let Instance {
         runtime,
+        protocol,
         #[cfg(feature = "stock-sqlite")]
         database,
         provider,
@@ -112,6 +113,7 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         north_store_sql::sqlite_open::run(database, move |store| {
             serve_bound(
                 runtime,
+                protocol,
                 store,
                 provider,
                 binding_fingerprint,
@@ -124,6 +126,7 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     }
     serve_bound(
         runtime,
+        protocol,
         north_store_memory::Memory::new(),
         provider,
         binding_fingerprint,
@@ -164,6 +167,7 @@ where
 {
     serve_bound(
         settings,
+        wire::Limits::default().resolve()?,
         store,
         provider,
         binding_fingerprint,
@@ -180,6 +184,7 @@ async fn serve_bound<
     P: Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
 >(
     settings: RuntimeSettings,
+    protocol: raep_server::ServerConfig,
     store: S,
     provider: M,
     binding_fingerprint: [u8; 32],
@@ -200,32 +205,29 @@ async fn serve_bound<
     let model = Arc::new(provider);
     let (supervisor, mut worker) =
         Supervisor::start(store, &owner, parallelism, recovery_bound, stop.clone()).await?;
-    let composition = compose(&supervisor).ok();
-    let Some((operations, permits)) = composition else {
-        stop.cancel();
-        let _drained = worker.await;
-        return Err(DaemonError::Composition);
-    };
     let gate = Arc::new(OperationGate::default());
-    let observations = Observations::new(owner.clone(), supervisor.observations(), gate.clone());
-    let host = match Host::new(owner, supervisor, model, binding_fingerprint, gate.clone()) {
-        Ok(host) => Arc::new(host),
+    let router = (|| {
+        let ops = compose(&supervisor).map_err(|_| DaemonError::Composition)?;
+        let observations =
+            Observations::new(owner.clone(), supervisor.observations(), gate.clone());
+        let host = Host::new(owner, supervisor, model, binding_fingerprint, gate.clone())?;
+        wire::prepare((address, bearer), protocol, host, observations, ops)
+            .map_err(DaemonError::from)
+    })();
+    let router = match router {
+        Ok(router) => router,
         Err(error) => {
             stop.cancel();
             let _drained = worker.await;
-            return Err(error.into());
+            return Err(error);
         }
     };
     let carrier_stop = stop.clone();
-    let mut carrier = task::spawn(wire::serve(
-        listener,
-        bearer,
-        host,
-        observations,
-        operations,
-        permits,
-        carrier_stop.cancelled_owned(),
-    ));
+    let mut carrier = task::spawn(async move {
+        axum::serve(listener, router)
+            .with_graceful_shutdown(carrier_stop.cancelled_owned())
+            .await
+    });
     eprintln!("northd: ready http://{address}");
     let end = tokio::select! {
         () = shutdown => End::Signal,
