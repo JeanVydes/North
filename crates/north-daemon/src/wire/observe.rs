@@ -254,6 +254,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionObservationPort for Observations
                     return Ok(Some(event));
                 }
                 position.cursor = next;
+                tokio::task::coop::consume_budget().await;
             }
             Err(RuntimeError::OutcomeUnknown {
                 message: "observation projection exhausted".into(),
