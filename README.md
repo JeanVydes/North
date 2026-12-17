@@ -6,25 +6,18 @@ reviewed facts, and RAEP 2 as its only protocol. It is not a coding agent
 or a migration of Norte Code.
 
 The embeddable generation supervisor lives in `north-runtime`. It accepts
-native Norte SDK requests and uses the same execution path for the daemon's
-SQLite adapter and the independent [volatile Memory adapter](crates/north-store-memory/README.md).
-Memory can be embedded by hosts; it is not a daemon configuration option.
-The daemon and the sole CLI communicate over the official RAEP WebSocket carrier. This slice exposes a
-text projection and one configured model binding; it does not expose every
-native SDK output over RAEP.
+native Norte SDK requests and uses the same execution path with Memory and
+with the optional SQLite adapter. The daemon and the sole CLI communicate
+over the official RAEP WebSocket carrier. This slice exposes a text
+projection and one configured model binding, not every native SDK output.
 
 See the [architecture](ARCHITECTURE.md), [acceptance gates](docs/acceptance.md),
 and [traceability](docs/traceability.md). The three [historical source
 documents](docs/mandate/) are preserved unchanged.
 
-The Linux daemon defaults to volatile Memory when `database` is absent.
-It retains at most 128 session records and 128 execution records per
-instance, including closed and terminal records. Restart loses state; it
-does not provide durable recovery. For explicit persistence, build with
-`north-daemon/stock-sqlite` and configure a [provisioned, sealed SQLite
-database](crates/north-daemon/SEAORM-SQLITE.md). Invalid or unsupported
-persistence is rejected, never replaced by Memory. Other platforms reject
-daemon startup and provisioning.
+The stock daemon and SQLite provisioning require Linux. The default
+[Memory adapter](crates/north-store-memory/README.md) bounds the number of
+records it retains. Its state and receipts do not survive a restart.
 
 For verification, install stable Rust, Rust 1.94.0, Python 3, cargo-deny
 and cargo-machete. Use the [disposable relational services](docs/relational-evidence.md)
@@ -32,15 +25,17 @@ and the native SQLite build flags in the provisioning guide. Run
 `sh scripts/verify.sh` from the repository root. The provider is a local
 SSE fixture; no live provider credentials are needed.
 
-Start a foreground daemon with `north service run --config <path>` and
-supply its origin explicitly to the CLI. The distribution accepts only typed
-TOML configuration, conventionally named `config.toml`. See the example below. This slice does not advertise
-durable RAEP recovery, protected controller responses, or legacy
-compatibility. The SQLite adapter rejects the previous schema rather than
-modifying existing files. No package is distributed.
+Start a foreground daemon with `north service run --config <path>`. The
+path is required. The daemon fails if it cannot read that file and does
+not search for another. The name `config.toml` is a convention. Supply
+the daemon's origin explicitly to remote CLI commands. This slice does
+not advertise durable RAEP recovery or protected controller responses.
+No package is distributed.
 
-The required tables are `[daemon]`, `[supervisor]`, and `[provider]`.
-This example uses a local fixture; the values are not production defaults.
+The file must be UTF-8 TOML, at most 64 KiB, with `[daemon]`, `[supervisor]`,
+and `[provider]` settings, including `provider.selection`. The loader rejects
+unknown keys in these tables, invalid settings, and legacy JSON. The values
+in this local fixture example are not production defaults.
 
 ```toml
 [daemon]
@@ -64,14 +59,24 @@ mode = "explicit"
 ```
 
 `daemon.listen` must be a loopback socket; the typed principal and scope
-identify the daemon's sole owner. `supervisor.parallelism` is a per-class
-count (1–32); `recovery_bound` is a work count between `parallelism` and
-1024. The provider fields select the existing native binding; credentials
-come from the named environment variable and `NORTH_DAEMON_TOKEN`, not
-the file. Omitting `[storage]` selects volatile Memory; explicit
-`backend = "memory"` is equivalent. For explicit SQLite, see the
-[provisioning guide](crates/north-daemon/SEAORM-SQLITE.md). Files over
-64 KiB, unknown keys, invalid values, and legacy JSON are rejected.
+identify the daemon's sole owner. The provider fields select the existing
+native binding. Credentials come from the named environment variable and
+`NORTH_DAEMON_TOKEN`, not the file.
+
+Both supervisor fields are required integers. `parallelism` (1–32) sets a
+separate limit for each of inference, behavior, and cancellation. The
+shared inference and behavior admission queue has that same capacity.
+`recovery_bound` (from `parallelism` through 1024) limits how many of the
+owner's nonterminal executions can be reconciled at startup. If more are
+pending, startup fails rather than reconciling a partial set.
+
+Omit `[storage]` to select Memory. If the table is present, `backend` is
+required. For Memory, set only `backend = "memory"`. For SQLite, build
+with `north-daemon/stock-sqlite`, set `backend = "sqlite"`, and supply an
+absolute `path` to the [provisioned, sealed
+database](crates/north-daemon/SEAORM-SQLITE.md). Startup rejects invalid or
+unsupported storage rather than falling back to Memory. PostgreSQL and
+MySQL are not stock daemon options.
 
 Run `north discover --endpoint <origin> --token-env NORTH_DAEMON_TOKEN`
 to print the authenticated RAEP discovery result as one JSON line without
