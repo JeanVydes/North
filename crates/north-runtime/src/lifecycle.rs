@@ -69,7 +69,7 @@ pub enum State {
 
 /// Mutation requested by the supervisor, never by an observer.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Change {
+pub enum Change<'a> {
     /// Reserve the sole attempt before any external request.
     Start,
     /// Persist one native inference event within the adapter bounds.
@@ -78,6 +78,9 @@ pub enum Change {
     Cancel,
     /// Supply the best supported outcome without changing observed usage.
     Settle(Outcome),
+    /// Atomically settle with a single-owned result. Only a supporting store
+    /// may take the body, after all checks succeed. A conflict leaves it intact.
+    CompleteRetained(&'a mut Option<crate::EncodedResult>),
     /// Reconcile abandoned work under exclusive ownership during startup.
     Recover,
 }
@@ -193,7 +196,7 @@ impl Snapshot {
     /// Rejects illegal changes and counter exhaustion without mutating state.
     pub fn advance(
         &self,
-        change: Change,
+        change: Change<'_>,
     ) -> Result<(Self, Option<Observation>), InvalidTransition> {
         let mut next = self.clone();
         let event = match (self.state, change) {
@@ -223,6 +226,7 @@ impl Snapshot {
             (State::Admitted, Change::Observe(_) | Change::Settle(_))
             | (State::Active | State::Cancelling, Change::Start)
             | (State::Cancelling, Change::Cancel)
+            | (_, Change::CompleteRetained(_))
             | (State::Terminal(_), _) => return Err(InvalidTransition::State),
         };
         if let Some(Observation::Terminal(outcome)) = event {

@@ -151,7 +151,7 @@ impl Store for Memory {
         owner: &Owner,
         id: &ExecutionId,
         expected: Revision,
-        change: Change,
+        change: Change<'_>,
     ) -> ResultOf<Snapshot> {
         if change == Change::Start && self.reject_start.load(Ordering::SeqCst) {
             return Err(StoreError::Conflict);
@@ -226,11 +226,11 @@ impl Store for Memory {
 }
 
 impl Memory {
-    fn update(
+    fn update<'a>(
         &self,
         owner: &Owner,
         id: &ExecutionId,
-        decide: impl FnOnce(&Snapshot) -> ResultOf<Option<Change>>,
+        decide: impl FnOnce(&Snapshot) -> ResultOf<Option<Change<'a>>>,
     ) -> ResultOf<(Snapshot, bool)> {
         let mut state = lock(&self.state)?;
         let record = state

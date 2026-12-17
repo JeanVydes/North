@@ -167,6 +167,9 @@ The former `Copy` restriction has been removed. The 256-byte inline limit
 is provisional, not an eventual contract for extension results. Receipts and
 canonical lifecycle observations remain independent of result delivery.
 
+An embedded host may instead opt into [local retained results](retained-results.md)
+in the Memory profile. Nothing about the original transient receiver changes.
+
 Revoking a capability governs its next protected use. It does not by
 itself cancel an execution; cancellation is a separate lifecycle request.
 
