@@ -7,6 +7,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
+use super::behavior::Terminal;
 use super::{Shared, Supervised, SupervisionError, Work, store_error};
 
 const MAX_EVENTS: usize = 16_384;
@@ -36,7 +37,9 @@ pub(super) async fn run<S: Store + Send + Sync + 'static>(
         Work::Generation(binding, request, _) => {
             generation(shared, binding.port.as_ref(), owner, id, *request, stop)
                 .await
-                .map(|(outcome, output)| (outcome, output.map(Delivery::Inference)))
+                .map(|(outcome, output)| {
+                    (Terminal::Outcome(outcome), output.map(Delivery::Inference))
+                })
         }
         Work::Behavior(body) => {
             let (outcome, deliver) = super::behavior::execute(body, id.clone(), stop).await;
@@ -45,7 +48,10 @@ pub(super) async fn run<S: Store + Send + Sync + 'static>(
     };
     match completion {
         Ok((outcome, delivery)) => {
-            settle(shared, owner, id, outcome).await?;
+            match outcome {
+                Terminal::Outcome(outcome) => settle(shared, owner, id, outcome).await?,
+                Terminal::Retained(body) => settle_retained(shared, owner, id, body).await?,
+            }
             Ok(delivery)
         }
         Err(error) => {
@@ -55,6 +61,46 @@ pub(super) async fn run<S: Store + Send + Sync + 'static>(
             Err(error)
         }
     }
+}
+
+async fn settle_retained<S: Store + Send + Sync + 'static>(
+    shared: &Arc<Shared<S>>,
+    owner: &Owner,
+    id: &ExecutionId,
+    body: crate::EncodedResult,
+) -> Supervised<(), S::Error> {
+    let mut body = Some(body);
+    // A behavior does not append inference observations. The only racing transition
+    // before terminal settlement is Active -> Cancelling. A conflict never consumes
+    // the buffer; an uncertain write must never be retried.
+    for _ in 0..2 {
+        let current = shared
+            .store
+            .snapshot(owner, id)
+            .await
+            .map_err(store_error)?;
+        // The worker has already observed a normal return. A request to cancel
+        // cannot undo that evidence, just as in the transient delivery path.
+        if !matches!(current.state(), State::Active | State::Cancelling) {
+            return Err(SupervisionError::Unknown);
+        }
+        match shared
+            .store
+            .change(
+                owner,
+                id,
+                current.revision(),
+                Change::CompleteRetained(&mut body),
+            )
+            .await
+        {
+            Ok(_) if body.is_none() => return shared.notify(id),
+            Err(StoreError::Conflict) if body.is_some() => (),
+            Ok(_) => return Err(SupervisionError::Unknown),
+            Err(error) => return Err(store_error(error)),
+        }
+    }
+    Err(SupervisionError::Conflict)
 }
 
 async fn generation<S: Store + Send + Sync + 'static>(
@@ -205,7 +251,7 @@ async fn change<S: Store + Send + Sync + 'static>(
     shared: &Arc<Shared<S>>,
     owner: &Owner,
     id: &ExecutionId,
-    make: impl Fn() -> Change + Send + 'static,
+    make: impl Fn() -> Change<'static> + Send + 'static,
 ) -> Supervised<(), S::Error> {
     for _ in 0..3 {
         let current = shared

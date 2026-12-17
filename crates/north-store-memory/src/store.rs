@@ -6,7 +6,7 @@ use north_runtime::{
     SessionId, Snapshot, State, Store, StoreError, Submission,
 };
 
-use super::{MAX_EXECUTIONS, MAX_SESSIONS, Memory, Record, ResultOf, Session, codec, lock};
+use super::{MAX_EXECUTIONS, MAX_SESSIONS, Memory, Record, ResultOf, Session, lock};
 
 fn on_poll<T, F>(operation: F) -> impl std::future::Future<Output = ResultOf<T>> + Send
 where
@@ -25,6 +25,21 @@ where
 
 impl Store for Memory {
     type Error = Infallible;
+
+    fn check_result_support(&self) -> ResultOf<()> {
+        lock(&self.state)?
+            .result_limits
+            .as_ref()
+            .map(|_| ())
+            .ok_or(StoreError::Unsupported)
+    }
+
+    fn read_retained(
+        &self,
+        scope: &north_runtime::ResultReadScope,
+    ) -> impl std::future::Future<Output = ResultOf<north_runtime::RetainedStatus>> + Send {
+        on_poll(move || lock(&self.state)?.read_result(scope))
+    }
 
     fn create(
         &self,
@@ -89,6 +104,11 @@ impl Store for Memory {
                 .find(|s| &s.owner == owner && &s.id == session)
                 .ok_or(StoreError::Missing)?;
             s.open = false;
+            for record in &mut state.executions {
+                if &record.owner == owner && record.session.as_ref() == Some(session) {
+                    record.output = super::result::Slot::Vacant;
+                }
+            }
             Ok(())
         })
     }
@@ -124,24 +144,39 @@ impl Store for Memory {
             if let Some(id) = state.receipt(owner, request)? {
                 return Ok(Admission::Replay(id));
             }
-            let entries = &mut state.executions;
-            if entries
+            if state
+                .executions
                 .iter()
                 .any(|e| &e.owner == owner && &e.id == request.execution())
             {
                 return Err(StoreError::Conflict);
             }
-            if entries.len() >= MAX_EXECUTIONS {
+            // Reclaim eligible payloads even when the independent receipt table
+            // is full. An unsuccessful admission never inserts a reservation.
+            let output = state.reserve_result(owner, request.retention())?;
+            if state.executions.len() >= MAX_EXECUTIONS {
                 return Err(StoreError::Limit);
             }
-            entries.push(Record {
+            let mut events = Vec::new();
+            if request.retention().is_some() {
+                // A retained behavior emits at most Start and Terminal. A late
+                // allocation failure must not lose a known result after its effect.
+                events.try_reserve_exact(2).map_err(|_| StoreError::Limit)?;
+            }
+            state
+                .executions
+                .try_reserve(1)
+                .map_err(|_| StoreError::Limit)?;
+            state.executions.push(Record {
                 owner: owner.clone(),
                 id: request.execution().clone(),
                 session: request.session().cloned(),
                 key: request.key().clone(),
                 fingerprint: request.fingerprint().clone(),
                 value: Snapshot::admitted(),
-                events: Vec::new(),
+                retention: request.retention().cloned(),
+                output,
+                events,
                 native_bytes: 0,
                 native_count: 0,
             });
@@ -160,9 +195,12 @@ impl Store for Memory {
         owner: &Owner,
         id: &ExecutionId,
         expected: Revision,
-        change: Change,
+        change: Change<'_>,
     ) -> impl std::future::Future<Output = ResultOf<Snapshot>> + Send {
         on_poll(move || {
+            if let Change::CompleteRetained(body) = change {
+                return self.complete_result(owner, id, expected, body);
+            }
             self.update(owner, id, |current| {
                 if current.revision() != expected {
                     return Err(StoreError::Conflict);
@@ -226,33 +264,5 @@ impl Store for Memory {
             }
             Ok(pending)
         })
-    }
-}
-
-impl Memory {
-    fn update(
-        &self,
-        owner: &Owner,
-        id: &ExecutionId,
-        decide: impl FnOnce(&Snapshot) -> ResultOf<Option<Change>>,
-    ) -> ResultOf<Snapshot> {
-        let mut state = lock(&self.state)?;
-        let e = state
-            .executions
-            .iter_mut()
-            .find(|e| &e.owner == owner && &e.id == id)
-            .ok_or(StoreError::Missing)?;
-        let Some(change) = decide(&e.value)? else {
-            return Ok(e.value.clone());
-        };
-        let (change, bytes, count) = codec::prepare(e, change)?;
-        let (next, event) = e.value.advance(change).map_err(|_| StoreError::Conflict)?;
-        if let Some(event) = event {
-            e.events.push((next.cursor(), event));
-        }
-        e.value = next.clone();
-        e.native_bytes = bytes;
-        e.native_count = count;
-        Ok(next)
     }
 }

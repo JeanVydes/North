@@ -7,10 +7,12 @@ mod dispatcher;
 mod execution;
 mod inference;
 mod observe;
+mod retained;
 pub use behavior::admit_behavior;
 pub use binding::BoundModel;
 pub use inference::{Inference, ParentScope};
 pub use observe::ObservationReader;
+pub use retained::{BehaviorRequest, RetainedReader};
 
 use crate::{
     Admission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store, StoreError,
@@ -34,6 +36,9 @@ use tokio_util::sync::CancellationToken;
 /// Formatting redacts sources. Inspect sources only within the trusted host.
 #[derive(Error)]
 pub enum SupervisionError<E> {
+    /// Retention is unsupported by this execution kind or configured store.
+    #[error("unsupported retention")]
+    Unsupported,
     /// Execution or session is missing or outside the authorized owner.
     #[error("missing or invisible resource")]
     Missing,
@@ -102,6 +107,7 @@ fn store_error<E: std::error::Error + Send + Sync + 'static>(
     source: StoreError<E>,
 ) -> SupervisionError<E> {
     match source {
+        StoreError::Unsupported => SupervisionError::Unsupported,
         StoreError::Missing => SupervisionError::Missing,
         StoreError::Conflict => SupervisionError::Conflict,
         StoreError::Limit => SupervisionError::Limit,

@@ -17,6 +17,7 @@
 
 mod identity;
 mod lifecycle;
+mod result;
 mod store;
 pub mod supervisor;
 
@@ -27,4 +28,7 @@ pub use lifecycle::{
     Change, Cursor, InvalidTransition, Observation, Outcome, Revision, Snapshot, State,
 };
 pub use norte_core::Usage;
+pub use result::{
+    EncodedResult, ResultContract, ResultLifetime, ResultReadScope, RetainedStatus, RetentionPolicy,
+};
 pub use store::{Admission, Store, StoreError, Stored, Submission, recover};

@@ -153,7 +153,10 @@ pub(super) fn normalize(
 }
 // Inference payloads cannot consume the two lifecycle positions needed
 // for Start and the terminal observation. They remain available at limits.
-pub(super) fn prepare(record: &Record, change: Change) -> ResultOf<(Change, usize, usize)> {
+pub(super) fn prepare<'a>(
+    record: &Record,
+    change: Change<'a>,
+) -> ResultOf<(Change<'a>, usize, usize)> {
     let Change::Observe(event) = change else {
         return Ok((change, record.native_bytes, record.native_count));
     };

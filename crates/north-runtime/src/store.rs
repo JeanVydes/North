@@ -3,8 +3,8 @@
 use std::{error::Error, future::Future, num::NonZeroUsize};
 
 use crate::{
-    Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision, SessionId,
-    Snapshot,
+    Change, Cursor, ExecutionId, Fingerprint, InvalidInput, Observation, Owner, RequestKey,
+    RetentionPolicy, Revision, SessionId, Snapshot,
 };
 
 /// Host request commitment. The prompt stays with the single dispatch owner;
@@ -15,6 +15,7 @@ pub struct Submission {
     key: RequestKey,
     fingerprint: Fingerprint,
     execution: ExecutionId,
+    retention: Option<RetentionPolicy>,
 }
 
 impl Submission {
@@ -31,7 +32,27 @@ impl Submission {
             key,
             fingerprint,
             execution,
+            retention: None,
         }
+    }
+
+    /// Result policy included in authoritative receipt equality, when present.
+    #[must_use]
+    pub const fn retention(&self) -> Option<&RetentionPolicy> {
+        self.retention.as_ref()
+    }
+
+    /// Request pre-effect reservation for a behavior’s exact retained result.
+    /// A session must opt into release of its body on Close.
+    ///
+    /// # Errors
+    /// Rejects a lifetime that does not match this submission's session scope.
+    pub fn with_retention(mut self, policy: RetentionPolicy) -> Result<Self, InvalidInput> {
+        if policy.lifetime().is_sessioned() != self.session.is_some() {
+            return Err(InvalidInput::ResultScope);
+        }
+        self.retention = Some(policy);
+        Ok(self)
     }
 
     /// Optional grouping. Embedded execution does not require a session.
@@ -72,6 +93,9 @@ pub enum Admission {
 /// Persistence failures retain the original backend error as a typed source.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError<E> {
+    /// This store or profile does not implement the requested result guarantee.
+    #[error("unsupported retention")]
+    Unsupported,
     /// Record does not exist or is outside the caller's active scope.
     #[error("record unavailable")]
     Missing,
@@ -104,6 +128,20 @@ pub type Stored<T, E> = Result<T, StoreError<E>>;
 pub trait Store {
     /// Typed operational cause, never a formatted substitute.
     type Error: Error + Send + Sync + 'static;
+
+    /// Opt in only when this instance checks replay, reserves before Fresh and atomically settles.
+    fn check_result_support(&self) -> Stored<(), Self::Error> {
+        Err(StoreError::Unsupported)
+    }
+
+    /// Read only under a live grant for the exact scope, checking expiry at disclosure.
+    /// This cannot authorize admission/cancellation or recall an already delivered copy.
+    fn read_retained(
+        &self,
+        _scope: &crate::ResultReadScope,
+    ) -> impl Future<Output = Stored<crate::RetainedStatus, Self::Error>> + Send {
+        std::future::ready(Err(StoreError::Unsupported))
+    }
 
     /// Return the original open session on exact replay.
     ///
@@ -194,7 +232,7 @@ pub trait Store {
         owner: &Owner,
         execution: &ExecutionId,
         expected: Revision,
-        change: Change,
+        change: Change<'_>,
     ) -> impl Future<Output = Stored<Snapshot, Self::Error>> + Send;
 
     /// Atomically request cancellation against the current scoped state.

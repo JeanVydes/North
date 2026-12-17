@@ -11,9 +11,12 @@ pub enum InvalidInput {
     /// The persisted revision, observation cursor and lifecycle disagree.
     #[error("incoherent execution snapshot")]
     Snapshot,
+    /// The result retention lifetime and session scope disagree.
+    #[error("result lifetime incompatible with session scope")]
+    ResultScope,
 }
 
-fn identity(value: &str) -> Result<(), InvalidInput> {
+pub(crate) fn identity(value: &str) -> Result<(), InvalidInput> {
     if value.is_empty()
         || value.len() > 256
         || value.chars().any(|c| c.is_control() || c.is_whitespace())
