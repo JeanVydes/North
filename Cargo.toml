@@ -13,12 +13,12 @@ north-runtime = { path = "crates/north-runtime", version = "=0.1.0" }
 norte = { git = "https://github.com/JeanVydes/Norte", rev = "7584316a65c814069133d32b1793a7ea048e1191", version = "=0.1.0", default-features = false, features = ["openai"] }
 norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "7584316a65c814069133d32b1793a7ea048e1191", version = "=0.1.0", default-features = false }
 icr = { git = "https://github.com/JeanVydes/ICR", rev = "3b3dbeb19b0807022fedfea9d08dab0c4a49fffe", version = "=0.1.0" }
-raep-client = { git = "https://github.com/JeanVydes/RAEP", rev = "666c7e07b2dfebaeeb3f2cefde3b19824d89a81e", version = "=0.2.0" }
-raep-http = { git = "https://github.com/JeanVydes/RAEP", rev = "666c7e07b2dfebaeeb3f2cefde3b19824d89a81e", version = "=0.2.0" }
-raep-net = { git = "https://github.com/JeanVydes/RAEP", rev = "666c7e07b2dfebaeeb3f2cefde3b19824d89a81e", version = "=0.2.0" }
-raep-ports = { git = "https://github.com/JeanVydes/RAEP", rev = "666c7e07b2dfebaeeb3f2cefde3b19824d89a81e", version = "=0.2.0" }
-raep-server = { git = "https://github.com/JeanVydes/RAEP", rev = "666c7e07b2dfebaeeb3f2cefde3b19824d89a81e", version = "=0.2.0" }
-raep-types = { git = "https://github.com/JeanVydes/RAEP", rev = "666c7e07b2dfebaeeb3f2cefde3b19824d89a81e", version = "=0.2.0" }
+raep-client = { git = "https://github.com/JeanVydes/RAEP", rev = "37feed294983c21a8016e57a2e70ed1fd37ae5d6", version = "=0.2.0" }
+raep-http = { git = "https://github.com/JeanVydes/RAEP", rev = "37feed294983c21a8016e57a2e70ed1fd37ae5d6", version = "=0.2.0" }
+raep-net = { git = "https://github.com/JeanVydes/RAEP", rev = "37feed294983c21a8016e57a2e70ed1fd37ae5d6", version = "=0.2.0" }
+raep-ports = { git = "https://github.com/JeanVydes/RAEP", rev = "37feed294983c21a8016e57a2e70ed1fd37ae5d6", version = "=0.2.0" }
+raep-server = { git = "https://github.com/JeanVydes/RAEP", rev = "37feed294983c21a8016e57a2e70ed1fd37ae5d6", version = "=0.2.0" }
+raep-types = { git = "https://github.com/JeanVydes/RAEP", rev = "37feed294983c21a8016e57a2e70ed1fd37ae5d6", version = "=0.2.0" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
