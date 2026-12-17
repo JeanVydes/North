@@ -105,7 +105,7 @@ impl Tables {
         };
         let limits = self.result_limits.as_ref().ok_or(StoreError::Unsupported)?;
         let mut total = 0usize;
-        let mut owned = 0usize;
+        let mut charged_to_owner = 0usize;
         let now = Instant::now();
         // Receipts are already bounded. Read each authoritative record at most
         // once for reservation accounting; there is no second quota index.
@@ -121,14 +121,16 @@ impl Tables {
             };
             total = total.checked_add(bytes).ok_or(StoreError::Limit)?;
             if &record.owner == owner {
-                owned = owned.checked_add(bytes).ok_or(StoreError::Limit)?;
+                charged_to_owner = charged_to_owner
+                    .checked_add(bytes)
+                    .ok_or(StoreError::Limit)?;
             }
         }
         let requested = policy.max_bytes().get();
         if total
             .checked_add(requested)
             .is_none_or(|n| n > limits.total.get())
-            || owned
+            || charged_to_owner
                 .checked_add(requested)
                 .is_none_or(|n| n > limits.owner.get())
         {

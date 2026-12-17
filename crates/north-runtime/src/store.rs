@@ -7,8 +7,7 @@ use crate::{
     RetentionPolicy, Revision, SessionId, Snapshot,
 };
 
-/// Host request commitment. The prompt stays with the single dispatch owner;
-/// a fingerprint must include the validated binding and exact input.
+/// Commits to the exact input and validated binding; its prompt stays with the sole dispatcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Submission {
     session: Option<SessionId>,
@@ -122,14 +121,16 @@ pub type Stored<T, E> = Result<T, StoreError<E>>;
 /// non-commit; retain resource ownership for work that can continue afterward.
 /// Never run external effects in a transaction or expose this port to extensions.
 ///
-/// Mutations check scope, preconditions and capacity atomically. Rejecting
-/// an invalid request leaves all prior state intact. A backend failure is not
-/// proof that the transaction did not commit; reconcile without resending.
+/// A rejected mutation does not commit its requested transition; scope, preconditions and capacity are atomic.
+/// A backend error does not prove non-commit. Reconcile without resending.
 pub trait Store {
     /// Typed operational cause, never a formatted substitute.
     type Error: Error + Send + Sync + 'static;
 
-    /// Opt in only when this instance checks replay, reserves before Fresh and atomically settles.
+    /// Check support for replay, reservation before Fresh and atomic settlement, not read authority.
+    ///
+    /// # Errors
+    /// Defaults to [`StoreError::Unsupported`]; an override must propagate failures checking support.
     fn check_result_support(&self) -> Stored<(), Self::Error> {
         Err(StoreError::Unsupported)
     }
@@ -276,8 +277,7 @@ pub trait Store {
     ) -> impl Future<Output = Stored<Vec<(ExecutionId, Snapshot)>, Self::Error>> + Send;
 }
 
-/// Close abandoned reservations without interpreting pending intent as a
-/// decision to re-send. Only call under exclusive ownership before admission.
+/// Reconcile abandoned reservations under exclusive ownership before admission; never resend.
 ///
 /// # Errors
 /// Stops on the first failed CAS or inconsistent record. Each earlier CAS

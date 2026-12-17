@@ -11,7 +11,6 @@ use north_runtime::{
 use north_store_memory::Memory;
 use std::{
     error::Error,
-    io::Write,
     num::{NonZeroU32, NonZeroU64, NonZeroUsize},
     sync::{
         Arc,
@@ -47,10 +46,10 @@ fn request(key: &str, proposed: &str, session: Option<SessionId>) -> ResultOf<Su
     ))
 }
 
-fn utf8(value: Vec<u8>, slice: &mut [u8]) -> std::io::Result<usize> {
-    let mut sink = slice;
-    sink.write_all(&value)?;
-    Ok(value.len())
+fn utf8(value: Vec<u8>, mut slice: &mut [u8]) -> std::io::Result<usize> {
+    let size = value.len();
+    std::io::copy(&mut std::io::Cursor::new(value), &mut slice)?;
+    Ok(size)
 }
 
 fn retained(
