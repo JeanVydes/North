@@ -21,6 +21,8 @@ const CONFIG_LIMIT: u64 = 64 * 1024;
 pub(crate) enum ConfigError {
     #[error("configuration I/O failed")]
     Io,
+    #[error("invalid RAEP limits: {0}")]
+    Protocol(#[from] raep_server::ConfigError),
     #[error("expected a bounded typed configuration")]
     Format,
     #[error("binding, owner or resource limit is invalid")]
@@ -39,6 +41,8 @@ pub(crate) enum ConfigError {
 struct Settings {
     daemon: DaemonSettings,
     supervisor: SupervisorSettings,
+    #[serde(default)]
+    raep: crate::wire::Limits,
     provider: ProviderConfig,
     #[serde(default)]
     storage: StorageSettings,
@@ -107,6 +111,7 @@ impl RuntimeSettings {
 
 pub(crate) struct Instance {
     pub(crate) runtime: RuntimeSettings,
+    pub(crate) protocol: raep_server::ServerConfig,
     #[cfg(feature = "stock-sqlite")]
     pub(crate) database: Option<PathBuf>,
     pub(crate) provider: ProviderConfig,
@@ -117,9 +122,11 @@ impl Instance {
         let Settings {
             daemon,
             supervisor,
+            raep,
             provider,
             storage,
         } = read_settings(File::open(path).map_err(|_| ConfigError::Io)?)?;
+        let protocol = raep.resolve()?;
         #[cfg(not(feature = "stock-sqlite"))]
         if let StorageSettings::Sqlite { path } = storage {
             validate_absolute_path(&path)?;
@@ -143,6 +150,7 @@ impl Instance {
         runtime.validate()?;
         Ok(Self {
             runtime,
+            protocol,
             #[cfg(feature = "stock-sqlite")]
             database,
             provider,
