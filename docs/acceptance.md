@@ -61,8 +61,11 @@ after failed Start or shutdown before Start. Missing, duplicate, or invalid
 Finish sequences cannot turn into a successful execution. Memory makes
 no restart promise.
 
-`python3 tests/first_inference.py` and `--binding-selection` drive the same supervisor
-inside the daemon with SQLite and the real Norte SDK against an SSE fixture.
+`python3 tests/first_inference.py` drives the ICR-backed supervisor inside
+the daemon with SQLite and the real Norte SDK against an SSE fixture.
+`python3 tests/first_inference.py --binding-selection` exercises per-execution
+binding selection through the real CLI and daemon using Memory; it does not
+establish restart behavior.
 `--usage-recovery` holds the stream open after Finish and a committed rich
 usage report, kills the daemon, and reopens the same SQLite file. The native
 report survives unchanged, the original execution is indeterminate, and
