@@ -152,7 +152,7 @@ deployment = "openai-bearer"
 [provider.bindings.mixed.declared]
 provider = "local"
 "#,
-            "required claim is disputed",
+            "required knowledge is absent",
         ),
         (
             r#"[provider.deployments.absent]

@@ -134,11 +134,14 @@ fn incompatible_guaranteed(
 fn continuation_guaranteed(adapter: Adapter, strategy: icr::records::Strategy) -> bool {
     use icr::records::Strategy;
     match (adapter, strategy) {
-        (_, Strategy::FullMessages) | (Adapter::Responses, Strategy::StoredResponseId) => true,
-        (
-            Adapter::Chat | Adapter::Responses,
-            Strategy::StoredResponseId | Strategy::StatelessEncryptedItems,
-        ) => false,
+        // Both adapters send the full message list on the executed path.
+        (_, Strategy::FullMessages) => true,
+        // Responses expresses prior turns and encrypted reasoning items as
+        // input items; chat has no equivalent representation.
+        (Adapter::Responses, Strategy::StoredResponseId | Strategy::StatelessEncryptedItems) => {
+            true
+        }
+        (Adapter::Chat, Strategy::StoredResponseId | Strategy::StatelessEncryptedItems) => false,
         // Strategies with no demonstrated executable mechanism are rejected
         // when a contract requires them, never silently ignored.
         _ => false,

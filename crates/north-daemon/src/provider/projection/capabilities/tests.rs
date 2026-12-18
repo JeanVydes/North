@@ -187,8 +187,15 @@ fn continuation_guarantees_belong_to_the_selected_adapter() {
             strategy: Strategy::StatelessEncryptedItems,
         }),
     );
+    assert!(encrypted.is_ok());
+    let encrypted_chat = run_facts(
+        Adapter::Chat,
+        known_fact(OperationFact::Continuation {
+            strategy: Strategy::StatelessEncryptedItems,
+        }),
+    );
     assert!(matches!(
-        encrypted,
+        encrypted_chat,
         Err(ProviderError::Evidence(EvidenceError::Unsupported))
     ));
     let full = run_facts(
