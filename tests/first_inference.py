@@ -139,14 +139,24 @@ def provider_config(port):
             "authentication": {"scheme": "bearer"},
             "credential_env": CREDENTIAL_ENV,
         }},
-        "bindings": {"text": {
-            "offering": "openai/gpt-6.3-astra",
-            "surface": "openai/chat-completions",
-            "deployment": "upstream",
-            "conditions": {"execution": [{"mode": "stream"}],
-                           "validity": {"start": "2020-01-01T00:00:00Z",
-                                        "end": "2030-01-01T00:00:00Z"}},
-        }},
+        "bindings": {
+            "text": {
+                "offering": "openai/gpt-6.3-astra",
+                "surface": "openai/chat-completions",
+                "deployment": "upstream",
+                "conditions": {"execution": [{"mode": "stream"}],
+                               "validity": {"start": "2020-01-01T00:00:00Z",
+                                            "end": "2030-01-01T00:00:00Z"}},
+            },
+            "second-model": {
+                "offering": "openai/gpt-6.2-astra",
+                "surface": "openai/chat-completions",
+                "deployment": "upstream",
+                "conditions": {"execution": [{"mode": "stream"}],
+                               "validity": {"start": "2020-01-01T00:00:00Z",
+                                            "end": "2030-01-01T00:00:00Z"}},
+            },
+        },
     }
 
 
@@ -477,8 +487,52 @@ def immediately_term_ready_daemon(target, root, settings, env):
     print("PASS: immediate SIGTERM after readiness exits cleanly")
 
 
+def verify_binding_selection(target, root, settings, env):
+    logs = root / "stderr-selection"
+    with logs.open("w") as log:
+        process = subprocess.Popen(
+            [target / "north", "service", "run", "--config", settings],
+            cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=log,
+        )
+        try:
+            origin = await_ready(process, logs)
+            ProviderPeer.release.set()
+
+            def prompt(*extra):
+                return subprocess.run(
+                    [target / "north", "prompt", "--endpoint", origin,
+                     "--token-env", "NORTH_DAEMON_TOKEN", *extra, "orientation"],
+                    cwd=root, env=env, capture_output=True, timeout=15)
+
+            default = prompt()
+            assert default.returncode == 0, default.stderr
+            assert default.stdout.decode() == "café 🧭"
+            first = ProviderPeer.calls.get_nowait()
+            assert first[2]["model"] == "gpt-6.3-astra", first
+            selected = prompt("--binding", "second-model")
+            assert selected.returncode == 0, selected.stderr
+            assert selected.stdout.decode() == "café 🧭"
+            second = ProviderPeer.calls.get_nowait()
+            assert second[2]["model"] == "gpt-6.2-astra", second
+            rejected = prompt("--binding", "absent")
+            assert rejected.returncode != 0, "unknown binding alias was admitted"
+            assert ProviderPeer.calls.empty(), "rejected selection reached inference"
+        finally:
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                    raise
+        assert process.returncode == 0, "daemon did not shut down cleanly"
+    print("PASS: per-execution binding selection through the real CLI and daemon")
+
+
 def verify(target, usage_recovery=False, fault_then_ok=False,
-           live_reconnect=False, ready_shutdown=False, memory=False, no_sql=False):
+           live_reconnect=False, ready_shutdown=False, memory=False, no_sql=False,
+           binding_selection=False):
     handler = UsagePeer if usage_recovery else ProviderPeer
     peer = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server = threading.Thread(target=peer.serve_forever, daemon=True)
@@ -526,6 +580,9 @@ def verify(target, usage_recovery=False, fault_then_ok=False,
             if ready_shutdown:
                 immediately_term_ready_daemon(target, root, settings, env)
                 assert handler.calls.empty(), "shutdown dispatched inference"
+                return
+            if binding_selection:
+                verify_binding_selection(target, root, settings, env)
                 return
             invalid = config | {"provider": config["provider"] | {
                 "bindings": {"text": config["provider"]["bindings"]["text"]
@@ -672,10 +729,12 @@ if __name__ == "__main__":
     mode.add_argument("--fault-then-ok", action="store_true")
     mode.add_argument("--live-reconnect", action="store_true")
     mode.add_argument("--ready-shutdown", action="store_true")
+    mode.add_argument("--binding-selection", action="store_true")
     args = parser.parse_args()
     if args.experimental_http_metrics:
         experimental_http_metrics()
         raise SystemExit(0)
     verify(args.target.resolve(), args.usage_recovery, args.fault_then_ok,
-           args.live_reconnect, args.ready_shutdown, args.memory or args.memory_no_sql,
-           args.memory_no_sql)
+           args.live_reconnect, args.ready_shutdown,
+           args.memory or args.memory_no_sql or args.binding_selection,
+           args.memory_no_sql, args.binding_selection)

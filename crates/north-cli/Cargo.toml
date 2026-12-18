@@ -13,6 +13,7 @@ path = "src/main.rs"
 raep-client.workspace = true
 raep-net.workspace = true
 raep-types.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

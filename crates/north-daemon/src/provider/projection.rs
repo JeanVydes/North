@@ -2,7 +2,7 @@
 
 use super::{
     ProviderError,
-    evidence::{EvidenceError, established, known},
+    evidence::{EvidenceError, known},
     wire::Adapter,
 };
 use icr::{
@@ -39,16 +39,21 @@ fn dialect(
     adapter: Adapter,
     now: Timestamp,
 ) -> Result<Quirks, EvidenceError> {
-    let generation = native.generation.as_ref().ok_or(EvidenceError::Unknown)?;
     let dialect =
         effective_for(&native.quirks, scope, &now).map_err(|_| EvidenceError::Ambiguous)?;
+    let Some(generation) = native.generation.as_ref() else {
+        if dialect.iter().any(|value| !adapter.supports(value)) {
+            return Err(EvidenceError::Unsupported);
+        }
+        return Ok(dialect);
+    };
     for fact in [
-        Some(Quirk::StreamFraming(*established(
-            &generation.streaming.framing,
-        )?)),
-        Some(Quirk::StreamTermination(*established(
-            &generation.streaming.termination,
-        )?)),
+        known(&generation.streaming.framing)?
+            .copied()
+            .map(Quirk::StreamFraming),
+        known(&generation.streaming.termination)?
+            .copied()
+            .map(Quirk::StreamTermination),
         known(&generation.streaming.usage)?
             .copied()
             .map(Quirk::StreamUsageMode),
@@ -95,16 +100,23 @@ fn declared(
     let mut params = GenerationSupport::builder();
     // This composition exposes text I/O only. Other modalities are not negated
     // facts; they simply are not granted by this host's generation profile.
-    for modalities in [&generation.input, &generation.output] {
-        if !*established(
-            modalities
-                .get(&Modality::Text)
-                .ok_or(EvidenceError::Unknown)?,
-        )? {
-            return Err(EvidenceError::Unsupported);
+    // Established-false is a real refusal; absent knowledge is left absent so
+    // an authorized declaration can complete exactly that property.
+    for (side, modalities) in [&generation.input, &generation.output].iter().enumerate() {
+        match modalities.get(&Modality::Text) {
+            Some(text) if known(text)? == Some(&false) => {
+                return Err(EvidenceError::Unsupported);
+            }
+            Some(_) => {
+                caps = if side == 0 {
+                    caps.input(Modality::Text)
+                } else {
+                    caps.output(Modality::Text)
+                };
+            }
+            None => {}
         }
     }
-    caps = caps.input(Modality::Text).output(Modality::Text);
     if known(&generation.tools.calling)? == Some(&true) {
         caps = caps.tool_kind(ToolKind::Function);
         params = params.supported(SupportedParam::Tools);
@@ -129,14 +141,18 @@ fn declared(
 }
 
 fn capabilities(native: &ResolvedContract) -> Result<GenerationCapabilities, ProviderError> {
-    let generation = native.generation.as_ref().ok_or(EvidenceError::Unknown)?;
-    let info = native
-        .operation_description
-        .as_ref()
-        .ok_or(EvidenceError::Unknown)?;
+    let Some(generation) = native.generation.as_ref() else {
+        return Ok(GenerationCapabilities::builder().build()?);
+    };
     let (mut caps, mut params) = declared(generation)?;
     let mut reasoning = Reasoning::builder();
-    for assertion in info.facts.values() {
+    let empty: std::collections::BTreeMap<String, icr::knowledge::Knowledge<OperationFact>> =
+        std::collections::BTreeMap::new();
+    let facts = native
+        .operation_description
+        .as_ref()
+        .map_or(&empty, |info| &info.facts);
+    for assertion in facts.values() {
         let Some(fact) = known(assertion)? else {
             continue;
         };

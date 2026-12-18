@@ -12,7 +12,7 @@ use authority::Deployment;
 use evidence::{EvidenceError, Origin, Selection, Selector, Source, current, established, known};
 use icr::Registry;
 use norte::{
-    GenerationCapabilities, InferenceOperation,
+    GenerationCapabilities, GenerationSupport, InferenceOperation, Modality,
     http::{
         HttpClient, HttpTransport, Quirks, ServiceBinding, TransportPolicy, VendorProfile,
         vendor::{PresetRoute, WirePreset},
@@ -151,40 +151,166 @@ fn reconcile(
     adapter: Adapter,
     now: jiff::Timestamp,
 ) -> Result<(GenerationCapabilities, Quirks), ProviderError> {
-    match &selected.origin {
+    let (caps, quirks) = match &selected.origin {
         Origin::Registry {
             contract, declared, ..
-        } => match (
-            projection::project(contract, &selected.scope, adapter, now),
-            declared,
-        ) {
-            (Ok((caps, quirks)), Some(declared)) => {
-                if declared
-                    .capabilities
-                    .as_ref()
-                    .is_some_and(|value| value != &caps)
-                {
-                    return Err(EvidenceError::Disputed.into());
-                }
-                Ok((caps, merge_quirks(quirks, &declared.quirks)?))
-            }
-            (Ok(pair), None) => Ok(pair),
-            (Err(ProviderError::Evidence(EvidenceError::Unknown)), Some(declared)) => {
-                let caps = declared
-                    .capabilities
-                    .clone()
-                    .ok_or(EvidenceError::Unknown)?;
-                Ok((caps, declared.quirks.clone()))
-            }
-            (Err(error), _) => Err(error),
-        },
-        Origin::Declared(declared) => Ok((
+        } => {
+            let (caps, quirks) = projection::project(contract, &selected.scope, adapter, now)?;
+            let caps = match declared
+                .as_ref()
+                .and_then(|value| value.capabilities.as_ref())
+            {
+                Some(declared_caps) => merge_caps(&caps, declared_caps)?,
+                None => caps,
+            };
+            let quirks = match declared {
+                Some(declared) => merge_quirks(quirks, &declared.quirks)?,
+                None => quirks,
+            };
+            (caps, quirks)
+        }
+        Origin::Declared(declared) => (
             declared
                 .capabilities
                 .clone()
                 .ok_or(EvidenceError::Unknown)?,
             declared.quirks.clone(),
-        )),
+        ),
+    };
+    require_text(&caps)?;
+    if quirks.iter().any(|value| !adapter.supports(value)) {
+        return Err(EvidenceError::Unsupported.into());
+    }
+    Ok((caps, quirks))
+}
+
+/// This host's generation profile is text I/O; a composition without established
+/// text on both sides is not materializable here.
+fn require_text(caps: &GenerationCapabilities) -> Result<(), EvidenceError> {
+    let modalities = caps.modalities();
+    let has_text = modalities.input().contains_key(&Modality::Text)
+        && modalities.output().contains(&Modality::Text);
+    if has_text {
+        Ok(())
+    } else {
+        Err(EvidenceError::Unsupported)
+    }
+}
+
+/// Per-property precedence: an empty projected property is absent knowledge and
+/// may be completed by the declaration; two different established values are a
+/// contradiction, never an override.
+fn merge_caps(
+    projected: &GenerationCapabilities,
+    declared: &GenerationCapabilities,
+) -> Result<GenerationCapabilities, EvidenceError> {
+    let mut caps = GenerationCapabilities::builder();
+    for side in [projected, declared] {
+        let modalities = side.modalities();
+        let foreign = modalities
+            .input()
+            .keys()
+            .chain(modalities.output())
+            .any(|modality| *modality != Modality::Text);
+        if foreign {
+            return Err(EvidenceError::Unsupported);
+        }
+    }
+    let projected_input = projected.modalities().input().get(&Modality::Text);
+    let declared_input = declared.modalities().input().get(&Modality::Text);
+    if let Some(limits) = projected_input.or(declared_input) {
+        caps = caps.input_limits(Modality::Text, limits.clone());
+    }
+    let projected_out = projected.modalities().output().contains(&Modality::Text);
+    let declared_out = declared.modalities().output().contains(&Modality::Text);
+    if projected_out || declared_out {
+        caps = caps.output(Modality::Text);
+    }
+    let generation = fill_set(
+        projected.generation().supported(),
+        declared.generation().supported(),
+    )?;
+    let complete = if projected.generation().supported().is_empty() {
+        declared.generation().is_complete()
+    } else {
+        projected.generation().is_complete()
+    };
+    let reasoning = {
+        let empty = |value: &norte::Reasoning| {
+            !value.supported()
+                && !value.can_disable()
+                && value.efforts().is_empty()
+                && !value.supports_budget()
+                && value.max_budget().is_none()
+        };
+        match (empty(projected.reasoning()), empty(declared.reasoning())) {
+            (true, _) => declared.reasoning().clone(),
+            (false, true) => projected.reasoning().clone(),
+            (false, false) if projected.reasoning() == declared.reasoning() => {
+                projected.reasoning().clone()
+            }
+            _ => return Err(EvidenceError::Disputed),
+        }
+    };
+    caps = caps
+        .generation(
+            GenerationSupport::builder()
+                .supported_parameters(generation.iter().copied())
+                .complete(complete)
+                .build(),
+        )
+        .reasoning(reasoning)
+        .tool_kinds(
+            fill_set(projected.tool_kinds(), declared.tool_kinds())?
+                .iter()
+                .copied(),
+        )
+        .features(
+            fill_set(projected.features(), declared.features())?
+                .iter()
+                .copied(),
+        )
+        .cache_mechanisms(
+            fill_set(projected.cache_mechanisms(), declared.cache_mechanisms())?
+                .iter()
+                .copied(),
+        );
+    if let Some(value) = fill_option(projected.streaming(), declared.streaming())? {
+        caps = caps.streaming(value);
+    }
+    if let Some(value) = fill_option(projected.max_context(), declared.max_context())? {
+        caps = caps.max_context(value);
+    }
+    if let Some(value) = fill_option(projected.max_output(), declared.max_output())? {
+        caps = caps.max_output(value);
+    }
+    for mode in fill_set(projected.structured_output(), declared.structured_output())? {
+        caps = caps.structured_output(*mode);
+    }
+    caps.build().map_err(|_| EvidenceError::Disputed)
+}
+
+fn fill_set<'a, T: PartialEq + Ord>(
+    projected: &'a std::collections::BTreeSet<T>,
+    declared: &'a std::collections::BTreeSet<T>,
+) -> Result<&'a std::collections::BTreeSet<T>, EvidenceError> {
+    if projected.is_empty() {
+        Ok(declared)
+    } else if declared.is_empty() || projected == declared {
+        Ok(projected)
+    } else {
+        Err(EvidenceError::Disputed)
+    }
+}
+
+fn fill_option<T: PartialEq + Copy>(
+    projected: Option<T>,
+    declared: Option<T>,
+) -> Result<Option<T>, EvidenceError> {
+    match (projected, declared) {
+        (Some(value), Some(other)) if value != other => Err(EvidenceError::Disputed),
+        (Some(value), _) => Ok(Some(value)),
+        (None, value) => Ok(value),
     }
 }
 

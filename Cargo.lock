@@ -9,7 +9,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3ca8d1551af9c10613a1d38022524dc2ea76206f87b36e9d273bbe8e3e8d05"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -1445,6 +1444,7 @@ dependencies = [
  "raep-client",
  "raep-net",
  "raep-types",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",
@@ -1865,7 +1865,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 [[package]]
 name = "raep-client"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=37feed294983c21a8016e57a2e70ed1fd37ae5d6#37feed294983c21a8016e57a2e70ed1fd37ae5d6"
+source = "git+https://github.com/JeanVydes/RAEP?rev=1c1a726df1727288040aaf95d78e38b585d216f8#1c1a726df1727288040aaf95d78e38b585d216f8"
 dependencies = [
  "raep-types",
  "serde_json",
@@ -1875,7 +1875,7 @@ dependencies = [
 [[package]]
 name = "raep-core"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=37feed294983c21a8016e57a2e70ed1fd37ae5d6#37feed294983c21a8016e57a2e70ed1fd37ae5d6"
+source = "git+https://github.com/JeanVydes/RAEP?rev=1c1a726df1727288040aaf95d78e38b585d216f8#1c1a726df1727288040aaf95d78e38b585d216f8"
 dependencies = [
  "raep-types",
  "serde",
@@ -1885,7 +1885,7 @@ dependencies = [
 [[package]]
 name = "raep-http"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=37feed294983c21a8016e57a2e70ed1fd37ae5d6#37feed294983c21a8016e57a2e70ed1fd37ae5d6"
+source = "git+https://github.com/JeanVydes/RAEP?rev=1c1a726df1727288040aaf95d78e38b585d216f8#1c1a726df1727288040aaf95d78e38b585d216f8"
 dependencies = [
  "axum",
  "futures-util",
@@ -1900,7 +1900,7 @@ dependencies = [
 [[package]]
 name = "raep-net"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=37feed294983c21a8016e57a2e70ed1fd37ae5d6#37feed294983c21a8016e57a2e70ed1fd37ae5d6"
+source = "git+https://github.com/JeanVydes/RAEP?rev=1c1a726df1727288040aaf95d78e38b585d216f8#1c1a726df1727288040aaf95d78e38b585d216f8"
 dependencies = [
  "bytes",
  "futures-util",
@@ -1917,7 +1917,7 @@ dependencies = [
 [[package]]
 name = "raep-ports"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=37feed294983c21a8016e57a2e70ed1fd37ae5d6#37feed294983c21a8016e57a2e70ed1fd37ae5d6"
+source = "git+https://github.com/JeanVydes/RAEP?rev=1c1a726df1727288040aaf95d78e38b585d216f8#1c1a726df1727288040aaf95d78e38b585d216f8"
 dependencies = [
  "raep-core",
  "raep-types",
@@ -1929,7 +1929,7 @@ dependencies = [
 [[package]]
 name = "raep-server"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=37feed294983c21a8016e57a2e70ed1fd37ae5d6#37feed294983c21a8016e57a2e70ed1fd37ae5d6"
+source = "git+https://github.com/JeanVydes/RAEP?rev=1c1a726df1727288040aaf95d78e38b585d216f8#1c1a726df1727288040aaf95d78e38b585d216f8"
 dependencies = [
  "jsonschema",
  "raep-core",
@@ -1948,7 +1948,7 @@ dependencies = [
 [[package]]
 name = "raep-transport"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=37feed294983c21a8016e57a2e70ed1fd37ae5d6#37feed294983c21a8016e57a2e70ed1fd37ae5d6"
+source = "git+https://github.com/JeanVydes/RAEP?rev=1c1a726df1727288040aaf95d78e38b585d216f8#1c1a726df1727288040aaf95d78e38b585d216f8"
 dependencies = [
  "raep-types",
  "serde_json",
@@ -1958,7 +1958,7 @@ dependencies = [
 [[package]]
 name = "raep-types"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=37feed294983c21a8016e57a2e70ed1fd37ae5d6#37feed294983c21a8016e57a2e70ed1fd37ae5d6"
+source = "git+https://github.com/JeanVydes/RAEP?rev=1c1a726df1727288040aaf95d78e38b585d216f8#1c1a726df1727288040aaf95d78e38b585d216f8"
 dependencies = [
  "schemars",
  "serde",
@@ -2822,7 +2822,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

@@ -233,8 +233,15 @@ async fn cleanup_classifies_reached_failures_without_resubmitting() -> Result<()
     ] {
         let carrier = peer(fault);
         let calls = Arc::clone(&carrier.calls);
-        let exchange =
-            execute(carrier, CommandKind::Prompt("task".into()), &mut Vec::new()).await?;
+        let exchange = execute(
+            carrier,
+            CommandKind::Prompt {
+                text: "task".into(),
+                binding: None,
+            },
+            &mut Vec::new(),
+        )
+        .await?;
         let (result, report) = exchange.finish(deadline()).await;
         result?;
         assert_eq!(
@@ -250,14 +257,30 @@ async fn cleanup_classifies_reached_failures_without_resubmitting() -> Result<()
 async fn pre_delivery_error_is_not_replaced_by_close_error() -> Result<(), Error<io::Error>> {
     let carrier = peer(Fault::Cancelled);
     let calls = Arc::clone(&carrier.calls);
-    let exchange = execute(carrier, CommandKind::Prompt("task".into()), &mut Vec::new()).await?;
+    let exchange = execute(
+        carrier,
+        CommandKind::Prompt {
+            text: "task".into(),
+            binding: None,
+        },
+        &mut Vec::new(),
+    )
+    .await?;
     let (result, report) = exchange.finish(deadline()).await;
     assert!(matches!(result, Err(Error::Cancelled)));
     assert_eq!(report.close, Some(Cause::Transport));
     assert_eq!(calls.snapshot(), [1, 1, 1, 1]);
     let carrier = peer(Fault::MissingTerminal);
     let calls = Arc::clone(&carrier.calls);
-    let exchange = execute(carrier, CommandKind::Prompt("task".into()), &mut Vec::new()).await?;
+    let exchange = execute(
+        carrier,
+        CommandKind::Prompt {
+            text: "task".into(),
+            binding: None,
+        },
+        &mut Vec::new(),
+    )
+    .await?;
     let (result, _) = exchange.finish(deadline()).await;
     assert!(matches!(result, Err(Error::EndOfStream)));
     // EOF retired the carrier; neither another effect nor Close was written.

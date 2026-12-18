@@ -97,6 +97,13 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
         host.clone(),
         operations,
     );
+    let runtime = if host.text.is_some() {
+        let name = raep_types::ExtensionName::new(selection::EXTENSION)
+            .map_err(|_| WireError::Adapter("invalid extension name"))?;
+        runtime.with_extension_offer(name)
+    } else {
+        runtime
+    };
     let server = ProtocolServer::with_runtime(config, runtime)?;
     let state =
         raep_http::shared_state(server, access.clone(), access, 8).map_err(WireError::Adapter)?;

@@ -13,7 +13,7 @@ use std::{
 use thiserror::Error;
 use tokio::time::{Instant, timeout_at};
 
-const USAGE: &str = "Usage: north discover --endpoint <http[s]://host:port> --token-env <NAME>\n       north prompt --endpoint <http[s]://host:port> --token-env <NAME> <text>\n       north invoke --endpoint <http[s]://host:port> --token-env <NAME> <name> <version> <json>\n       north service run --config <path>";
+const USAGE: &str = "Usage: north discover --endpoint <http[s]://host:port> --token-env <NAME>\n       north prompt --endpoint <http[s]://host:port> --token-env <NAME> [--binding <alias>] <text>\n       north invoke --endpoint <http[s]://host:port> --token-env <NAME> <name> <version> <json>\n       north service run --config <path>";
 const MAX_PROMPT_BYTES: usize = 64 * 1024;
 const DEADLINE: Duration = Duration::from_secs(120);
 
@@ -37,7 +37,10 @@ enum Error {
 
 enum CommandKind {
     Discover,
-    Prompt(String),
+    Prompt {
+        text: String,
+        binding: Option<String>,
+    },
     Invoke(Box<raep_types::OperationContractId>, String),
 }
 
@@ -64,13 +67,22 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Error> {
         {
             let command = match rest {
                 [] if verb == "discover" => CommandKind::Discover,
-                [input] if verb == "prompt" => CommandKind::Prompt(
-                    input
-                        .to_str()
-                        .filter(|s| !s.trim().is_empty() && s.len() <= MAX_PROMPT_BYTES)
-                        .ok_or(Error::Prompt)?
-                        .to_owned(),
-                ),
+                [input] if verb == "prompt" => CommandKind::Prompt {
+                    text: prompt_text(input)?,
+                    binding: None,
+                },
+                [flag, alias, input] if verb == "prompt" && flag == "--binding" => {
+                    CommandKind::Prompt {
+                        text: prompt_text(input)?,
+                        binding: Some(
+                            alias
+                                .to_str()
+                                .filter(|s| !s.is_empty() && s.len() <= 256)
+                                .ok_or(Error::Prompt)?
+                                .to_owned(),
+                        ),
+                    }
+                }
                 [name, version, input] if verb == "invoke" => {
                     let contract = raep_types::OperationContractId {
                         name: name
@@ -109,6 +121,14 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Error> {
         }
         _ => Err(Error::Arguments),
     }
+}
+
+fn prompt_text(input: &OsString) -> Result<String, Error> {
+    input
+        .to_str()
+        .filter(|s| !s.trim().is_empty() && s.len() <= MAX_PROMPT_BYTES)
+        .ok_or(Error::Prompt)
+        .map(ToOwned::to_owned)
 }
 
 fn valid_env(name: &str) -> bool {

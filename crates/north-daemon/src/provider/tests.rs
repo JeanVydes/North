@@ -405,3 +405,39 @@ async fn the_grant_admits_only_fields_covered_by_the_binding() {
     assert!(model.stream(cached).await.is_ok());
     assert!(seen.lock().expect("record lock").is_some());
 }
+
+#[test]
+fn declared_capabilities_complete_only_absent_properties() -> Result<(), Box<dyn Error>> {
+    use super::evidence::EvidenceError;
+    let text = GenerationCapabilities::builder()
+        .input(Modality::Text)
+        .output(Modality::Text)
+        .max_context(10)
+        .build()?;
+    let richer = GenerationCapabilities::builder()
+        .input(Modality::Text)
+        .output(Modality::Text)
+        .max_context(10)
+        .max_output(5)
+        .build()?;
+    let merged = super::merge_caps(&text, &richer)?;
+    assert_eq!(merged.max_context(), Some(10));
+    assert_eq!(merged.max_output(), Some(5));
+    let conflicting = GenerationCapabilities::builder()
+        .input(Modality::Text)
+        .output(Modality::Text)
+        .max_context(99)
+        .build()?;
+    assert!(matches!(
+        super::merge_caps(&text, &conflicting),
+        Err(EvidenceError::Disputed)
+    ));
+    let empty = GenerationCapabilities::builder().build()?;
+    assert!(matches!(
+        super::require_text(&empty),
+        Err(EvidenceError::Unsupported)
+    ));
+    let completed = super::merge_caps(&empty, &text)?;
+    super::require_text(&completed)?;
+    Ok(())
+}
