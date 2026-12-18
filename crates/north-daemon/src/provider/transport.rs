@@ -25,11 +25,14 @@ impl Egress {
 
     /// Scope, evidence and clock are properties of THIS new effect: not of an
     /// earlier admission, a receipt lookup, or a stream observation.
+    ///
+    /// The clock is read while the floor is held, so concurrent requests are
+    /// ordered by the lock rather than by when each read the clock.
     fn eligible(&self) -> bool {
-        let Ok(now) = current() else {
+        let Ok(mut observed) = self.observed.lock() else {
             return false;
         };
-        let Ok(mut observed) = self.observed.lock() else {
+        let Ok(now) = current() else {
             return false;
         };
         if observed.as_ref().is_some_and(|last| now < *last) {
