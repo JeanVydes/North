@@ -54,6 +54,7 @@ impl Effective<'_> {
             wire: self.wire,
             model: self.model,
             service: self.service,
+            destination: self.service,
             route: self.route,
             authority: self.authority,
             authentication: self.authentication,

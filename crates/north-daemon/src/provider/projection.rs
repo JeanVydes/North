@@ -30,6 +30,8 @@ pub(super) struct Negatives {
     pub(super) cache: std::collections::BTreeSet<CacheMechanism>,
     pub(super) params: std::collections::BTreeSet<SupportedParam>,
     pub(super) can_disable: bool,
+    pub(super) text_input: bool,
+    pub(super) text_output: bool,
 }
 
 pub(super) fn project(
@@ -61,6 +63,7 @@ pub(super) fn validate_against_facts(
     dialect: &Quirks,
     native: &ResolvedContract,
     declared: &Quirks,
+    removed: &Quirks,
 ) -> Result<(), EvidenceError> {
     let Some(generation) = native.generation.as_ref() else {
         return Ok(());
@@ -91,6 +94,12 @@ pub(super) fn validate_against_facts(
         let Some(fact) = fact else { continue };
         let category = quirk_category(&fact).ok_or(EvidenceError::Unsupported)?;
         if declared
+            .iter()
+            .any(|quirk| quirk_category(quirk) == Some(category))
+        {
+            continue;
+        }
+        if removed
             .iter()
             .any(|quirk| quirk_category(quirk) == Some(category))
         {

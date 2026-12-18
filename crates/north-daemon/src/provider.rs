@@ -11,11 +11,12 @@ mod transport;
 mod wire;
 
 use authority::Deployment;
-use evidence::{EvidenceError, Origin, Selection, Selector, Source, current, established, known};
+use evidence::{
+    Declared, EvidenceError, Origin, Selection, Selector, Source, current, established, known,
+};
 use icr::Registry;
 use norte::{
-    GenerationCapabilities, GenerationSupport, InferenceOperation, Modality, ModelId, ProviderId,
-    WireFamily,
+    GenerationCapabilities, InferenceOperation, Modality, ModelId, ProviderId, WireFamily,
     http::{
         HttpClient, HttpTransport, Quirks, ServiceBinding, TransportPolicy, VendorProfile,
         vendor::{PresetRoute, WirePreset},
@@ -111,11 +112,28 @@ fn materialize(
     if !is_service_route(&route) {
         return Err(EvidenceError::Unsupported.into());
     }
-    let base = match &selected.origin {
-        Origin::Registry { contract, .. } if selected.registry_identity_applies() => {
-            deployment.destination(established(&contract.base_url)?)?
+    let (service, base) = match &selected.origin {
+        Origin::Registry {
+            contract, declared, ..
+        } if selected.registry_identity_applies() => {
+            let evidenced = established(&contract.base_url)?;
+            let service = declared
+                .as_deref()
+                .and_then(Declared::base_url)
+                .unwrap_or(evidenced);
+            (service, deployment.destination(service)?)
         }
-        _ => deployment.destination(deployment.service())?,
+        Origin::Registry { declared, .. } => {
+            let service = declared
+                .as_deref()
+                .and_then(Declared::base_url)
+                .unwrap_or_else(|| deployment.service());
+            (service, deployment.destination(service)?)
+        }
+        Origin::Declared(declared) => {
+            let service = declared.base_url().unwrap_or_else(|| deployment.service());
+            (service, deployment.destination(service)?)
+        }
     };
     let routes = [PresetRoute::new(
         endpoint,
@@ -132,7 +150,8 @@ fn materialize(
         provider: &provider,
         wire: &wire,
         model: &model_id,
-        service: base,
+        service,
+        destination: base,
         route: &route,
         authority: deployment.authority.as_str(),
         authentication: &deployment.authentication,
@@ -168,6 +187,7 @@ struct ExecutableIdentity<'a> {
     wire: &'a WireFamily,
     model: &'a ModelId,
     service: &'a Url,
+    destination: &'a Url,
     route: &'a str,
     authority: &'a str,
     authentication: &'a norte::http::AuthRequirement,

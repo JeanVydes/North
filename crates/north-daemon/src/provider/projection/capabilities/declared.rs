@@ -31,7 +31,14 @@ pub(super) fn declared(
         let present = match modalities.get(&Modality::Text) {
             Some(entry) => match known(entry)? {
                 Some(&true) => true,
-                Some(&false) => return Err(EvidenceError::Unsupported),
+                Some(&false) => {
+                    if side == 0 {
+                        negatives.text_input = true;
+                    } else {
+                        negatives.text_output = true;
+                    }
+                    false
+                }
                 None => false,
             },
             None => false,

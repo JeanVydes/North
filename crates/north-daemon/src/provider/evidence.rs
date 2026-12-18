@@ -23,7 +23,7 @@ use norte::{Digest, ExecutionMode, InferenceOperation, OperationTransport};
 use serde::Deserialize;
 
 mod selection;
-pub(super) use selection::{Declared, Origin, Selection};
+pub(super) use selection::{Declared, Origin, PartialCapabilities, Selection};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use thiserror::Error;
 

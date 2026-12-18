@@ -3,8 +3,13 @@
 use super::EvidenceError;
 use icr::{ResolvedContract, knowledge::Applicability};
 use jiff::Timestamp;
-use norte::{GenerationCapabilities, ModelId, ProviderId, WireFamily, http::Quirks};
+use norte::{
+    CacheMechanism, Feature, ModalityLimits, ModelId, ProviderId, ReasoningEffort,
+    StreamingGranularity, StructuredOutputMode, SupportedParam, ToolKind, WireFamily, http::Quirks,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use url::Url;
 
 /// What the operator states about a service. Each field is a property the
 /// operator can establish explicitly: an explicit value takes precedence over
@@ -21,9 +26,77 @@ pub(crate) struct Declared {
     #[serde(default)]
     pub(crate) route: Option<String>,
     #[serde(default)]
-    pub(crate) capabilities: Option<GenerationCapabilities>,
+    pub(crate) base_url: Option<Url>,
     #[serde(default)]
-    pub(crate) quirks: Quirks,
+    pub(crate) capabilities: Option<PartialCapabilities>,
+    #[serde(default)]
+    pub(crate) quirks: Option<Quirks>,
+    #[serde(default)]
+    pub(crate) removed_quirks: Option<Quirks>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PartialCapabilities {
+    #[serde(default)]
+    pub(crate) modalities: Option<PartialModalities>,
+    #[serde(default)]
+    pub(crate) generation: Option<PartialGeneration>,
+    #[serde(default)]
+    pub(crate) reasoning: Option<PartialReasoning>,
+    #[serde(default)]
+    pub(crate) tool_kinds: Option<BTreeSet<ToolKind>>,
+    #[serde(default)]
+    pub(crate) features: Option<BTreeSet<Feature>>,
+    #[serde(default)]
+    pub(crate) streaming: Option<StreamingGranularity>,
+    #[serde(default)]
+    pub(crate) structured_output: Option<BTreeSet<StructuredOutputMode>>,
+    #[serde(default)]
+    pub(crate) cache: Option<BTreeSet<CacheMechanism>>,
+    #[serde(default)]
+    pub(crate) max_context: Option<u64>,
+    #[serde(default)]
+    pub(crate) max_output: Option<u64>,
+    #[serde(default)]
+    pub(crate) min_output: Option<u64>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PartialModalities {
+    #[serde(default)]
+    pub(crate) input: Option<bool>,
+    #[serde(default)]
+    pub(crate) input_limits: Option<ModalityLimits>,
+    #[serde(default)]
+    pub(crate) output: Option<bool>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PartialGeneration {
+    #[serde(default)]
+    pub(crate) supported: Option<BTreeSet<SupportedParam>>,
+    #[serde(default)]
+    pub(crate) complete: Option<bool>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PartialReasoning {
+    #[serde(default)]
+    pub(crate) supported: Option<bool>,
+    #[serde(default)]
+    pub(crate) can_disable: Option<bool>,
+    #[serde(default)]
+    pub(crate) efforts: Option<BTreeSet<ReasoningEffort>>,
+    #[serde(default)]
+    pub(crate) default_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    pub(crate) supports_budget: Option<bool>,
+    #[serde(default)]
+    pub(crate) max_budget: Option<u32>,
 }
 
 impl Declared {
@@ -35,6 +108,9 @@ impl Declared {
     }
     pub(crate) fn model(&self) -> Option<&ModelId> {
         self.model.as_ref()
+    }
+    pub(crate) fn base_url(&self) -> Option<&Url> {
+        self.base_url.as_ref()
     }
 }
 

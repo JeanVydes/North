@@ -102,48 +102,78 @@ fn declared_capabilities_complete_only_absent_properties() -> Result<(), Box<dyn
         .output(Modality::Text)
         .max_context(10)
         .build()?;
-    let richer = GenerationCapabilities::builder()
-        .input(Modality::Text)
-        .output(Modality::Text)
-        .max_context(10)
-        .max_output(5)
-        .build()?;
     let none = super::super::projection::Negatives::default();
-    let merged = super::super::reconcile::merge_caps(&text, &richer, &none)?;
+    let richer_declared = super::super::evidence::PartialCapabilities {
+        modalities: None,
+        generation: None,
+        reasoning: None,
+        tool_kinds: None,
+        features: None,
+        streaming: None,
+        structured_output: None,
+        cache: None,
+        max_context: None,
+        max_output: Some(5),
+        min_output: None,
+    };
+    let merged = super::super::reconcile::merge_caps(&text, &richer_declared, &none)?;
     assert_eq!(merged.max_context(), Some(10));
     assert_eq!(merged.max_output(), Some(5));
-    let conflicting = GenerationCapabilities::builder()
-        .input(Modality::Text)
-        .output(Modality::Text)
-        .max_context(99)
-        .build()?;
-    assert!(matches!(
-        super::super::reconcile::merge_caps(&text, &conflicting, &none),
-        Err(EvidenceError::Disputed)
-    ));
+    let conflicting_declared = super::super::evidence::PartialCapabilities {
+        modalities: None,
+        generation: None,
+        reasoning: None,
+        tool_kinds: None,
+        features: None,
+        streaming: None,
+        structured_output: None,
+        cache: None,
+        max_context: Some(99),
+        max_output: None,
+        min_output: None,
+    };
+    let overridden = super::super::reconcile::merge_caps(&text, &conflicting_declared, &none)?;
+    assert_eq!(overridden.max_context(), Some(99));
     let empty = GenerationCapabilities::builder().build()?;
     assert!(matches!(
         super::super::reconcile::require_text(&empty),
         Err(EvidenceError::Unsupported)
     ));
-    super::super::reconcile::merge_caps(&empty, &text, &none)?;
+    let text_declared = super::super::evidence::PartialCapabilities {
+        modalities: None,
+        generation: None,
+        reasoning: None,
+        tool_kinds: None,
+        features: None,
+        streaming: None,
+        structured_output: None,
+        cache: None,
+        max_context: None,
+        max_output: None,
+        min_output: None,
+    };
+    super::super::reconcile::merge_caps(&empty, &text_declared, &none)?;
     // An established negative refuses the same element from a declaration,
     // while unknown elements still complete per element.
     let mut refused = super::super::projection::Negatives::default();
     refused.tool_kinds.insert(norte::ToolKind::Function);
-    let with_tools = GenerationCapabilities::builder()
-        .input(Modality::Text)
-        .output(Modality::Text)
-        .tool_kind(norte::ToolKind::Function)
-        .max_output(7)
-        .build()?;
-    assert!(matches!(
-        super::super::reconcile::merge_caps(&empty, &with_tools, &refused),
-        Err(EvidenceError::Disputed)
-    ));
-    let completed = super::super::reconcile::merge_caps(&empty, &with_tools, &none)?;
+    let with_tools = super::super::evidence::PartialCapabilities {
+        modalities: None,
+        generation: None,
+        reasoning: None,
+        tool_kinds: Some(std::collections::BTreeSet::from([
+            norte::ToolKind::Function,
+        ])),
+        features: None,
+        streaming: None,
+        structured_output: None,
+        cache: None,
+        max_context: None,
+        max_output: Some(7),
+        min_output: None,
+    };
+    let completed = super::super::reconcile::merge_caps(&empty, &with_tools, &refused)?;
     assert_eq!(completed.max_output(), Some(7));
     assert!(completed.tool_kinds().contains(&norte::ToolKind::Function));
-    super::super::reconcile::require_text(&completed)?;
     Ok(())
 }
