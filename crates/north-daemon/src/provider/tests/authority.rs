@@ -158,3 +158,82 @@ fn credential_references_are_mandatory_only_for_credentialed_schemes() -> Result
     ));
     Ok(())
 }
+
+#[test]
+fn declared_only_rejects_a_service_known_by_registry() -> Result<(), Box<dyn Error>> {
+    use super::super::evidence::{EvidenceError, Selector};
+    let host = String::from_utf8(
+        std::process::Command::new("rustc")
+            .arg("-vV")
+            .output()?
+            .stdout,
+    )?
+    .lines()
+    .find_map(|l| l.strip_prefix("host: "))
+    .ok_or("host")?
+    .to_owned();
+    let out = std::process::Command::new(env!("CARGO"))
+        .args([
+            "metadata",
+            "--format-version",
+            "1",
+            "--frozen",
+            "--filter-platform",
+            &host,
+        ])
+        .output()?;
+    assert!(out.status.success());
+    #[derive(serde::Deserialize)]
+    struct Meta {
+        packages: Vec<Pkg>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Pkg {
+        name: String,
+        manifest_path: std::path::PathBuf,
+    }
+    let meta: Meta = serde_json::from_slice(&out.stdout)?;
+    let pkg = meta
+        .packages
+        .into_iter()
+        .find(|p| p.name == "icr")
+        .ok_or("icr")?;
+    let path = pkg
+        .manifest_path
+        .ancestors()
+        .nth(3)
+        .ok_or("icr layout")?
+        .join("registry");
+    let registry = icr::Registry::load(&path)?;
+
+    let selector: Selector = serde_json::from_value(serde_json::json!({
+        "deployment": "upstream",
+        "declared": {
+            "provider": "openai",
+            "wire": "openai.chat",
+            "model": "gpt-6.3-astra",
+            "capabilities": {"modalities":{"input":{"text":{}},"output":["text"]}}
+        }
+    }))?;
+    let err = match selector.resolve(&registry, "2026-06-01T00:00:00Z".parse()?) {
+        Ok(_) => return Err("known declared service must be rejected".into()),
+        Err(err) => err,
+    };
+    assert!(matches!(err, EvidenceError::Disputed));
+
+    let unknown: Selector = serde_json::from_value(serde_json::json!({
+        "deployment": "upstream",
+        "declared": {
+            "provider": "local",
+            "wire": "openai.chat",
+            "model": "private-model",
+            "capabilities": {"modalities":{"input":{"text":{}},"output":["text"]}}
+        }
+    }))?;
+    let selection = unknown.resolve(&registry, "2026-06-01T00:00:00Z".parse()?)?;
+    assert!(matches!(
+        selection.origin,
+        super::super::evidence::Origin::Declared(_)
+    ));
+    Ok(())
+}

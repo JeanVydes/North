@@ -109,6 +109,10 @@ pub(super) fn capabilities(
     ))
 }
 
+#[allow(
+    clippy::match_same_arms,
+    reason = "accepted continuations and ignored facts are both no-ops but must stay distinct from rejection"
+)]
 fn apply_facts(
     mut caps: GenerationCapabilitiesBuilder,
     mut params: GenerationSupportBuilder,
@@ -158,19 +162,31 @@ fn apply_facts(
             //   file downloads, refusal shape) that no capability field owns.
             // Facts with executable consequences that this composition cannot prove
             // are rejected when established (not silently ignored).
-            // Executable consequences owned by adapter request/continuity
-            // preparation (not by a capability field in this composition).
-            // Norte chat: signature/reasoning replay is encoded by
-            // request/replay.rs and call signature paths; Responses uses a typed
-            // continuation enum (cannot express incompatible continuation modes).
-            // Incompatible/FunctionRequirement are enforced by typed request
-            // validation in the adapters when those parameters are used.
-            OperationFact::PriorThinking { .. }
+            // Incompatible parameters are only accepted when the native contract
+            // makes the combination unrepresentable. Responses continuation is a
+            // typed enum (PreviousResponseId | Conversation), so this pair cannot
+            // be expressed. Other incompatibilities are rejected explicitly.
+            OperationFact::Incompatible { left, right }
+                if incompatible_guaranteed(*left, *right) => {}
+            // Continuation strategies natively guaranteed by the supported
+            // adapters: Responses typed continuation/state, and chat full-message
+            // history as the normal request shape.
+            OperationFact::Continuation {
+                strategy:
+                    icr::records::Strategy::StoredResponseId
+                    | icr::records::Strategy::StatelessEncryptedItems
+                    | icr::records::Strategy::FullMessages,
+            } => {}
+            // Remaining executable facts: reject explicitly when this composition
+            // cannot prove semantic compliance (no silent ignore, no universal engine).
+            OperationFact::Incompatible { .. }
+            | OperationFact::PriorThinking { .. }
             | OperationFact::FunctionRequirement { .. }
-            | OperationFact::Incompatible { .. }
             | OperationFact::Continuation { .. }
-            | OperationFact::SignatureReplay { .. }
-            | OperationFact::BatchOutputTokens { .. }
+            | OperationFact::SignatureReplay { .. } => {
+                return Err(EvidenceError::Unsupported.into());
+            }
+            OperationFact::BatchOutputTokens { .. }
             | OperationFact::EmbeddingDimensions { .. }
             | OperationFact::EmbeddingInputs { .. }
             | OperationFact::DecisionQuestions { .. }
@@ -194,6 +210,165 @@ fn apply_facts(
         }
     }
     Ok((caps, params, reasoning))
+}
+
+fn incompatible_guaranteed(left: icr::records::Parameter, right: icr::records::Parameter) -> bool {
+    use icr::records::Parameter::{Conversation, PreviousResponseId};
+    matches!(
+        (left, right),
+        (PreviousResponseId, Conversation) | (Conversation, PreviousResponseId)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use icr::knowledge::Knowledge;
+    use icr::records::{OperationFact, Parameter, Strategy};
+    use std::collections::BTreeMap;
+
+    fn empty_generation() -> icr::records::GenerationContract {
+        // Minimal shape is complex (Knowledge-wrapped); load from real registry.
+        let host = String::from_utf8(
+            std::process::Command::new("rustc")
+                .arg("-vV")
+                .output()
+                .expect("rustc")
+                .stdout,
+        )
+        .expect("utf8");
+        let host = host
+            .lines()
+            .find_map(|l| l.strip_prefix("host: "))
+            .expect("host");
+        let out = std::process::Command::new(env!("CARGO"))
+            .args([
+                "metadata",
+                "--format-version",
+                "1",
+                "--frozen",
+                "--filter-platform",
+                host,
+            ])
+            .output()
+            .expect("metadata");
+        #[derive(serde::Deserialize)]
+        struct Meta {
+            packages: Vec<Pkg>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Pkg {
+            name: String,
+            manifest_path: std::path::PathBuf,
+        }
+        let meta: Meta = serde_json::from_slice(&out.stdout).expect("meta");
+        let pkg = meta
+            .packages
+            .into_iter()
+            .find(|p| p.name == "icr")
+            .expect("icr");
+        let path = pkg
+            .manifest_path
+            .ancestors()
+            .nth(3)
+            .expect("layout")
+            .join("registry");
+        let reg = icr::Registry::load(&path).expect("registry");
+        reg.contracts()
+            .values()
+            .find(|c| c.id.as_str() == "openai/gpt-6.3-astra/chat-completions")
+            .expect("contract")
+            .generation
+            .clone()
+            .expect("generation")
+    }
+
+    fn run_facts(
+        facts: BTreeMap<String, Knowledge<OperationFact>>,
+    ) -> Result<Negatives, ProviderError> {
+        let generation = empty_generation();
+        let (caps, params, mut negatives) = declared(&generation).expect("declared");
+        let reasoning = Reasoning::builder();
+        let _ = apply_facts(caps, params, reasoning, &mut negatives, &generation, &facts)?;
+        Ok(negatives)
+    }
+
+    fn known_fact(fact: OperationFact) -> BTreeMap<String, Knowledge<OperationFact>> {
+        let mut m = BTreeMap::new();
+        let k: Knowledge<OperationFact> = serde_json::from_value(serde_json::json!({
+            "state": "established",
+            "value": fact,
+            "evidence": [{"kind":"source","revision":"r","locator":{"kind":"section","heading":"h"}}]
+        }))
+        .expect("knowledge");
+        m.insert("f".to_owned(), k);
+        m
+    }
+
+    #[test]
+    fn cache_writes_false_records_negatives() {
+        let negatives = run_facts(known_fact(OperationFact::CacheWrites {
+            max: std::num::NonZeroU64::new(4).expect("nz"),
+            default_seconds: std::num::NonZeroU64::new(1800).expect("nz"),
+            automatic: false,
+            explicit: false,
+        }))
+        .expect("must not fail");
+        assert!(negatives.cache.contains(&CacheMechanism::Automatic));
+        assert!(negatives.cache.contains(&CacheMechanism::Explicit));
+    }
+
+    #[test]
+    fn incompatible_previous_response_id_conversation_is_accepted() {
+        let result = run_facts(known_fact(OperationFact::Incompatible {
+            left: Parameter::PreviousResponseId,
+            right: Parameter::Conversation,
+        }));
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn incompatible_not_natively_guaranteed_is_rejected() {
+        let result = run_facts(known_fact(OperationFact::Incompatible {
+            left: Parameter::JsonSchema,
+            right: Parameter::Citations,
+        }));
+        assert!(matches!(
+            result,
+            Err(ProviderError::Evidence(EvidenceError::Unsupported))
+        ));
+    }
+
+    #[test]
+    fn function_requirement_is_rejected_explicitly() {
+        let result = run_facts(known_fact(OperationFact::FunctionRequirement {
+            reasoning: icr::records::RequiredReasoning::Disabled {},
+        }));
+        assert!(matches!(
+            result,
+            Err(ProviderError::Evidence(EvidenceError::Unsupported))
+        ));
+    }
+
+    #[test]
+    fn continuation_stored_response_id_is_accepted() {
+        let result = run_facts(known_fact(OperationFact::Continuation {
+            strategy: Strategy::StoredResponseId,
+        }));
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn signature_replay_is_rejected_explicitly() {
+        let result = run_facts(known_fact(OperationFact::SignatureReplay {
+            placement: icr::records::Placement::OriginalPart,
+            first_parallel_only: Some(false),
+        }));
+        assert!(matches!(
+            result,
+            Err(ProviderError::Evidence(EvidenceError::Unsupported))
+        ));
+    }
 }
 
 /// Feature and cache facts with an executable capability field. Returns
@@ -268,9 +443,13 @@ fn apply_feature_fact(
         } => {
             if *automatic {
                 *caps = std::mem::take(caps).cache_mechanism(CacheMechanism::Automatic);
+            } else {
+                negatives.cache.insert(CacheMechanism::Automatic);
             }
             if *explicit {
                 *caps = std::mem::take(caps).cache_mechanism(CacheMechanism::Explicit);
+            } else {
+                negatives.cache.insert(CacheMechanism::Explicit);
             }
             true
         }

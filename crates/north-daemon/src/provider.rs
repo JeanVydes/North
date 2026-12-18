@@ -137,7 +137,7 @@ fn materialize(
         .build()?;
     let url = profile.endpoint(&route)?;
     let model_id = selected.model()?.clone();
-    let guard = transport::Egress::new(selected, url, transport);
+    let guard = transport::Egress::new(selected, now, url, transport);
     let binding = ServiceBinding::builder(profile)
         .transport(Arc::new(guard))
         .build()?

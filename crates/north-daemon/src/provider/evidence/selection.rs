@@ -26,6 +26,18 @@ pub(crate) struct Declared {
     pub(crate) quirks: Quirks,
 }
 
+impl Declared {
+    pub(crate) fn provider(&self) -> Option<&ProviderId> {
+        self.provider.as_ref()
+    }
+    pub(crate) fn wire(&self) -> Option<&WireFamily> {
+        self.wire.as_ref()
+    }
+    pub(crate) fn model(&self) -> Option<&ModelId> {
+        self.model.as_ref()
+    }
+}
+
 /// Where the executable coordinates of one binding came from.
 #[derive(Serialize)]
 pub(crate) enum Origin {

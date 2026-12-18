@@ -91,11 +91,14 @@ impl Selector {
                 self.declared.clone().map(Box::new),
             ),
             (None, None) => match &self.declared {
-                Some(declared) => Ok(Selection {
-                    origin: Origin::Declared(Box::new(declared.clone())),
-                    scope: self.narrowed(now)?,
-                    stable: earliest_validity_bound(std::iter::once(&self.conditions), &now),
-                }),
+                Some(declared) => {
+                    Self::reject_known_declared(registry, declared)?;
+                    Ok(Selection {
+                        origin: Origin::Declared(Box::new(declared.clone())),
+                        scope: self.narrowed(now)?,
+                        stable: earliest_validity_bound(std::iter::once(&self.conditions), &now),
+                    })
+                }
                 None => Err(EvidenceError::NotApplicable),
             },
             // Half an ICR request is not something the registry can answer.
@@ -114,6 +117,33 @@ impl Selector {
             .map_err(|_| EvidenceError::NotApplicable)?;
         scope.execution = vec![ExecutionMode::Stream];
         Ok(scope)
+    }
+
+    /// Declared-only is for services absent from the registry. Omitting ICR
+    /// coordinates must not bypass established registry precedence.
+    fn reject_known_declared(
+        registry: &Registry,
+        declared: &Declared,
+    ) -> Result<(), EvidenceError> {
+        let (Some(provider), Some(wire), Some(model)) =
+            (declared.provider(), declared.wire(), declared.model())
+        else {
+            return Ok(());
+        };
+        let known = registry.offerings().values().any(|offering| {
+            offering.provider == *provider
+                && offering.bindings.iter().any(|binding| {
+                    binding.model_id == *model
+                        && registry
+                            .contracts()
+                            .get(&binding.contract)
+                            .is_some_and(|contract| contract.wire.family == *wire)
+                })
+        });
+        if known {
+            return Err(EvidenceError::Disputed);
+        }
+        Ok(())
     }
 
     fn resolve_registry(
