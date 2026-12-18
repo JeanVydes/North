@@ -373,6 +373,13 @@ fn apply_feature_fact(
             }
             true
         }
+        OperationFact::DefaultEffort { level } => {
+            *reasoning = std::mem::take(reasoning)
+                .supported(true)
+                .default_effort(*level);
+            *params = std::mem::take(params).supported(SupportedParam::ReasoningEffort);
+            true
+        }
         _ => false,
     }
 }

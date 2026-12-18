@@ -48,7 +48,7 @@ schemars = "1"
 futures-util.workspace = true
 raep-client.workspace = true
 raep-net.workspace = true
-norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "6e320f247907db792f3dd04d5c9213b429040d67", version = "=0.1.0" }
+norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "583950d5aaaa16d5e31af07edf74f16118105c76", version = "=0.1.0" }
 
 [lints]
 workspace = true

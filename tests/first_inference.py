@@ -61,7 +61,24 @@ class ProviderPeer(BaseHTTPRequestHandler):
         body = json.loads(wire)
         if getattr(self.server, "check_propagation", False):
             assert not any(name in self.headers for name in ("traceparent", "tracestate", "baggage"))
-        self.calls.put((self.path, self.headers.get("Authorization"), body))
+        credential = self.headers.get("Authorization") or self.headers.get("X-Api-Key")
+        self.calls.put((self.path, credential, body))
+        if self.path.endswith("/responses"):
+            events = [
+                {"type": "response.output_text.delta", "output_index": 0, "delta": "café "},
+                {"type": "response.output_text.delta", "output_index": 0, "delta": "🧭"},
+                {"type": "response.completed", "response": {
+                    "id": "resp_witness", "status": "completed",
+                    "usage": {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5}}},
+            ]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for event in events:
+                self.wfile.write(("data: " + json.dumps(event, ensure_ascii=False)
+                                  + "\n\n").encode())
+                self.wfile.flush()
+            return
         if body["messages"][-1]["content"] == "provider rejected request":
             error = json.dumps({"error": {"message": PROVIDER_ERROR,
                                          "type": "invalid_request_error"}}).encode()
@@ -129,16 +146,34 @@ def provider_config(port):
     package = next(candidate for candidate in metadata["packages"] if candidate["name"] == "icr")
     registry = Path(package["manifest_path"]).parents[2] / "registry"
     assert registry.is_dir(), "locked ICR dataset missing"
+    stream = {"execution": [{"mode": "stream"}],
+              "validity": {"start": "2020-01-01T00:00:00Z", "end": "2030-01-01T00:00:00Z"}}
     return {
         "registry": {"path": str(registry), "digest": ICR_DATASET_DIGEST},
-        "activation_limit": 2,
-        "deployments": {"upstream": {
-            "service": "https://api.openai.com/v1",
-            "proxy": f"http://127.0.0.1:{port}/",
-            "authority": "local-ci",
-            "authentication": {"scheme": "bearer"},
-            "credential_env": CREDENTIAL_ENV,
-        }},
+        "activation_limit": 8,
+        "deployments": {
+            "upstream": {
+                "service": "https://api.openai.com/v1",
+                "proxy": f"http://127.0.0.1:{port}/",
+                "authority": "local-ci",
+                "authentication": {"scheme": "bearer"},
+                "credential_env": CREDENTIAL_ENV,
+            },
+            "subq": {
+                "service": "https://api.subq.ai/v1",
+                "proxy": f"http://127.0.0.1:{port}/",
+                "authority": "local-ci-subq",
+                "authentication": {"scheme": "bearer"},
+                "credential_env": CREDENTIAL_ENV,
+            },
+            "header": {
+                "service": "https://api.openai.com/v1",
+                "proxy": f"http://127.0.0.1:{port}/",
+                "authority": "local-ci-header",
+                "authentication": {"scheme": "header", "name": "x-api-key"},
+                "credential_env": "SECOND_API_KEY",
+            },
+        },
         "bindings": {
             "text": {
                 "offering": "openai/gpt-6.3-astra",
@@ -152,9 +187,37 @@ def provider_config(port):
                 "offering": "openai/gpt-6.2-astra",
                 "surface": "openai/chat-completions",
                 "deployment": "upstream",
-                "conditions": {"execution": [{"mode": "stream"}],
-                               "validity": {"start": "2020-01-01T00:00:00Z",
-                                            "end": "2030-01-01T00:00:00Z"}},
+                "conditions": stream,
+            },
+            "subq-model": {
+                "offering": "subq/savant-1.4",
+                "surface": "subq/chat-completions",
+                "deployment": "subq",
+                "conditions": stream,
+            },
+            "responses-model": {
+                "offering": "openai/gpt-6.3-astra",
+                "surface": "openai/responses",
+                "deployment": "upstream",
+                "conditions": stream,
+            },
+            "header-model": {
+                "offering": "openai/gpt-6.2-astra",
+                "surface": "openai/chat-completions",
+                "deployment": "header",
+                "conditions": stream,
+            },
+            "declared-only": {
+                "deployment": "upstream",
+                "conditions": stream,
+                "declared": {
+                    "provider": "local",
+                    "wire": "openai.chat",
+                    "model": "private-model",
+                    "route": "chat/completions",
+                    "capabilities": {"modalities": {"input": {"text": {}},
+                                                     "output": ["text"]}},
+                },
             },
         },
     }
@@ -514,6 +577,28 @@ def verify_binding_selection(target, root, settings, env):
             assert selected.stdout.decode() == "café 🧭"
             second = ProviderPeer.calls.get_nowait()
             assert second[2]["model"] == "gpt-6.2-astra", second
+            # A second service speaking the same wire, selected per execution.
+            subq = prompt("--binding", "subq-model")
+            assert subq.returncode == 0, subq.stderr
+            assert subq.stdout.decode() == "café 🧭"
+            third = ProviderPeer.calls.get_nowait()
+            assert third[2]["model"] == "subq-savant-1.4", third
+            # A distinct wire through the same selection contract.
+            responses = prompt("--binding", "responses-model")
+            assert responses.returncode == 0, responses.stderr
+            assert responses.stdout.decode() == "café 🧭"
+            fourth = ProviderPeer.calls.get_nowait()
+            assert fourth[0] == "/responses" and fourth[2]["model"] == "gpt-6.3-astra", fourth
+            # Header authentication instead of Bearer.
+            header = prompt("--binding", "header-model")
+            assert header.returncode == 0, header.stderr
+            fifth = ProviderPeer.calls.get_nowait()
+            assert fifth[1] == KEY and fifth[2]["model"] == "gpt-6.2-astra", fifth
+            # An operator-declared service absent from the registry, same path.
+            declared = prompt("--binding", "declared-only")
+            assert declared.returncode == 0, declared.stderr
+            sixth = ProviderPeer.calls.get_nowait()
+            assert sixth[2]["model"] == "private-model", sixth
             rejected = prompt("--binding", "absent")
             assert rejected.returncode != 0, "unknown binding alias was admitted"
             assert ProviderPeer.calls.empty(), "rejected selection reached inference"
@@ -556,7 +641,8 @@ def verify(target, usage_recovery=False, fault_then_ok=False,
             if not memory:
                 provision_fresh(target, root, db)
             write_settings(settings, config, storage)
-            env = os.environ | {"NORTH_DAEMON_TOKEN": TOKEN, credential_env: KEY}
+            env = os.environ | {"NORTH_DAEMON_TOKEN": TOKEN, credential_env: KEY,
+                                "SECOND_API_KEY": KEY}
             if memory:
                 for invalid_db in (None, "", str(db)):
                     invalid = root / "must-not-start.toml"

@@ -319,6 +319,9 @@ fn merge_reasoning(
         .can_disable(!negatives.can_disable && (projected.can_disable() || declared.can_disable()))
         .efforts(projected.efforts().union(declared.efforts()).copied())
         .supports_budget(projected.supports_budget() || declared.supports_budget());
+    if let Some(level) = fill_option(projected.default_effort(), declared.default_effort())? {
+        builder = builder.default_effort(level);
+    }
     if let Some(budget) = fill_option(projected.max_budget(), declared.max_budget())? {
         builder = builder.max_budget(budget);
     }
