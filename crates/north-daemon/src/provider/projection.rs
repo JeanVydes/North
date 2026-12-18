@@ -8,7 +8,7 @@ use super::{
 use icr::{
     ResolvedContract,
     knowledge::Applicability,
-    records::{QuirkCategory, effective_for_excluding, quirk_category},
+    records::{QuirkCategory, effective_for_excluding, semantic_quirk_category},
 };
 use jiff::Timestamp;
 
@@ -52,7 +52,7 @@ pub(super) fn project(
 fn validate_quirks(quirks: &Quirks) -> Result<(), EvidenceError> {
     let mut categories = std::collections::BTreeSet::new();
     for quirk in quirks {
-        let category = quirk_category(quirk).ok_or(EvidenceError::Unsupported)?;
+        let category = semantic_quirk_category(quirk).ok_or(EvidenceError::Unsupported)?;
         if !categories.insert(category) {
             return Err(EvidenceError::Disputed);
         }
@@ -98,7 +98,7 @@ fn overridden_categories(
                 || change
                     .value
                     .as_ref()
-                    .is_some_and(|quirk| quirk_category(quirk) != Some(change.category))
+                    .is_some_and(|quirk| semantic_quirk_category(quirk) != Some(change.category))
             {
                 return Err(EvidenceError::Disputed);
             }
@@ -118,14 +118,14 @@ fn apply_quirk_overrides(
                 declared.replace.as_ref().is_some_and(|replacement| {
                     replacement
                         .iter()
-                        .any(|quirk| quirk_category(quirk) == Some(change.category))
+                        .any(|quirk| semantic_quirk_category(quirk) == Some(change.category))
                 })
             })
         {
             return Err(EvidenceError::Disputed);
         }
         for change in &declared.categories {
-            effective.retain(|quirk| quirk_category(quirk) != Some(change.category));
+            effective.retain(|quirk| semantic_quirk_category(quirk) != Some(change.category));
             if let Some(quirk) = &change.value {
                 effective.insert(quirk.clone());
             }
@@ -215,10 +215,10 @@ fn fact<T>(
 /// An asserted deviation and a resolved generation fact must not disagree.
 fn cross_check(asserted: &Quirks, fact: Option<Quirk>) -> Result<(), EvidenceError> {
     let Some(fact) = fact else { return Ok(()) };
-    let category = quirk_category(&fact).ok_or(EvidenceError::Unsupported)?;
+    let category = semantic_quirk_category(&fact).ok_or(EvidenceError::Unsupported)?;
     if let Some(other) = asserted
         .iter()
-        .find(|quirk| quirk_category(quirk) == Some(category))
+        .find(|quirk| semantic_quirk_category(quirk) == Some(category))
         && other != &fact
     {
         return Err(EvidenceError::Disputed);
