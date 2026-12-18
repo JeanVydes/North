@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/north-runtime", "crates/north-daemon", "crates/north-cli", "crates/north-store-memory", "crates/north-store-sql"]
+members = ["crates/north-runtime", "crates/north-daemon", "crates/north-cli", "crates/north-store-memory", "crates/north-store-sql", "crates/north-selection"]
 resolver = "3"
 
 [workspace.package]
@@ -10,9 +10,10 @@ publish = false
 
 [workspace.dependencies]
 north-runtime = { path = "crates/north-runtime", version = "=0.1.0" }
-norte = { git = "https://github.com/JeanVydes/Norte", rev = "a941200da83f3430231401f4b9298942b5591a80", version = "=0.1.0", default-features = false, features = ["openai"] }
-norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "a941200da83f3430231401f4b9298942b5591a80", version = "=0.1.0", default-features = false }
-icr = { git = "https://github.com/JeanVydes/ICR", rev = "ca97c703e04f1e6e661a401c639d8b994ab4cc52", version = "=0.1.0" }
+north-selection = { path = "crates/north-selection", version = "=0.1.0" }
+norte = { git = "https://github.com/JeanVydes/Norte", rev = "6e320f247907db792f3dd04d5c9213b429040d67", version = "=0.1.0", default-features = false, features = ["openai"] }
+norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "6e320f247907db792f3dd04d5c9213b429040d67", version = "=0.1.0", default-features = false }
+icr = { git = "https://github.com/JeanVydes/ICR", rev = "bd45529f43da133e2ec66a4f0fa4295c85777157", version = "=0.1.0" }
 raep-client = { git = "https://github.com/JeanVydes/RAEP", rev = "1c1a726df1727288040aaf95d78e38b585d216f8", version = "=0.2.0" }
 raep-http = { git = "https://github.com/JeanVydes/RAEP", rev = "1c1a726df1727288040aaf95d78e38b585d216f8", version = "=0.2.0" }
 raep-net = { git = "https://github.com/JeanVydes/RAEP", rev = "1c1a726df1727288040aaf95d78e38b585d216f8", version = "=0.2.0" }

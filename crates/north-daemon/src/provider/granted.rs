@@ -1,19 +1,20 @@
-//! Admit only structured request fields covered by the operator's generation grant.
+//! Admit only structured request fields covered by the operator's grant.
 //!
-//! The authority is the resolved binding, not a universal prohibition:
+//! Capability and authority are distinct facts, both required:
 //! - Vendor request extensions are never granted by this host, so they are
 //!   rejected with the SDK's typed capability error before the adapter runs.
-//! - Prompt-cache boundaries are granted exactly when the resolved model
-//!   declares a cache mechanism; an undeclared mechanism is not assumed.
+//! - Prompt-cache boundaries are host controls, authorized only for the
+//!   explicit cache mechanism, and only when the resolved capabilities declare
+//!   that mechanism and the deployment grant authorizes it. Automatic caching
+//!   needs no host boundaries and does not authorize them.
 //!
-//! An unknown field and an unauthorized one are the same case because the
-//! grant is the only source of permission. Continuity is not a request field:
-//! it is forwarded from the bound adapter, which owns it.
+//! Continuity is not a request field: it is forwarded from the bound adapter.
 
 use norte::{
-    ContinuityAdapter, GenerationCapabilities, Model, ModelRef, ModelRequest, ModelStream,
+    CacheMechanism, ContinuityAdapter, GenerationCapabilities, Model, ModelRef, ModelRequest,
+    ModelStream,
 };
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) struct Granted {
     inner: Arc<dyn Model>,
@@ -21,11 +22,19 @@ pub(super) struct Granted {
 }
 
 impl Granted {
-    /// Wraps `inner`, deriving the cache grant from its declared capabilities.
-    pub(super) fn new(inner: Arc<dyn Model>, capabilities: &GenerationCapabilities) -> Self {
+    /// Wraps `inner`; explicit cache boundaries require the explicit mechanism
+    /// in both the resolved capabilities and the deployment grant.
+    pub(super) fn new(
+        inner: Arc<dyn Model>,
+        capabilities: &GenerationCapabilities,
+        grant: &BTreeSet<CacheMechanism>,
+    ) -> Self {
         Self {
             inner,
-            cache_authorized: !capabilities.cache_mechanisms().is_empty(),
+            cache_authorized: capabilities
+                .cache_mechanisms()
+                .contains(&CacheMechanism::Explicit)
+                && grant.contains(&CacheMechanism::Explicit),
         }
     }
 }

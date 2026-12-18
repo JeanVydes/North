@@ -4,7 +4,6 @@ mod access;
 mod gate;
 mod host;
 mod observe;
-mod selection;
 
 use access::Access;
 use axum::{
@@ -98,7 +97,7 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
         operations,
     );
     let runtime = if host.text.is_some() {
-        let name = raep_types::ExtensionName::new(selection::EXTENSION)
+        let name = raep_types::ExtensionName::new(north_selection::EXTENSION)
             .map_err(|_| WireError::Adapter("invalid extension name"))?;
         runtime.with_extension_offer(name)
     } else {

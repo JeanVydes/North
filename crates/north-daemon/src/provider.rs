@@ -140,7 +140,11 @@ fn materialize(
         .transport(Arc::new(guard))
         .build()?
         .bind_model(model_id)?;
-    let granted = granted::Granted::new(adapter.bind(binding, caps.clone())?, &caps);
+    let granted = granted::Granted::new(
+        adapter.bind(binding, caps.clone())?,
+        &caps,
+        &deployment.cache_grant(),
+    );
     Ok(BoundModel::new(Arc::new(granted), stamp))
 }
 
@@ -155,18 +159,22 @@ fn reconcile(
         Origin::Registry {
             contract, declared, ..
         } => {
-            let (caps, quirks) = projection::project(contract, &selected.scope, adapter, now)?;
+            let (caps, quirks, negatives) =
+                projection::project(contract, &selected.scope, adapter, now)?;
             let caps = match declared
                 .as_ref()
                 .and_then(|value| value.capabilities.as_ref())
             {
-                Some(declared_caps) => merge_caps(&caps, declared_caps)?,
+                Some(declared_caps) => merge_caps(&caps, declared_caps, &negatives)?,
                 None => caps,
             };
             let quirks = match declared {
                 Some(declared) => merge_quirks(quirks, &declared.quirks)?,
                 None => quirks,
             };
+            // Declared quirks join after the facts check inside projection, so
+            // re-validate the merged set against established generation facts.
+            projection::validate_against_facts(&quirks, contract)?;
             (caps, quirks)
         }
         Origin::Declared(declared) => (
@@ -197,12 +205,14 @@ fn require_text(caps: &GenerationCapabilities) -> Result<(), EvidenceError> {
     }
 }
 
-/// Per-property precedence: an empty projected property is absent knowledge and
-/// may be completed by the declaration; two different established values are a
-/// contradiction, never an override.
+/// Per-element precedence: established positives are kept, established
+/// negatives refuse a declaration claiming them, and elements the evidence
+/// leaves unknown may be completed by the declaration. Scalars complete
+/// only from absence and dispute on differing established values.
 fn merge_caps(
     projected: &GenerationCapabilities,
     declared: &GenerationCapabilities,
+    negatives: &projection::Negatives,
 ) -> Result<GenerationCapabilities, EvidenceError> {
     let mut caps = GenerationCapabilities::builder();
     for side in [projected, declared] {
@@ -226,32 +236,17 @@ fn merge_caps(
     if projected_out || declared_out {
         caps = caps.output(Modality::Text);
     }
-    let generation = fill_set(
+    let generation = merge_set(
         projected.generation().supported(),
         declared.generation().supported(),
+        &negatives.params,
     )?;
     let complete = if projected.generation().supported().is_empty() {
         declared.generation().is_complete()
     } else {
         projected.generation().is_complete()
     };
-    let reasoning = {
-        let empty = |value: &norte::Reasoning| {
-            !value.supported()
-                && !value.can_disable()
-                && value.efforts().is_empty()
-                && !value.supports_budget()
-                && value.max_budget().is_none()
-        };
-        match (empty(projected.reasoning()), empty(declared.reasoning())) {
-            (true, _) => declared.reasoning().clone(),
-            (false, true) => projected.reasoning().clone(),
-            (false, false) if projected.reasoning() == declared.reasoning() => {
-                projected.reasoning().clone()
-            }
-            _ => return Err(EvidenceError::Disputed),
-        }
-    };
+    let reasoning = merge_reasoning(projected.reasoning(), declared.reasoning(), negatives)?;
     caps = caps
         .generation(
             GenerationSupport::builder()
@@ -261,19 +256,31 @@ fn merge_caps(
         )
         .reasoning(reasoning)
         .tool_kinds(
-            fill_set(projected.tool_kinds(), declared.tool_kinds())?
-                .iter()
-                .copied(),
+            merge_set(
+                projected.tool_kinds(),
+                declared.tool_kinds(),
+                &negatives.tool_kinds,
+            )?
+            .iter()
+            .copied(),
         )
         .features(
-            fill_set(projected.features(), declared.features())?
-                .iter()
-                .copied(),
+            merge_set(
+                projected.features(),
+                declared.features(),
+                &negatives.features,
+            )?
+            .iter()
+            .copied(),
         )
         .cache_mechanisms(
-            fill_set(projected.cache_mechanisms(), declared.cache_mechanisms())?
-                .iter()
-                .copied(),
+            merge_set(
+                projected.cache_mechanisms(),
+                declared.cache_mechanisms(),
+                &negatives.cache,
+            )?
+            .iter()
+            .copied(),
         );
     if let Some(value) = fill_option(projected.streaming(), declared.streaming())? {
         caps = caps.streaming(value);
@@ -284,23 +291,51 @@ fn merge_caps(
     if let Some(value) = fill_option(projected.max_output(), declared.max_output())? {
         caps = caps.max_output(value);
     }
-    for mode in fill_set(projected.structured_output(), declared.structured_output())? {
-        caps = caps.structured_output(*mode);
+    if let Some(value) = fill_option(projected.min_output(), declared.min_output())? {
+        caps = caps.min_output(value);
+    }
+    for mode in merge_set(
+        projected.structured_output(),
+        declared.structured_output(),
+        &negatives.structured,
+    )? {
+        caps = caps.structured_output(mode);
     }
     caps.build().map_err(|_| EvidenceError::Disputed)
 }
 
-fn fill_set<'a, T: PartialEq + Ord>(
-    projected: &'a std::collections::BTreeSet<T>,
-    declared: &'a std::collections::BTreeSet<T>,
-) -> Result<&'a std::collections::BTreeSet<T>, EvidenceError> {
-    if projected.is_empty() {
-        Ok(declared)
-    } else if declared.is_empty() || projected == declared {
-        Ok(projected)
-    } else {
-        Err(EvidenceError::Disputed)
+/// Reasoning merges subfield by subfield: efforts union, budget fills from
+/// absence, and an established refusal of disabling disputes a declaration.
+fn merge_reasoning(
+    projected: &norte::Reasoning,
+    declared: &norte::Reasoning,
+    negatives: &projection::Negatives,
+) -> Result<norte::Reasoning, EvidenceError> {
+    if negatives.can_disable && declared.can_disable() {
+        return Err(EvidenceError::Disputed);
     }
+    let mut builder = norte::Reasoning::builder()
+        .supported(projected.supported() || declared.supported())
+        .can_disable(!negatives.can_disable && (projected.can_disable() || declared.can_disable()))
+        .efforts(projected.efforts().union(declared.efforts()).copied())
+        .supports_budget(projected.supports_budget() || declared.supports_budget());
+    if let Some(budget) = fill_option(projected.max_budget(), declared.max_budget())? {
+        builder = builder.max_budget(budget);
+    }
+    builder.build().map_err(|_| EvidenceError::Disputed)
+}
+
+/// Union per element, refusing any element the evidence establishes as
+/// unsupported. Absence from the projected set alone is unknown, not refusal.
+fn merge_set<T: PartialEq + Ord + Copy>(
+    projected: &std::collections::BTreeSet<T>,
+    declared: &std::collections::BTreeSet<T>,
+    negatives: &std::collections::BTreeSet<T>,
+) -> Result<std::collections::BTreeSet<T>, EvidenceError> {
+    if declared.iter().any(|value| negatives.contains(value)) {
+        return Err(EvidenceError::Disputed);
+    }
+    Ok(projected.union(declared).copied().collect())
 }
 
 fn fill_option<T: PartialEq + Copy>(

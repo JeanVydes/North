@@ -30,9 +30,18 @@ pub(super) struct Deployment {
     pub(super) authority: ScopeId,
     pub(super) authentication: AuthRequirement,
     credential_env: Option<CredentialVariable>,
+    /// Cache mechanisms this deployment authorizes for host-marked boundaries.
+    /// Technical capability alone never grants them; absent means none.
+    #[serde(default)]
+    pub(super) cache: Vec<norte::CacheMechanism>,
 }
 
 impl Deployment {
+    /// Cache mechanisms authorized by this deployment grant.
+    pub(super) fn cache_grant(&self) -> std::collections::BTreeSet<norte::CacheMechanism> {
+        self.cache.iter().copied().collect()
+    }
+
     /// The service identity this grant commits to.
     pub(super) fn service(&self) -> &Url {
         &self.service

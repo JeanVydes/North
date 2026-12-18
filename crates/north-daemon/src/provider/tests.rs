@@ -350,6 +350,7 @@ impl Model for Recording {
 
 fn recording(
     capabilities: &GenerationCapabilities,
+    grant: &std::collections::BTreeSet<CacheMechanism>,
 ) -> (super::granted::Granted, Arc<Mutex<Option<ModelRequest>>>) {
     let seen = Arc::new(Mutex::new(None));
     let model = super::granted::Granted::new(
@@ -362,6 +363,7 @@ fn recording(
             seen: seen.clone(),
         }),
         capabilities,
+        grant,
     );
     (model, seen)
 }
@@ -373,7 +375,8 @@ async fn the_grant_admits_only_fields_covered_by_the_binding() {
         .output(Modality::Text)
         .build()
         .expect("capabilities");
-    let (model, seen) = recording(&plain);
+    let explicit = std::collections::BTreeSet::from([CacheMechanism::Explicit]);
+    let (model, seen) = recording(&plain, &explicit);
     let fresh = || ModelRequest::new(model.reference().clone(), vec![Message::user("hi")]);
     let mut cached = fresh();
     cached.cache_boundaries = vec![1];
@@ -399,11 +402,18 @@ async fn the_grant_admits_only_fields_covered_by_the_binding() {
         .cache_mechanism(CacheMechanism::Explicit)
         .build()
         .expect("caching capabilities");
-    let (model, seen) = recording(&caching);
+    let (model, seen) = recording(&caching, &explicit);
     let mut cached = ModelRequest::new(model.reference().clone(), vec![Message::user("hi")]);
     cached.cache_boundaries = vec![1];
     assert!(model.stream(cached).await.is_ok());
     assert!(seen.lock().expect("record lock").is_some());
+
+    // Capability without authority is still a refusal.
+    let (model, seen) = recording(&caching, &std::collections::BTreeSet::new());
+    let mut cached = ModelRequest::new(model.reference().clone(), vec![Message::user("hi")]);
+    cached.cache_boundaries = vec![1];
+    assert!(model.stream(cached).await.is_err());
+    assert!(seen.lock().expect("record lock").is_none());
 }
 
 #[test]
@@ -420,7 +430,8 @@ fn declared_capabilities_complete_only_absent_properties() -> Result<(), Box<dyn
         .max_context(10)
         .max_output(5)
         .build()?;
-    let merged = super::merge_caps(&text, &richer)?;
+    let none = super::projection::Negatives::default();
+    let merged = super::merge_caps(&text, &richer, &none)?;
     assert_eq!(merged.max_context(), Some(10));
     assert_eq!(merged.max_output(), Some(5));
     let conflicting = GenerationCapabilities::builder()
@@ -429,7 +440,7 @@ fn declared_capabilities_complete_only_absent_properties() -> Result<(), Box<dyn
         .max_context(99)
         .build()?;
     assert!(matches!(
-        super::merge_caps(&text, &conflicting),
+        super::merge_caps(&text, &conflicting, &none),
         Err(EvidenceError::Disputed)
     ));
     let empty = GenerationCapabilities::builder().build()?;
@@ -437,7 +448,24 @@ fn declared_capabilities_complete_only_absent_properties() -> Result<(), Box<dyn
         super::require_text(&empty),
         Err(EvidenceError::Unsupported)
     ));
-    let completed = super::merge_caps(&empty, &text)?;
+    super::merge_caps(&empty, &text, &none)?;
+    // An established negative refuses the same element from a declaration,
+    // while unknown elements still complete per element.
+    let mut refused = super::projection::Negatives::default();
+    refused.tool_kinds.insert(norte::ToolKind::Function);
+    let with_tools = GenerationCapabilities::builder()
+        .input(Modality::Text)
+        .output(Modality::Text)
+        .tool_kind(norte::ToolKind::Function)
+        .max_output(7)
+        .build()?;
+    assert!(matches!(
+        super::merge_caps(&empty, &with_tools, &refused),
+        Err(EvidenceError::Disputed)
+    ));
+    let completed = super::merge_caps(&empty, &with_tools, &none)?;
+    assert_eq!(completed.max_output(), Some(7));
+    assert!(completed.tool_kinds().contains(&norte::ToolKind::Function));
     super::require_text(&completed)?;
     Ok(())
 }

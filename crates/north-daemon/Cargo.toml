@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 async-trait = "0.1"
 north-runtime.workspace = true
+north-selection.workspace = true
 north-store-memory = { path = "../north-store-memory", version = "=0.1.0" }
 norte.workspace = true
 icr.workspace = true
@@ -47,7 +48,7 @@ schemars = "1"
 futures-util.workspace = true
 raep-client.workspace = true
 raep-net.workspace = true
-norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "a941200da83f3430231401f4b9298942b5591a80", version = "=0.1.0" }
+norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "6e320f247907db792f3dd04d5c9213b429040d67", version = "=0.1.0" }
 
 [lints]
 workspace = true

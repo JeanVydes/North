@@ -102,14 +102,18 @@ separate transport relocation for a gateway, private endpoint or witness and
 does not change the evidenced identity; the authentication mechanism and its
 credential reference are operator configuration because ICR carries neither.
 `authentication` accepts `{ scheme = "none" }` (no credential reference),
-`{ scheme = "bearer" }` and `{ scheme = "header", name = "..." }` restricted to
-key/token header slots. `query` and `aws_sig_v4` are rejected explicitly before
-any request exists, as are credential headers outside those slots.
+`{ scheme = "bearer" }` and `{ scheme = "header", name = "..." }`; `query` and
+`aws_sig_v4` are rejected explicitly before any request exists. A deployment
+may also list `cache = ["explicit"]` to authorize host-marked prompt-cache
+boundaries for that deployment; the resolved capabilities must also declare
+the explicit mechanism, and neither fact alone grants it.
 `activation_limit` bounds how many deployments and bindings one host activates.
-`[daemon.text]` selects the one binding exposed through RAEP and supplies its
-agent descriptor; without it the daemon exposes no inference. A binding that
-does not resolve, an unknown deployment reference, a mismatched service or an
-unavailable credential stops startup before Ready.
+`[daemon.text]` names the default binding and supplies its agent descriptor;
+without it the daemon exposes no inference. Any installed binding may be
+selected per execution (`north prompt --binding <alias>`); the selection
+grants nothing and the effective binding is authorized before admission. A
+binding that does not resolve, an unknown deployment reference, a mismatched
+service or an unavailable credential stops startup before Ready.
 
 Both supervisor fields are required integers. `parallelism` (1–32) sets a
 separate limit for each of inference, behavior, and cancellation. The

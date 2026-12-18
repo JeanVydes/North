@@ -91,17 +91,6 @@ pub(super) struct Exchange<C: Carrier> {
     result: Result<(), Error<C::Error>>,
 }
 
-/// Wire name of the daemon's inference selection content. The CLI is kept
-/// isolated from the daemon by the dependency graph, so the name is restated
-/// here; the product witness exercises both sides together.
-const SELECTION_EXTENSION: &str = "north.inference";
-
-/// Typed payload of the inference selection part.
-#[derive(serde::Serialize)]
-struct SelectionPayload<'a> {
-    binding: &'a str,
-}
-
 pub(super) async fn execute<C: Carrier>(
     carrier: C,
     command: CommandKind,
@@ -111,7 +100,7 @@ pub(super) async fn execute<C: Carrier>(
         CommandKind::Prompt {
             binding: Some(_), ..
         } => vec![AdvertisedCapability::Extension(
-            ExtensionName::new(SELECTION_EXTENSION).map_err(|_| Error::Protocol)?,
+            ExtensionName::new(north_selection::EXTENSION).map_err(|_| Error::Protocol)?,
         )],
         CommandKind::Prompt { binding: None, .. }
         | CommandKind::Discover
@@ -263,11 +252,13 @@ async fn submit<C: Carrier>(
 ) -> Result<(), Error<C::Error>> {
     let mut parts = vec![ContentPart::Text(text)];
     if let Some(alias) = &selected {
-        let encoded = serde_json::to_string(&SelectionPayload { binding: alias })
-            .map_err(|_| Error::Protocol)?;
+        let encoded = serde_json::to_string(&north_selection::Selection {
+            binding: alias.clone(),
+        })
+        .map_err(|_| Error::Protocol)?;
         let payload = serde_json::from_str(&encoded).map_err(|_| Error::Protocol)?;
         parts.push(ContentPart::Extension(ExtensionContent {
-            name: ExtensionName::new(SELECTION_EXTENSION).map_err(|_| Error::Protocol)?,
+            name: ExtensionName::new(north_selection::EXTENSION).map_err(|_| Error::Protocol)?,
             payload,
         }));
     }

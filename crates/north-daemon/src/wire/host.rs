@@ -94,12 +94,12 @@ fn inference_content(content: &[ContentPart]) -> Result<(String, Option<String>)
         match part {
             ContentPart::Text(value) if prompt.is_none() => prompt = Some(value.clone()),
             ContentPart::Extension(extension)
-                if extension.name.as_str() == super::selection::EXTENSION =>
+                if extension.name.as_str() == north_selection::EXTENSION =>
             {
                 if selected.is_some() {
                     return Err(RuntimeError::Unsupported);
                 }
-                let choice = super::selection::Selection::deserialize(extension.payload.clone())
+                let choice = north_selection::Selection::deserialize(extension.payload.clone())
                     .map_err(|_| RuntimeError::Unsupported)?;
                 if choice.binding.is_empty() {
                     return Err(RuntimeError::Unsupported);

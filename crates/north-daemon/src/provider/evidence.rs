@@ -14,7 +14,7 @@ use super::ProviderError;
 use icr::{
     Registry, ResolutionOutcome, ResolutionRequest, ResolvedContract,
     identity::{OfferingId, SurfaceId},
-    knowledge::{Applicability, Knowledge, ValidityInterval},
+    knowledge::{Applicability, Knowledge, ValidityInterval, earliest_validity_bound},
     ledger::RegistrySchemaVersion,
     publication,
 };
@@ -175,23 +175,6 @@ impl Selection {
     }
 }
 
-/// The earliest validity bound of `scopes` that lies in the future of `now`.
-fn stable_until<'a>(
-    scopes: impl IntoIterator<Item = &'a Applicability>,
-    now: Timestamp,
-) -> Option<Timestamp> {
-    let mut next: Option<Timestamp> = None;
-    for scope in scopes {
-        let validity = scope.validity();
-        for bound in [validity.start(), validity.end()].into_iter().flatten() {
-            if *bound > now && next.is_none_or(|seen| *bound < seen) {
-                next = Some(*bound);
-            }
-        }
-    }
-    next
-}
-
 impl Selector {
     pub(super) fn resolve(
         &self,
@@ -219,7 +202,7 @@ impl Selector {
                 Some(declared) => Ok(Selection {
                     origin: Origin::Declared(Box::new(declared.clone())),
                     scope: self.narrowed(now)?,
-                    stable: stable_until(std::iter::once(&self.conditions), now),
+                    stable: earliest_validity_bound(std::iter::once(&self.conditions), &now),
                 }),
                 None => Err(EvidenceError::NotApplicable),
             },
@@ -305,12 +288,7 @@ impl Selector {
         if !contract_record.applicability.is_valid_at(&now) {
             return Err(EvidenceError::NotApplicable);
         }
-        let stable = stable_until(
-            std::iter::once(&self.conditions)
-                .chain(std::iter::once(&contract_record.applicability))
-                .chain(contract.quirks.iter().map(|assertion| &assertion.scope)),
-            now,
-        );
+        let stable = contract.stable_until(registry, &self.conditions, &now);
         Ok(Selection {
             origin: Origin::Registry {
                 contract,
@@ -362,28 +340,4 @@ pub enum EvidenceError {
 pub(super) fn current() -> Result<Timestamp, ProviderError> {
     Timestamp::try_from(std::time::SystemTime::now())
         .map_err(|_| EvidenceError::NotApplicable.into())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scope(validity: &str) -> Applicability {
-        serde_json::from_str(&format!(r#"{{"validity":{validity}}}"#)).expect("scope")
-    }
-
-    #[test]
-    fn the_stable_horizon_is_the_earliest_future_bound() -> Result<(), Box<dyn std::error::Error>> {
-        let now: Timestamp = "2026-12-17T09:00:00Z".parse()?;
-        let unbounded = scope("{}");
-        assert_eq!(stable_until([&unbounded], now), None);
-        let past = scope(r#"{"start":"2020-01-01T00:00:00Z","end":"2021-01-01T00:00:00Z"}"#);
-        let later = scope(r#"{"start":"2020-01-01T00:00:00Z","end":"2030-01-01T00:00:00Z"}"#);
-        let sooner = scope(r#"{"start":"2027-01-01T00:00:00Z"}"#);
-        assert_eq!(
-            stable_until([&unbounded, &past, &later, &sooner], now),
-            Some("2027-01-01T00:00:00Z".parse()?)
-        );
-        Ok(())
-    }
 }
