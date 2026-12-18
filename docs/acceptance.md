@@ -46,7 +46,7 @@ The phase 1 review covers less than the candidate. The integration PR records th
 | Partial gates | Observed scenario | Reproduction |
 |---|---|---|
 | W04, W05, W20 | Linux workspace verification checks the declared compiler floor and stable. Resolved metadata enforces dependency boundaries and a single exact Norte Git source; the verifier also runs Rustdoc and strict Clippy. This check does not install the binaries. | `sh scripts/verify.sh` in a clean checkout. |
-| W06, W07, W08, W15 | With real processes in explicit mode and known ICR mode, a prompt crosses RAEP WebSocket and the SDK, emits UTF-8 before the terminal outcome, and is not resubmitted. Invalid bearer and mismatched ICR binding are rejected. | `python3 tests/first_inference.py` and `python3 tests/first_inference.py --icr`; deterministic local SSE provider, not live. |
+| W06, W07, W08, W15 | With real processes in explicit mode and known ICR mode, a prompt crosses RAEP WebSocket and the SDK, emits UTF-8 before the terminal outcome, and is not resubmitted. Invalid bearer and mismatched ICR binding are rejected. | `python3 tests/first_inference.py` and `python3 tests/first_inference.py --binding-selection`; deterministic local SSE provider, not live. |
 | W09, W11, W14 | Shared storage and lifecycle checks: CAS, failure before effect, receipts under saturation, bounded orphan handling and observations, startup and shutdown, and late or partial usage. | `cargo test --workspace --locked`. Reopening actual store rows does not establish RAEP journal survival across processes. |
 | W13 | The official client receives 8 positions, applies 6, and sends ACK 6; the gap makes loss explicit and reconnection requests position 6 without resubmission. | `cargo test --locked -p north-cli --test ack_boundary`; typed test carrier, not post-restart bootstrap. |
 | W13 | After one processed event and one unconfirmed event, a new official WebSocket client resumes from the confirmed cursor on the original session and stream. After a clean disconnect, the retained decoded event envelope matches and the same execution settles; the SSE peer receives one request. | `python3 tests/first_inference.py --live-reconnect`; real daemon and SQLite, one live process, held local SSE peer. A third client requesting the ACK-reclaimed origin receives a scoped ReplayUnavailable response without attachment or resubmission. The daemon does not negotiate durable recovery. |
@@ -61,7 +61,7 @@ after failed Start or shutdown before Start. Missing, duplicate, or invalid
 Finish sequences cannot turn into a successful execution. Memory makes
 no restart promise.
 
-`python3 tests/first_inference.py` and `--icr` drive the same supervisor
+`python3 tests/first_inference.py` and `--binding-selection` drive the same supervisor
 inside the daemon with SQLite and the real Norte SDK against an SSE fixture.
 `--usage-recovery` holds the stream open after Finish and a committed rich
 usage report, kills the daemon, and reopens the same SQLite file. The native
