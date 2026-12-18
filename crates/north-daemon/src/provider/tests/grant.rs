@@ -26,9 +26,12 @@ impl Model for Recording {
 fn recording(
     capabilities: &GenerationCapabilities,
     grant: &std::collections::BTreeSet<CacheMechanism>,
-) -> (super::granted::Granted, Arc<Mutex<Option<ModelRequest>>>) {
+) -> (
+    super::super::granted::Granted,
+    Arc<Mutex<Option<ModelRequest>>>,
+) {
     let seen = Arc::new(Mutex::new(None));
-    let model = super::granted::Granted::new(
+    let model = super::super::granted::Granted::new(
         Arc::new(Recording {
             reference: ModelRef::new(
                 ProviderId::new("fixture").expect("provider"),
@@ -93,7 +96,7 @@ async fn the_grant_admits_only_fields_covered_by_the_binding() {
 
 #[test]
 fn declared_capabilities_complete_only_absent_properties() -> Result<(), Box<dyn Error>> {
-    use super::evidence::EvidenceError;
+    use super::super::evidence::EvidenceError;
     let text = GenerationCapabilities::builder()
         .input(Modality::Text)
         .output(Modality::Text)
@@ -105,8 +108,8 @@ fn declared_capabilities_complete_only_absent_properties() -> Result<(), Box<dyn
         .max_context(10)
         .max_output(5)
         .build()?;
-    let none = super::projection::Negatives::default();
-    let merged = super::merge_caps(&text, &richer, &none)?;
+    let none = super::super::projection::Negatives::default();
+    let merged = super::super::reconcile::merge_caps(&text, &richer, &none)?;
     assert_eq!(merged.max_context(), Some(10));
     assert_eq!(merged.max_output(), Some(5));
     let conflicting = GenerationCapabilities::builder()
@@ -115,18 +118,18 @@ fn declared_capabilities_complete_only_absent_properties() -> Result<(), Box<dyn
         .max_context(99)
         .build()?;
     assert!(matches!(
-        super::merge_caps(&text, &conflicting, &none),
+        super::super::reconcile::merge_caps(&text, &conflicting, &none),
         Err(EvidenceError::Disputed)
     ));
     let empty = GenerationCapabilities::builder().build()?;
     assert!(matches!(
-        super::require_text(&empty),
+        super::super::reconcile::require_text(&empty),
         Err(EvidenceError::Unsupported)
     ));
-    super::merge_caps(&empty, &text, &none)?;
+    super::super::reconcile::merge_caps(&empty, &text, &none)?;
     // An established negative refuses the same element from a declaration,
     // while unknown elements still complete per element.
-    let mut refused = super::projection::Negatives::default();
+    let mut refused = super::super::projection::Negatives::default();
     refused.tool_kinds.insert(norte::ToolKind::Function);
     let with_tools = GenerationCapabilities::builder()
         .input(Modality::Text)
@@ -135,12 +138,12 @@ fn declared_capabilities_complete_only_absent_properties() -> Result<(), Box<dyn
         .max_output(7)
         .build()?;
     assert!(matches!(
-        super::merge_caps(&empty, &with_tools, &refused),
+        super::super::reconcile::merge_caps(&empty, &with_tools, &refused),
         Err(EvidenceError::Disputed)
     ));
-    let completed = super::merge_caps(&empty, &with_tools, &none)?;
+    let completed = super::super::reconcile::merge_caps(&empty, &with_tools, &none)?;
     assert_eq!(completed.max_output(), Some(7));
     assert!(completed.tool_kinds().contains(&norte::ToolKind::Function));
-    super::require_text(&completed)?;
+    super::super::reconcile::require_text(&completed)?;
     Ok(())
 }

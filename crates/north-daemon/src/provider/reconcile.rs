@@ -48,7 +48,7 @@ pub(super) fn reconcile(
 
 /// This host's generation profile is text I/O; a composition without established
 /// text on both sides is not materializable here.
-fn require_text(caps: &GenerationCapabilities) -> Result<(), EvidenceError> {
+pub(super) fn require_text(caps: &GenerationCapabilities) -> Result<(), EvidenceError> {
     let modalities = caps.modalities();
     let has_text = modalities.input().contains_key(&Modality::Text)
         && modalities.output().contains(&Modality::Text);
@@ -63,7 +63,7 @@ fn require_text(caps: &GenerationCapabilities) -> Result<(), EvidenceError> {
 /// negatives refuse a declaration claiming them, and elements the evidence
 /// leaves unknown may be completed by the declaration. Scalars complete
 /// only from absence and dispute on differing established values.
-fn merge_caps(
+pub(super) fn merge_caps(
     projected: &GenerationCapabilities,
     declared: &GenerationCapabilities,
     negatives: &projection::Negatives,
