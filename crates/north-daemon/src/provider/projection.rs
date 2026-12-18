@@ -12,8 +12,8 @@ use icr::{
 };
 use jiff::Timestamp;
 use norte::{
-    Feature, GenerationCapabilities, GenerationCapabilitiesBuilder, GenerationSupport,
-    GenerationSupportBuilder, Modality, Reasoning, SupportedParam, ToolKind,
+    CacheMechanism, Feature, GenerationCapabilities, GenerationCapabilitiesBuilder,
+    GenerationSupport, GenerationSupportBuilder, Modality, Reasoning, SupportedParam, ToolKind,
     http::{Quirk, Quirks},
 };
 
@@ -176,6 +176,33 @@ fn capabilities(native: &ResolvedContract) -> Result<GenerationCapabilities, Pro
             } => {
                 caps = caps.feature(Feature::ForcedToolChoice);
             }
+            OperationFact::Feature {
+                feature: icr::records::Feature::ImplicitCache,
+                supported: true,
+            } => {
+                caps = caps.cache_mechanism(CacheMechanism::Automatic);
+            }
+            OperationFact::Feature {
+                feature: icr::records::Feature::ExplicitCache,
+                supported: true,
+            } => {
+                caps = caps.cache_mechanism(CacheMechanism::Explicit);
+            }
+            OperationFact::PromptCache { .. } => {
+                caps = caps.cache_mechanism(CacheMechanism::Automatic);
+            }
+            OperationFact::CacheWrites {
+                automatic,
+                explicit,
+                ..
+            } => {
+                if *automatic {
+                    caps = caps.cache_mechanism(CacheMechanism::Automatic);
+                }
+                if *explicit {
+                    caps = caps.cache_mechanism(CacheMechanism::Explicit);
+                }
+            }
             OperationFact::MinOutputTokens { min } => {
                 // The SDK cannot express a minimum, so only contradictory evidence is
                 // rejected: an established ceiling below the required minimum can never
@@ -186,13 +213,19 @@ fn capabilities(native: &ResolvedContract) -> Result<GenerationCapabilities, Pro
                     return Err(EvidenceError::Disputed.into());
                 }
             }
-            // Ignored deliberately, and nothing is granted by ignoring it:
-            // - these belong to other operations, resources or modalities with
-            //   their own contracts and owners;
-            // - these have no executable field in this SDK revision, so the
-            //   adapter's own wire contract remains the enforcement point;
-            // - the remaining feature flags describe request policies (cache
-            //   keys, file downloads, refusal shape) that no capability field owns.
+            // Ignored deliberately, and nothing is granted by ignoring it, by owner:
+            // - other operations, resources or modalities with their own contracts
+            //   (batch, embeddings, decisions, file services, retention);
+            // - no executable field exists in this SDK revision, so the adapter's
+            //   wire contract remains the enforcement point (default effort,
+            //   thinking threshold, token bounds beyond the context ceiling,
+            //   schema placement, cache key order);
+            // - request validation and continuity, owned by the adapter's request
+            //   preparation and continuity adapters (incompatible parameters,
+            //   function requirements, prior thinking, continuation, signature
+            //   replay, stream usage decoding);
+            // - the remaining feature flags describe request policies (cache keys,
+            //   file downloads, refusal shape) that no capability field owns.
             OperationFact::BatchOutputTokens { .. }
             | OperationFact::EmbeddingDimensions { .. }
             | OperationFact::EmbeddingInputs { .. }
@@ -214,8 +247,6 @@ fn capabilities(native: &ResolvedContract) -> Result<GenerationCapabilities, Pro
             | OperationFact::SignatureReplay { .. }
             | OperationFact::StreamUsage { .. }
             | OperationFact::SchemaPlacement { .. }
-            | OperationFact::PromptCache { .. }
-            | OperationFact::CacheWrites { .. }
             | OperationFact::CacheKeyOrder { .. }
             | OperationFact::RetentionDays { .. }
             | OperationFact::Feature { .. } => {}
