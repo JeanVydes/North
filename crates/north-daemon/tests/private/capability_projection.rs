@@ -1,3 +1,5 @@
+//! Private capability-projection regressions loaded by the unit-test build.
+
 use super::super::super::Adapter;
 use super::super::super::evidence::EvidenceError;
 use super::super::{Negatives, ProviderError};
@@ -177,3 +179,6 @@ fn signature_replay_is_rejected_explicitly() {
         Err(ProviderError::Evidence(EvidenceError::Unsupported))
     ));
 }
+
+#[path = "capability_reconciliation.rs"]
+mod reconciliation;

@@ -42,6 +42,7 @@ EXPECTED_USAGE = {
 class ProviderPeer(BaseHTTPRequestHandler):
     calls: queue.Queue = queue.Queue()
     release = threading.Event()
+    responses_release = threading.Event()
     hold_after_usage = False
 
     def log_message(self, *_):
@@ -63,7 +64,9 @@ class ProviderPeer(BaseHTTPRequestHandler):
             assert not any(name in self.headers for name in ("traceparent", "tracestate", "baggage"))
         credential = self.headers.get("Authorization") or self.headers.get("X-Api-Key")
         self.calls.put((self.path, credential, body))
-        if body["messages"][-1]["content"] == "provider rejected request":
+        responses = self.path == "/responses"
+        prompt = json.dumps(body["input"]) if responses else body["messages"][-1]["content"]
+        if prompt == "provider rejected request":
             error = json.dumps({"error": {"message": PROVIDER_ERROR,
                                          "type": "invalid_request_error"}}).encode()
             self.send_response(400)
@@ -71,6 +74,29 @@ class ProviderPeer(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(error)))
             self.end_headers()
             self.wfile.write(error)
+            return
+        if responses:
+            events = [
+                {"type": "response.created", "response": {
+                    "id": "responses-witness", "status": "in_progress", "model": body["model"],
+                }},
+                {"type": "response.output_text.delta", "output_index": 0, "delta": "café "},
+                {"type": "response.output_text.delta", "output_index": 0, "delta": "🧭"},
+                {"type": "response.completed", "response": {
+                    "id": "responses-witness", "status": "completed", "model": body["model"],
+                    "usage": {"input_tokens": 3, "output_tokens": 2},
+                }},
+            ]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for index, event in enumerate(events):
+                self.wfile.write(("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode())
+                self.wfile.flush()
+                if index == 1:
+                    assert self.responses_release.wait(8), "CLI did not receive Responses text before completion"
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
             return
         truncated = body["messages"][-1]["content"] == "truncate before Finish"
         base = {"id": "provider-witness", "object": "chat.completion.chunk",
@@ -134,7 +160,7 @@ def provider_config(port):
               "validity": {"start": "2020-01-01T00:00:00Z", "end": "2030-01-01T00:00:00Z"}}
     return {
         "registry": {"path": str(registry), "digest": ICR_DATASET_DIGEST},
-        "activation_limit": 8,
+        "activation_limit": 12,
         "deployments": {
             "upstream": {
                 "service": "https://api.openai.com/v1",
@@ -196,6 +222,39 @@ def provider_config(port):
                     "capabilities": {"modalities": {"input": {"text": {}},
                                                      "output": ["text"]}},
                 },
+            },
+            "responses-declared": {
+                "deployment": "upstream",
+                "conditions": stream,
+                "declared": {
+                    "provider": "openai",
+                    "wire": "openai.responses",
+                    "model": "private-responses",
+                    "route": "responses",
+                    "capabilities": {"modalities": {"input": {"text": {}},
+                                                     "output": ["text"]}},
+                },
+            },
+            "max-output-override": {
+                "offering": "openai/gpt-6.3-astra",
+                "surface": "openai/chat-completions",
+                "deployment": "upstream",
+                "conditions": stream,
+                "declared": {"capabilities": {"max_output": 4096}},
+            },
+            "structured-output-override": {
+                "offering": "openai/gpt-6.3-astra",
+                "surface": "openai/chat-completions",
+                "deployment": "upstream",
+                "conditions": stream,
+                "declared": {"capabilities": {"structured_output": ["strict_schema"]}},
+            },
+            "structured-output-empty": {
+                "offering": "openai/gpt-6.3-astra",
+                "surface": "openai/chat-completions",
+                "deployment": "upstream",
+                "conditions": stream,
+                "declared": {"capabilities": {"structured_output": []}},
             },
         },
     }
@@ -571,6 +630,36 @@ def verify_binding_selection(target, root, settings, env):
             assert declared.returncode == 0, declared.stderr
             sixth = ProviderPeer.calls.get_nowait()
             assert sixth[2]["model"] == "private-model", sixth
+            for alias in ("max-output-override", "structured-output-override",
+                          "structured-output-empty"):
+                overridden = prompt("--binding", alias)
+                assert overridden.returncode == 0, overridden.stderr
+                call = ProviderPeer.calls.get_nowait()
+                assert (call[0], call[1], call[2]["model"]) == (
+                    "/chat/completions", f"Bearer {KEY}", "gpt-6.3-astra",
+                ), call
+            ProviderPeer.responses_release.clear()
+            response_args = [
+                target / "north", "prompt", "--endpoint", origin,
+                "--token-env", "NORTH_DAEMON_TOKEN", "--binding",
+                "responses-declared", "orientation",
+            ]
+            with subprocess.Popen(response_args, cwd=root, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as responses:
+                try:
+                    first = wait_for_text(responses.stdout, "café ".encode())
+                finally:
+                    ProviderPeer.responses_release.set()
+                output, error = responses.communicate(timeout=15)
+                assert responses.returncode == 0, error
+                assert first + output == "café 🧭".encode()
+            path, auth, request = ProviderPeer.calls.get_nowait()
+            assert (path, auth, request["model"]) == (
+                "/responses", f"Bearer {KEY}", "private-responses",
+            ), (path, auth, request)
+            assert request["stream"] is True
+            assert "orientation" in json.dumps(request["input"])
+            assert "previous_response_id" not in request and "conversation" not in request
             rejected = prompt("--binding", "absent")
             assert rejected.returncode != 0, "unknown binding alias was admitted"
             assert ProviderPeer.calls.empty(), "rejected selection reached inference"
@@ -733,6 +822,7 @@ def verify(target, usage_recovery=False, fault_then_ok=False,
                   f"{scenario}, clean shutdown")
     finally:
         handler.release.set()
+        handler.responses_release.set()
         peer.shutdown()
         peer.server_close()
         server.join(timeout=5)
@@ -746,12 +836,14 @@ def experimental_http_metrics():
     metrics_key = "north-ci-provider-fixture-only"
     build = subprocess.run(
         ["cargo", "test", "--offline", "--locked", "-p", "north-daemon",
-         "--lib", "--no-run", "--message-format=json-render-diagnostics"],
+         "--test", "experimental_http_metrics", "--no-run",
+         "--message-format=json-render-diagnostics"],
         cwd=ROOT, check=True, stdout=subprocess.PIPE, timeout=600,
     )
     binary, = (record["executable"] for record in map(json.loads, build.stdout.splitlines())
                if record["reason"] == "compiler-artifact" and record.get("executable")
-               and record["profile"]["test"] and record["target"]["name"] == "north_daemon")
+               and record["profile"]["test"]
+               and record["target"]["name"] == "experimental_http_metrics")
     with ThreadingHTTPServer(("127.0.0.1", 0), ProviderPeer) as peer:
         peer.check_propagation = True
         ProviderPeer.release.set()
@@ -759,8 +851,7 @@ def experimental_http_metrics():
         serving.start()
         try:
             subprocess.run(
-                [binary, "--ignored", "--exact",
-                 "provider::experimental_http_metrics::same_binding_without_export"],
+                [binary, "--ignored", "--exact", "same_binding_without_export"],
                 check=True, timeout=30,
                 env={"FIXTURE_API_KEY": metrics_key, "NO_PROXY": "*",
                      "NORTH_WITNESS_PORT": str(peer.server_port),

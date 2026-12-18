@@ -1,3 +1,5 @@
+//! Private executable-identity fingerprint unit tests.
+
 //! The binding fingerprint commits the effective executable identity only.
 
 use super::super::{ExecutableIdentity, fingerprint};
@@ -70,26 +72,48 @@ impl Effective<'_> {
 
 #[test]
 fn equivalent_effective_contracts_share_one_fingerprint() {
-    let (provider, model, wire, service) = (id("openai"), model_id("gpt-6"), wire(), service());
-    let (auth, caps, quirks, cache_grant) = (
+    let (registry_provider, registry_model, registry_wire, registry_service) =
+        (id("openai"), model_id("gpt-6"), wire(), service());
+    let (registry_auth, registry_caps, registry_quirks, registry_cache) = (
         AuthRequirement::None,
         capabilities(1024),
         Quirks::new(),
         BTreeSet::new(),
     );
-    let effective = Effective {
-        provider: &provider,
-        model: &model,
-        wire: &wire,
-        service: &service,
+    let registry = Effective {
+        provider: &registry_provider,
+        model: &registry_model,
+        wire: &registry_wire,
+        service: &registry_service,
         route: "chat/completions",
         authority: "lane-a",
-        authentication: &auth,
-        capabilities: &caps,
-        quirks: &quirks,
-        cache_grant: &cache_grant,
+        authentication: &registry_auth,
+        capabilities: &registry_caps,
+        quirks: &registry_quirks,
+        cache_grant: &registry_cache,
     };
-    assert_eq!(effective.stamp(), effective.stamp());
+
+    let (operator_provider, operator_model, operator_wire, operator_service) =
+        (id("openai"), model_id("gpt-6"), wire(), service());
+    let (operator_auth, operator_caps, operator_quirks, operator_cache) = (
+        AuthRequirement::None,
+        capabilities(1024),
+        Quirks::new(),
+        BTreeSet::new(),
+    );
+    let operator = Effective {
+        provider: &operator_provider,
+        model: &operator_model,
+        wire: &operator_wire,
+        service: &operator_service,
+        route: "chat/completions",
+        authority: "lane-a",
+        authentication: &operator_auth,
+        capabilities: &operator_caps,
+        quirks: &operator_quirks,
+        cache_grant: &operator_cache,
+    };
+    assert_eq!(registry.stamp(), operator.stamp());
 }
 
 #[test]

@@ -1,14 +1,11 @@
 //! Evaluate a trusted immutable ICR dataset for this effect, not for process startup forever.
 //!
-//! One binding path with one authority per property:
-//! - ICR coordinates (offering and surface) make the registry the source of the
-//!   wire, model, route, capabilities and quirks. If they do not resolve, the
-//!   binding fails; it is never retried as declared coordinates.
-//! - Declared coordinates describe a service the registry does not know. They are
-//!   admitted only when no ICR coordinates are present, so two authorities never
-//!   answer for the same property.
-//! - The deployment, service commitment, authentication and credential always
-//!   belong to the operator.
+//! ICR coordinates select the registry baseline; explicit operator declarations
+//! take precedence property by property, while omissions retain applicable ICR
+//! knowledge. An unresolved ICR selection fails rather than falling back to
+//! declared coordinates. A binding without ICR coordinates uses its complete
+//! operator declaration. The deployment, effective service authorization,
+//! authentication and credential always belong to the operator.
 
 use super::ProviderError;
 use icr::{

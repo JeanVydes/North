@@ -8,6 +8,10 @@ use declared::declared;
 use facts::apply_facts;
 use icr::ResolvedContract;
 
+#[cfg(test)]
+#[path = "../../../tests/private/capability_projection.rs"]
+mod tests;
+
 pub(super) fn capabilities(
     contract: &ResolvedContract,
     adapter: Adapter,

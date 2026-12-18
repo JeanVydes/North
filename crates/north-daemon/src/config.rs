@@ -231,4 +231,5 @@ fn checked_store_path(path: &Path) -> Result<PathBuf, ConfigError> {
 }
 
 #[cfg(test)]
+#[path = "../tests/private/config.rs"]
 mod tests;

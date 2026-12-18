@@ -127,37 +127,3 @@ impl TryFrom<String> for CredentialVariable {
         Ok(Self(name))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn credential_references_are_not_arbitrary_environment_access() {
-        for name in [
-            "PATH",
-            "_API_KEY",
-            "1X_API_KEY",
-            "bad_API_KEY",
-            "X_API_KEY\n",
-            "A-B_API_KEY",
-            "É_API_KEY",
-            "NORTH_PROVIDER_KEY",
-        ] {
-            assert!(CredentialVariable::try_from(name.to_owned()).is_err());
-        }
-        for name in [
-            "OPENAI_API_KEY",
-            "ANTHROPIC_API_KEY",
-            "GEMINI_API_KEY",
-            "SUBQ_API_KEY",
-            "OPENROUTER_API_KEY",
-            "DEEPSEEK_API_KEY",
-            "EXAMPLE_9_API_KEY",
-        ] {
-            assert!(CredentialVariable::try_from(name.to_owned()).is_ok());
-        }
-        assert!(CredentialVariable::try_from(format!("{}_API_KEY", "A".repeat(120))).is_ok());
-        assert!(CredentialVariable::try_from(format!("{}_API_KEY", "A".repeat(121))).is_err());
-    }
-}

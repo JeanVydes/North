@@ -1,3 +1,5 @@
+//! Private execution-grant unit tests.
+
 use super::*;
 
 struct Recording {

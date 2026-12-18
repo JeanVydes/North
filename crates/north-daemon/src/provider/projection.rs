@@ -1,4 +1,4 @@
-//! Project confirmed generation facts onto the existing executable SDK types.
+//! Reconcile ICR defaults with explicit operator declarations before materializing SDK types.
 
 use super::{
     ProviderError,
@@ -19,9 +19,8 @@ use norte::{
     http::{Quirk, Quirks},
 };
 
-/// Established negatives: properties the evidence affirmatively refuses.
-/// They are knowledge, distinct from absence, and an operator declaration
-/// may not claim them.
+/// Established ICR negatives, distinct from absence. An explicit operator
+/// declaration replaces the corresponding property's effect during reconciliation.
 #[derive(Default)]
 pub(super) struct Negatives {
     pub(super) tool_kinds: std::collections::BTreeSet<ToolKind>,
@@ -228,39 +227,5 @@ fn cross_check(asserted: &Quirks, fact: Option<Quirk>) -> Result<(), EvidenceErr
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use norte::http::{Quirk, Quirks, StreamTermination};
-
-    fn asserted(quirk: Quirk) -> Quirks {
-        let mut quirks = Quirks::new();
-        quirks.insert(quirk);
-        quirks
-    }
-
-    #[test]
-    fn contradictory_stream_termination_is_disputed() {
-        let asserted = asserted(Quirk::StreamTermination(
-            StreamTermination::SentinelRequired,
-        ));
-        assert!(matches!(
-            cross_check(
-                &asserted,
-                Some(Quirk::StreamTermination(
-                    StreamTermination::FinishEventRequired
-                ))
-            ),
-            Err(EvidenceError::Disputed)
-        ));
-        assert!(
-            cross_check(
-                &asserted,
-                Some(Quirk::StreamTermination(
-                    StreamTermination::SentinelRequired
-                ))
-            )
-            .is_ok()
-        );
-        assert!(cross_check(&asserted, None).is_ok());
-    }
-}
+#[path = "../../tests/private/projection.rs"]
+mod tests;

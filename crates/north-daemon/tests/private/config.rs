@@ -1,3 +1,5 @@
+//! Private configuration-boundary unit tests; public startup behavior is covered in product tests.
+
 #[allow(
     clippy::wildcard_imports,
     reason = "module split keeps the parent scope explicit"

@@ -105,24 +105,26 @@ fn structured(
     partial: &mut PartialCapabilities,
     negatives: &mut Negatives,
 ) -> Result<(), EvidenceError> {
-    if overrides.structured_output.is_some() {
-        return Ok(());
-    }
-    let mut supported = BTreeSet::new();
-    for (mode, knowledge) in &generation.structured_outputs {
-        match read(Some(knowledge), false)? {
-            Some(OutputSupport::Supported) => {
-                supported.insert(*mode);
-                add_parameter(partial, SupportedParam::StructuredOutput);
+    let override_modes = overrides.structured_output.as_ref();
+    let mut supported = override_modes.cloned().unwrap_or_default();
+    if override_modes.is_none() {
+        for (mode, knowledge) in &generation.structured_outputs {
+            match read(Some(knowledge), false)? {
+                Some(OutputSupport::Supported) => {
+                    supported.insert(*mode);
+                }
+                Some(OutputSupport::Unsupported) => {
+                    negatives.structured.insert(*mode);
+                }
+                Some(OutputSupport::Preview) | None => {}
             }
-            Some(OutputSupport::Unsupported) => {
-                negatives.structured.insert(*mode);
-            }
-            Some(OutputSupport::Preview) | None => {}
         }
     }
     if !supported.is_empty() {
-        partial.structured_output = Some(supported);
+        if override_modes.is_none() {
+            partial.structured_output = Some(supported);
+        }
+        add_parameter(partial, SupportedParam::StructuredOutput);
     }
     Ok(())
 }
@@ -137,10 +139,14 @@ fn limits(
     {
         partial.max_context = Some(limit.get());
     }
-    if overrides.max_output.is_none()
-        && let Some(limit) = read(Some(&generation.limits.max_output_tokens), false)?.copied()
-    {
-        partial.max_output = Some(limit.get());
+    let max_output = match overrides.max_output {
+        Some(limit) => Some(limit),
+        None => read(Some(&generation.limits.max_output_tokens), false)?.map(|limit| limit.get()),
+    };
+    if let Some(limit) = max_output {
+        if overrides.max_output.is_none() {
+            partial.max_output = Some(limit);
+        }
         add_parameter(partial, SupportedParam::MaxOutputTokens);
     }
     Ok(())

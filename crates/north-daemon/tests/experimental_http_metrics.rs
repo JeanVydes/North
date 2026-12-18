@@ -1,3 +1,5 @@
+//! Public Norte transport instrumentation conformance test using a loopback peer.
+
 //! Developer-only experiment: stable Norte transport, experimental SDK views.
 //! The Python launcher owns a loopback peer and supplies a clean environment.
 use std::{error::Error, sync::Arc, time::Duration};

@@ -1,3 +1,5 @@
+//! Private deployment-authorization unit tests.
+
 use super::*;
 
 #[derive(serde::Deserialize)]

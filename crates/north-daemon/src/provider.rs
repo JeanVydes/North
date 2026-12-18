@@ -264,6 +264,5 @@ fn check_endpoint(url: &Url) -> Result<(), ProviderError> {
 }
 
 #[cfg(test)]
-mod experimental_http_metrics;
-#[cfg(test)]
+#[path = "../tests/private/provider.rs"]
 mod tests;
