@@ -32,11 +32,9 @@ fn capabilities(max_output: u64) -> GenerationCapabilities {
         .expect("capabilities")
 }
 
-fn quirks() -> Quirks {
-    Quirks::new()
-}
-
-fn identity<'a>(
+/// One effective identity under test, with the values a case may vary.
+#[derive(Clone, Copy)]
+struct Effective<'a> {
     provider: &'a ProviderId,
     model: &'a ModelId,
     wire: &'a WireFamily,
@@ -44,186 +42,135 @@ fn identity<'a>(
     route: &'a str,
     authority: &'a str,
     authentication: &'a AuthRequirement,
-    caps: &'a GenerationCapabilities,
+    capabilities: &'a GenerationCapabilities,
     quirks: &'a Quirks,
-) -> ExecutableIdentity<'a> {
-    ExecutableIdentity {
-        version: "north/executable-generation/v2",
-        provider,
-        wire,
-        model,
-        service,
-        route,
-        authority,
-        authentication,
-        capabilities: caps,
-        quirks,
-    }
 }
 
-fn stamp(value: &ExecutableIdentity<'_>) -> [u8; 32] {
-    fingerprint(value).expect("fingerprint")
+impl Effective<'_> {
+    fn stamp(&self) -> [u8; 32] {
+        fingerprint(&ExecutableIdentity {
+            version: "north/executable-generation/v2",
+            provider: self.provider,
+            wire: self.wire,
+            model: self.model,
+            service: self.service,
+            route: self.route,
+            authority: self.authority,
+            authentication: self.authentication,
+            capabilities: self.capabilities,
+            quirks: self.quirks,
+        })
+        .expect("fingerprint")
+    }
 }
 
 #[test]
 fn equivalent_effective_contracts_share_one_fingerprint() {
     let (provider, model, wire, service) = (id("openai"), model_id("gpt-6"), wire(), service());
-    let (auth, caps, quirks) = (AuthRequirement::None, capabilities(1024), quirks());
-    let first = identity(
-        &provider,
-        &model,
-        &wire,
-        &service,
-        "chat/completions",
-        "lane-a",
-        &auth,
-        &caps,
-        &quirks,
-    );
-    let same = identity(
-        &provider,
-        &model,
-        &wire,
-        &service,
-        "chat/completions",
-        "lane-a",
-        &auth,
-        &caps,
-        &quirks,
-    );
-    assert_eq!(stamp(&first), stamp(&same));
+    let (auth, caps, quirks) = (AuthRequirement::None, capabilities(1024), Quirks::new());
+    let effective = Effective {
+        provider: &provider,
+        model: &model,
+        wire: &wire,
+        service: &service,
+        route: "chat/completions",
+        authority: "lane-a",
+        authentication: &auth,
+        capabilities: &caps,
+        quirks: &quirks,
+    };
+    assert_eq!(effective.stamp(), effective.stamp());
 }
 
 #[test]
-fn every_semantically_relevant_property_changes_the_fingerprint() {
+fn identity_fields_change_the_fingerprint() {
     let (provider, model, wire, service) = (id("openai"), model_id("gpt-6"), wire(), service());
-    let (auth, caps, quirks) = (AuthRequirement::None, capabilities(1024), quirks());
-    let base = identity(
-        &provider,
-        &model,
-        &wire,
-        &service,
-        "chat/completions",
-        "lane-a",
-        &auth,
-        &caps,
-        &quirks,
-    );
-    let reference = stamp(&base);
+    let (auth, caps, quirks) = (AuthRequirement::None, capabilities(1024), Quirks::new());
+    let base = Effective {
+        provider: &provider,
+        model: &model,
+        wire: &wire,
+        service: &service,
+        route: "chat/completions",
+        authority: "lane-a",
+        authentication: &auth,
+        capabilities: &caps,
+        quirks: &quirks,
+    };
+    let reference = base.stamp();
 
     let other_provider = id("anthropic");
     let other_model = model_id("gpt-6-mini");
     let other_wire = WireFamily::new("openai.responses").expect("wire");
     let other_service = Url::parse("https://api.example.org/v2").expect("url");
+    for changed in [
+        Effective {
+            provider: &other_provider,
+            ..base
+        },
+        Effective {
+            model: &other_model,
+            ..base
+        },
+        Effective {
+            wire: &other_wire,
+            ..base
+        },
+        Effective {
+            service: &other_service,
+            ..base
+        },
+    ] {
+        assert_ne!(reference, changed.stamp());
+    }
+}
+
+#[test]
+fn authorization_and_capability_fields_change_the_fingerprint() {
+    let (provider, model, wire, service) = (id("openai"), model_id("gpt-6"), wire(), service());
+    let (auth, caps, quirks) = (AuthRequirement::None, capabilities(1024), Quirks::new());
+    let base = Effective {
+        provider: &provider,
+        model: &model,
+        wire: &wire,
+        service: &service,
+        route: "chat/completions",
+        authority: "lane-a",
+        authentication: &auth,
+        capabilities: &caps,
+        quirks: &quirks,
+    };
+    let reference = base.stamp();
+
     let other_caps = capabilities(2048);
     let mut other_quirks = Quirks::new();
     other_quirks.insert(Quirk::StreamUsageMode(
         norte::http::StreamUsageMode::FinalOnly,
     ));
     let bearer = AuthRequirement::Bearer;
-
     for changed in [
-        stamp(&identity(
-            &other_provider,
-            &model,
-            &wire,
-            &service,
-            "chat/completions",
-            "lane-a",
-            &auth,
-            &caps,
-            &quirks,
-        )),
-        stamp(&identity(
-            &provider,
-            &other_model,
-            &wire,
-            &service,
-            "chat/completions",
-            "lane-a",
-            &auth,
-            &caps,
-            &quirks,
-        )),
-        stamp(&identity(
-            &provider,
-            &model,
-            &other_wire,
-            &service,
-            "chat/completions",
-            "lane-a",
-            &auth,
-            &caps,
-            &quirks,
-        )),
-        stamp(&identity(
-            &provider,
-            &model,
-            &wire,
-            &other_service,
-            "chat/completions",
-            "lane-a",
-            &auth,
-            &caps,
-            &quirks,
-        )),
-        stamp(&identity(
-            &provider,
-            &model,
-            &wire,
-            &service,
-            "responses",
-            "lane-a",
-            &auth,
-            &caps,
-            &quirks,
-        )),
-        stamp(&identity(
-            &provider,
-            &model,
-            &wire,
-            &service,
-            "chat/completions",
-            "lane-b",
-            &auth,
-            &caps,
-            &quirks,
-        )),
-        stamp(&identity(
-            &provider,
-            &model,
-            &wire,
-            &service,
-            "chat/completions",
-            "lane-a",
-            &bearer,
-            &caps,
-            &quirks,
-        )),
-        stamp(&identity(
-            &provider,
-            &model,
-            &wire,
-            &service,
-            "chat/completions",
-            "lane-a",
-            &auth,
-            &other_caps,
-            &quirks,
-        )),
-        stamp(&identity(
-            &provider,
-            &model,
-            &wire,
-            &service,
-            "chat/completions",
-            "lane-a",
-            &auth,
-            &caps,
-            &other_quirks,
-        )),
+        Effective {
+            route: "responses",
+            ..base
+        },
+        Effective {
+            authority: "lane-b",
+            ..base
+        },
+        Effective {
+            authentication: &bearer,
+            ..base
+        },
+        Effective {
+            capabilities: &other_caps,
+            ..base
+        },
+        Effective {
+            quirks: &other_quirks,
+            ..base
+        },
     ] {
-        assert_ne!(reference, changed);
+        assert_ne!(reference, changed.stamp());
     }
 }
 
@@ -233,36 +180,32 @@ fn identifiers_with_separators_stay_independent() {
     // as two independent fields rather than through a concatenated string.
     let provider = id("gateway/regional");
     let model = model_id("org/model/v2");
-    let wire = wire();
-    let service = service();
-    let auth = AuthRequirement::None;
-    let caps = capabilities(1024);
-    let quirks = quirks();
-    let base = stamp(&identity(
-        &provider,
-        &model,
-        &wire,
-        &service,
-        "chat/completions",
-        "lane-a",
-        &auth,
-        &caps,
-        &quirks,
-    ));
+    let (wire, service, auth, caps, quirks) = (
+        wire(),
+        service(),
+        AuthRequirement::None,
+        capabilities(1024),
+        Quirks::new(),
+    );
+    let base = Effective {
+        provider: &provider,
+        model: &model,
+        wire: &wire,
+        service: &service,
+        route: "chat/completions",
+        authority: "lane-a",
+        authentication: &auth,
+        capabilities: &caps,
+        quirks: &quirks,
+    };
     let swapped_provider = id("gateway");
     let swapped_model = model_id("regional/org/model/v2");
-    let swapped = stamp(&identity(
-        &swapped_provider,
-        &swapped_model,
-        &wire,
-        &service,
-        "chat/completions",
-        "lane-a",
-        &auth,
-        &caps,
-        &quirks,
-    ));
-    assert_ne!(base, swapped);
+    let swapped = Effective {
+        provider: &swapped_provider,
+        model: &swapped_model,
+        ..base
+    };
+    assert_ne!(base.stamp(), swapped.stamp());
 }
 
 #[test]
@@ -271,30 +214,28 @@ fn credentials_are_not_part_of_the_identity() {
     // even representable in the identity, so two deployments differing only
     // in secret share a fingerprint.
     let (provider, model, wire, service) = (id("openai"), model_id("gpt-6"), wire(), service());
-    let caps = capabilities(1024);
-    let quirks = quirks();
-    let bearer = AuthRequirement::Bearer;
-    let first = stamp(&identity(
-        &provider,
-        &model,
-        &wire,
-        &service,
-        "chat/completions",
-        "lane-a",
-        &bearer,
-        &caps,
-        &quirks,
-    ));
-    let second = stamp(&identity(
-        &provider,
-        &model,
-        &wire,
-        &service,
-        "chat/completions",
-        "lane-a",
-        &bearer,
-        &caps,
-        &quirks,
-    ));
-    assert_eq!(first, second);
+    let (caps, quirks, bearer) = (capabilities(1024), Quirks::new(), AuthRequirement::Bearer);
+    let first = Effective {
+        provider: &provider,
+        model: &model,
+        wire: &wire,
+        service: &service,
+        route: "chat/completions",
+        authority: "lane-a",
+        authentication: &bearer,
+        capabilities: &caps,
+        quirks: &quirks,
+    };
+    let second = Effective {
+        provider: &provider,
+        model: &model,
+        wire: &wire,
+        service: &service,
+        route: "chat/completions",
+        authority: "lane-a",
+        authentication: &bearer,
+        capabilities: &caps,
+        quirks: &quirks,
+    };
+    assert_eq!(first.stamp(), second.stamp());
 }

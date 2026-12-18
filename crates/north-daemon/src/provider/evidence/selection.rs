@@ -74,17 +74,17 @@ impl Selection {
     /// so the contract's capabilities, quirks and base URL stop being evidence
     /// for the effective service. Equal coordinates do not prove identity, but
     /// an explicit different value proves it is no longer applicable.
-    pub(crate) fn registry_identity_applies(&self) -> Result<bool, EvidenceError> {
+    pub(crate) fn registry_identity_applies(&self) -> bool {
         let Origin::Registry {
             contract,
             provider,
             declared,
         } = &self.origin
         else {
-            return Ok(false);
+            return false;
         };
         let declared = declared.as_deref();
-        Ok(declared
+        declared
             .and_then(Declared::provider)
             .is_none_or(|value| value == provider)
             && declared
@@ -92,7 +92,7 @@ impl Selection {
                 .is_none_or(|value| value == &contract.wire)
             && declared
                 .and_then(Declared::model)
-                .is_none_or(|value| value == &contract.model_id))
+                .is_none_or(|value| value == &contract.model_id)
     }
 
     /// Per-property precedence: an explicit operator value wins over ICR; an

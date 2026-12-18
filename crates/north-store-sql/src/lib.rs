@@ -1,4 +1,4 @@
-//! Relational implementation of North storage with opt-in secure SQLite composition.
+//! Relational implementation of North storage with opt-in secure `SQLite` composition.
 
 mod admission;
 mod codec;

@@ -1,4 +1,4 @@
-//! Test native transactions against a disposable SQLite file.
+//! Test native transactions against a disposable `SQLite` file.
 
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, PrincipalId,

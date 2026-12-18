@@ -112,7 +112,7 @@ fn materialize(
         return Err(EvidenceError::Unsupported.into());
     }
     let base = match &selected.origin {
-        Origin::Registry { contract, .. } if selected.registry_identity_applies()? => {
+        Origin::Registry { contract, .. } if selected.registry_identity_applies() => {
             deployment.destination(established(&contract.base_url)?)?
         }
         _ => deployment.destination(deployment.service())?,

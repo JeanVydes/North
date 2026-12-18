@@ -88,10 +88,7 @@ pub(super) fn validate_against_facts(
             .copied()
             .map(Quirk::ToolCallArgumentsFormat),
     ] {
-        let fact = match fact {
-            Some(fact) => fact,
-            None => continue,
-        };
+        let Some(fact) = fact else { continue };
         let category = quirk_category(&fact).ok_or(EvidenceError::Unsupported)?;
         if declared
             .iter()

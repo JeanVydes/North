@@ -17,7 +17,7 @@ pub(super) fn reconcile(
     let (caps, quirks) = match &selected.origin {
         Origin::Registry {
             contract, declared, ..
-        } if selected.registry_identity_applies()? => {
+        } if selected.registry_identity_applies() => {
             let (caps, quirks, negatives) =
                 projection::project(contract, &selected.scope, adapter, now)?;
             let caps = match declared

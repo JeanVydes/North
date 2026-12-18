@@ -1,5 +1,16 @@
 use super::*;
 
+#[derive(serde::Deserialize)]
+struct Meta {
+    packages: Vec<Pkg>,
+}
+
+#[derive(serde::Deserialize)]
+struct Pkg {
+    name: String,
+    manifest_path: std::path::PathBuf,
+}
+
 #[test]
 fn cleartext_is_confined_to_literal_loopback() -> Result<(), url::ParseError> {
     for remote in [
@@ -183,15 +194,6 @@ fn declared_only_is_admitted_for_known_and_unknown_services() -> Result<(), Box<
         ])
         .output()?;
     assert!(out.status.success());
-    #[derive(serde::Deserialize)]
-    struct Meta {
-        packages: Vec<Pkg>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Pkg {
-        name: String,
-        manifest_path: std::path::PathBuf,
-    }
     let meta: Meta = serde_json::from_slice(&out.stdout)?;
     let pkg = meta
         .packages
@@ -208,29 +210,19 @@ fn declared_only_is_admitted_for_known_and_unknown_services() -> Result<(), Box<
 
     // Equal coordinates to a registry offering do not prove deployment
     // identity: a complete custom declaration is admitted on its own.
-    let known: Selector = serde_json::from_value(serde_json::json!({
-        "deployment": "upstream",
-        "declared": {
-            "provider": "openai",
-            "wire": "openai.chat",
-            "model": "gpt-6.3-astra",
-            "route": "chat/completions",
-            "capabilities": {"modalities":{"input":{"text":{}},"output":["text"]}}
-        }
-    }))?;
+    let known: Selector = serde_json::from_str(
+        r#"{"deployment":"upstream","declared":{"provider":"openai","wire":"openai.chat",
+        "model":"gpt-6.3-astra","route":"chat/completions",
+        "capabilities":{"modalities":{"input":{"text":{}},"output":["text"]}}}}"#,
+    )?;
     let selection = known.resolve(&registry, "2026-06-01T00:00:00Z".parse()?)?;
     assert!(matches!(selection.origin, Origin::Declared(_)));
 
-    let unknown: Selector = serde_json::from_value(serde_json::json!({
-        "deployment": "upstream",
-        "declared": {
-            "provider": "local",
-            "wire": "openai.chat",
-            "model": "private-model",
-            "route": "chat/completions",
-            "capabilities": {"modalities":{"input":{"text":{}},"output":["text"]}}
-        }
-    }))?;
+    let unknown: Selector = serde_json::from_str(
+        r#"{"deployment":"upstream","declared":{"provider":"local","wire":"openai.chat",
+        "model":"private-model","route":"chat/completions",
+        "capabilities":{"modalities":{"input":{"text":{}},"output":["text"]}}}}"#,
+    )?;
     let selection = unknown.resolve(&registry, "2026-06-01T00:00:00Z".parse()?)?;
     assert!(matches!(selection.origin, Origin::Declared(_)));
     Ok(())

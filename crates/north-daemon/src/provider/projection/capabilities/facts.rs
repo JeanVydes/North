@@ -127,25 +127,20 @@ fn incompatible_guaranteed(
 /// Continuation strategies the executed adapter path can actually uphold.
 ///
 /// Both adapters send the full message list on the `stream` path this host
-/// executes, which is the `FullMessages` shape. A stored response id is a typed
-/// Responses continuation that chat does not have. Encrypted stateless items
-/// are not represented by either adapter contract, so their presence elsewhere
-/// in the SDK proves nothing.
+/// executes, which is the `FullMessages` shape. Responses also expresses prior
+/// turns and encrypted reasoning items as input items; chat has no equivalent
+/// representation. Strategies with no demonstrated executable mechanism are
+/// rejected when a contract requires them, never silently ignored.
 fn continuation_guaranteed(adapter: Adapter, strategy: icr::records::Strategy) -> bool {
     use icr::records::Strategy;
-    match (adapter, strategy) {
-        // Both adapters send the full message list on the executed path.
-        (_, Strategy::FullMessages) => true,
-        // Responses expresses prior turns and encrypted reasoning items as
-        // input items; chat has no equivalent representation.
-        (Adapter::Responses, Strategy::StoredResponseId | Strategy::StatelessEncryptedItems) => {
-            true
-        }
-        (Adapter::Chat, Strategy::StoredResponseId | Strategy::StatelessEncryptedItems) => false,
-        // Strategies with no demonstrated executable mechanism are rejected
-        // when a contract requires them, never silently ignored.
-        _ => false,
-    }
+    matches!(
+        (adapter, strategy),
+        (_, Strategy::FullMessages)
+            | (
+                Adapter::Responses,
+                Strategy::StoredResponseId | Strategy::StatelessEncryptedItems,
+            )
+    )
 }
 
 /// false for facts this helper does not own.

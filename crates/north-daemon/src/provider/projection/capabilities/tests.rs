@@ -7,6 +7,17 @@ use icr::records::{OperationFact, Parameter, Strategy};
 use norte::{CacheMechanism, Reasoning};
 use std::collections::BTreeMap;
 
+#[derive(serde::Deserialize)]
+struct Meta {
+    packages: Vec<Pkg>,
+}
+
+#[derive(serde::Deserialize)]
+struct Pkg {
+    name: String,
+    manifest_path: std::path::PathBuf,
+}
+
 fn empty_generation() -> icr::records::GenerationContract {
     // Minimal shape is complex (Knowledge-wrapped); load from real registry.
     let host = String::from_utf8(
@@ -32,15 +43,6 @@ fn empty_generation() -> icr::records::GenerationContract {
         ])
         .output()
         .expect("metadata");
-    #[derive(serde::Deserialize)]
-    struct Meta {
-        packages: Vec<Pkg>,
-    }
-    #[derive(serde::Deserialize)]
-    struct Pkg {
-        name: String,
-        manifest_path: std::path::PathBuf,
-    }
     let meta: Meta = serde_json::from_slice(&out.stdout).expect("meta");
     let pkg = meta
         .packages
@@ -65,7 +67,7 @@ fn empty_generation() -> icr::records::GenerationContract {
 
 fn run_facts(
     adapter: Adapter,
-    facts: BTreeMap<String, Knowledge<OperationFact>>,
+    facts: &BTreeMap<String, Knowledge<OperationFact>>,
 ) -> Result<Negatives, ProviderError> {
     let generation = empty_generation();
     let (caps, params, mut negatives) = declared(&generation).expect("declared");
@@ -76,29 +78,36 @@ fn run_facts(
         reasoning,
         &mut negatives,
         &generation,
-        &facts,
+        facts,
         adapter,
     )?;
     Ok(negatives)
 }
 
 fn known_fact(fact: OperationFact) -> BTreeMap<String, Knowledge<OperationFact>> {
-    let mut m = BTreeMap::new();
-    let k: Knowledge<OperationFact> = serde_json::from_value(serde_json::json!({
-        "state": "established",
-        "value": fact,
-        "evidence": [{"kind":"source","revision":"r","locator":{"kind":"section","heading":"h"}}]
-    }))
-    .expect("knowledge");
-    m.insert("f".to_owned(), k);
-    m
+    use icr::{
+        evidence::{EvidenceRef, EvidenceRefs, SourceLocator},
+        identity::SourceRevisionId,
+        knowledge::Claim,
+    };
+    let evidence = EvidenceRefs::new([EvidenceRef::Source {
+        revision: "fixture".parse::<SourceRevisionId>().expect("revision"),
+        locator: SourceLocator::Section {
+            heading: "fixture".to_owned(),
+        },
+    }])
+    .expect("evidence");
+    BTreeMap::from([(
+        "f".to_owned(),
+        Knowledge::Established(Claim::new(fact, evidence)),
+    )])
 }
 
 #[test]
 fn cache_writes_false_records_negatives() {
     let negatives = run_facts(
         Adapter::Chat,
-        known_fact(OperationFact::CacheWrites {
+        &known_fact(OperationFact::CacheWrites {
             max: std::num::NonZeroU64::new(4).expect("nz"),
             default_seconds: std::num::NonZeroU64::new(1800).expect("nz"),
             automatic: false,
@@ -114,7 +123,7 @@ fn cache_writes_false_records_negatives() {
 fn incompatible_previous_response_id_conversation_is_accepted() {
     let result = run_facts(
         Adapter::Responses,
-        known_fact(OperationFact::Incompatible {
+        &known_fact(OperationFact::Incompatible {
             left: Parameter::PreviousResponseId,
             right: Parameter::Conversation,
         }),
@@ -122,7 +131,7 @@ fn incompatible_previous_response_id_conversation_is_accepted() {
     assert!(result.is_ok());
     let chat = run_facts(
         Adapter::Chat,
-        known_fact(OperationFact::Incompatible {
+        &known_fact(OperationFact::Incompatible {
             left: Parameter::PreviousResponseId,
             right: Parameter::Conversation,
         }),
@@ -137,7 +146,7 @@ fn incompatible_previous_response_id_conversation_is_accepted() {
 fn incompatible_not_natively_guaranteed_is_rejected() {
     let result = run_facts(
         Adapter::Chat,
-        known_fact(OperationFact::Incompatible {
+        &known_fact(OperationFact::Incompatible {
             left: Parameter::JsonSchema,
             right: Parameter::Citations,
         }),
@@ -152,7 +161,7 @@ fn incompatible_not_natively_guaranteed_is_rejected() {
 fn function_requirement_is_rejected_explicitly() {
     let result = run_facts(
         Adapter::Chat,
-        known_fact(OperationFact::FunctionRequirement {
+        &known_fact(OperationFact::FunctionRequirement {
             reasoning: icr::records::RequiredReasoning::Disabled {},
         }),
     );
@@ -166,14 +175,14 @@ fn function_requirement_is_rejected_explicitly() {
 fn continuation_guarantees_belong_to_the_selected_adapter() {
     let responses = run_facts(
         Adapter::Responses,
-        known_fact(OperationFact::Continuation {
+        &known_fact(OperationFact::Continuation {
             strategy: Strategy::StoredResponseId,
         }),
     );
     assert!(responses.is_ok());
     let chat = run_facts(
         Adapter::Chat,
-        known_fact(OperationFact::Continuation {
+        &known_fact(OperationFact::Continuation {
             strategy: Strategy::StoredResponseId,
         }),
     );
@@ -183,14 +192,14 @@ fn continuation_guarantees_belong_to_the_selected_adapter() {
     ));
     let encrypted = run_facts(
         Adapter::Responses,
-        known_fact(OperationFact::Continuation {
+        &known_fact(OperationFact::Continuation {
             strategy: Strategy::StatelessEncryptedItems,
         }),
     );
     assert!(encrypted.is_ok());
     let encrypted_chat = run_facts(
         Adapter::Chat,
-        known_fact(OperationFact::Continuation {
+        &known_fact(OperationFact::Continuation {
             strategy: Strategy::StatelessEncryptedItems,
         }),
     );
@@ -200,7 +209,7 @@ fn continuation_guarantees_belong_to_the_selected_adapter() {
     ));
     let full = run_facts(
         Adapter::Chat,
-        known_fact(OperationFact::Continuation {
+        &known_fact(OperationFact::Continuation {
             strategy: Strategy::FullMessages,
         }),
     );
@@ -211,7 +220,7 @@ fn continuation_guarantees_belong_to_the_selected_adapter() {
 fn signature_replay_is_rejected_explicitly() {
     let result = run_facts(
         Adapter::Chat,
-        known_fact(OperationFact::SignatureReplay {
+        &known_fact(OperationFact::SignatureReplay {
             placement: icr::records::Placement::OriginalPart,
             first_parallel_only: Some(false),
         }),

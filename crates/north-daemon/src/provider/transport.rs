@@ -111,10 +111,10 @@ mod tests {
     }
 
     fn selection(stable: Option<jiff::Timestamp>) -> Selection {
-        let declared: Declared = serde_json::from_value(serde_json::json!({
-            "provider":"local","wire":"openai.chat","model":"m",
-            "capabilities":{"modalities":{"input":{"text":{}},"output":["text"]}}
-        }))
+        let declared: Declared = serde_json::from_str(
+            r#"{"provider":"local","wire":"openai.chat","model":"m",
+            "capabilities":{"modalities":{"input":{"text":{}},"output":["text"]}}}"#,
+        )
         .expect("declared");
         Selection {
             origin: Origin::Declared(Box::new(declared)),

@@ -1,4 +1,4 @@
-//! Explicit Linux-only SQLite provisioning and leased service composition.
+//! Explicit Linux-only `SQLite` provisioning and leased service composition.
 //!
 //! Requires a trusted dedicated service UID, local filesystem with locks and
 //! inode xattrs, and a private real directory below non-writable ancestors.
@@ -15,7 +15,7 @@ use sea_orm::DatabaseConnection;
 
 use crate::RelationalStore;
 
-/// Sanitized errors from opening, provisioning, or draining a SQLite store.
+/// Sanitized errors from opening, provisioning, or draining a `SQLite` store.
 #[derive(Debug, thiserror::Error)]
 pub enum OpenError {
     /// The private path, file provenance, or filesystem policy is not valid.
@@ -24,13 +24,13 @@ pub enum OpenError {
     /// A different owner already holds the cooperative lease.
     #[error("SQLite recovery lease is held")]
     Held,
-    /// The compiled SQLite hard limit could not be attested.
+    /// The compiled `SQLite` hard limit could not be attested.
     #[error("SQLite build does not meet the native limit policy")]
     Limits,
     /// The file format, sidecars, or database schema are incompatible.
     #[error("SQLite format or sidecar rejected")]
     Format,
-    /// SQLite did not confirm opening, provisioning, or closing.
+    /// `SQLite` did not confirm opening, provisioning, or closing.
     #[error("SQLite operation unavailable")]
     Unavailable,
     /// The composed lifecycle ended unexpectedly.
@@ -48,7 +48,7 @@ impl From<lease::Denied> for OpenError {
     }
 }
 
-/// Create and seal a fresh private SQLite database, never enroll an existing
+/// Create and seal a fresh private `SQLite` database, never enroll an existing
 /// database. A failed provisioning attempt may leave an unsealed file for
 /// operators to inspect; no existing database or sidecar is removed.
 ///
@@ -63,7 +63,7 @@ pub fn provision(path: PathBuf) -> impl Future<Output = Result<(), OpenError>> +
     async { worker?.await.map_err(|_| OpenError::Task)? }
 }
 
-/// Run the one composed service lifecycle with a verified, leased SQLite
+/// Run the one composed service lifecycle with a verified, leased `SQLite`
 /// store. The owner starts before database I/O, keeps the pool and lease
 /// private, and awaits pool closure before release. The service must join
 /// all operation owners before returning and must not return the store.
