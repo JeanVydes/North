@@ -373,41 +373,133 @@ deployment = "openai-bearer"
 offering = "openai/gpt-6.2-astra"
 surface = "openai/chat-completions"
 deployment = "openai-bearer"
+[provider.bindings.declared]
+deployment = "openai-bearer"
+[provider.bindings.declared.declared]
+provider = "local"
+wire = "openai.chat"
+model = "private-model"
+route = "chat/completions"
+capabilities = {{ modalities = {{ input = {{ text = {{}} }}, output = ["text"] }} }}
+"#
+        ),
+    )?;
+    let document = fs::read_to_string(&settings)?;
+    start_each(
+        &document,
+        &directory,
+        &[
+            "chat",
+            "chat-via-header",
+            "chat-on-subq",
+            "responses",
+            "second-model",
+            "declared",
+        ],
+    )?;
+    Ok(())
+}
+
+#[test]
+fn an_unselected_binding_neither_blocks_nor_authorizes() -> Result<(), Box<dyn Error>> {
+    let (_temp, directory) = private_directory()?;
+    let (registry, digest) = locked_dataset()?;
+    let settings = directory.join("precedence.toml");
+    fs::write(
+        &settings,
+        format!(
+            r#"
+[daemon]
+listen = "127.0.0.1:0"
+principal = "test-owner"
+scope = "test"
+[daemon.text]
+binding = "chat"
+[daemon.text.descriptor]
+id = "north"
+name = "North"
+description = "Single text inference"
+resources = []
+[supervisor]
+parallelism = 1
+recovery_bound = 8
+[provider]
+registry = {{ path = {registry}, digest = {digest} }}
+activation_limit = 8
+[provider.deployments.openai-bearer]
+service = "https://api.openai.com/v1"
+proxy = "http://127.0.0.1:1/v1"
+authority = "lane-a"
+authentication = {{ scheme = "bearer" }}
+credential_env = "OPENAI_API_KEY"
 [provider.deployments.absent]
 service = "https://api.openai.com/v1"
 proxy = "http://127.0.0.1:4/v1"
 authority = "lane-d"
 authentication = {{ scheme = "bearer" }}
 credential_env = "ABSENT_API_KEY"
+[provider.bindings.chat]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/chat-completions"
+deployment = "openai-bearer"
 [provider.bindings.broken]
 offering = "openai/gpt-6.3-astra"
 surface = "openai/chat-completions"
 deployment = "absent"
+[provider.bindings.unlisted]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/chat-completions"
+deployment = "elsewhere"
+[provider.bindings.mixed]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/chat-completions"
+deployment = "openai-bearer"
+[provider.bindings.mixed.declared]
+provider = "local"
+wire = "openai.chat"
+model = "private-model"
+route = "chat/completions"
+capabilities = {{ modalities = {{ input = {{ text = {{}} }}, output = ["text"] }} }}
 "#
         ),
     )?;
     let document = fs::read_to_string(&settings)?;
-    // Each configured alias is a complete composition on its own; an
-    // unselected binding is not resolved.
-    for binding in [
-        "chat",
-        "chat-via-header",
-        "chat-on-subq",
-        "responses",
-        "second-model",
-    ] {
-        let (mut daemon, first) = launch(&select(&document, &directory, binding)?)?;
+    // The selected binding starts even though other configured bindings cannot.
+    let (mut daemon, first) = launch(&select(&document, &directory, "chat")?)?;
+    assert!(first.starts_with("northd: ready http://"), "{first}");
+    assert!(daemon.0.try_wait()?.is_none());
+    refuse_each(
+        &document,
+        &directory,
+        &[
+            ("broken", "provider credential unavailable"),
+            ("unlisted", "provider deployment does not match its grant"),
+            ("mixed", "ambiguous binding"),
+        ],
+    )
+}
+
+/// Each configured alias is a complete composition on its own.
+fn start_each(document: &str, directory: &Path, bindings: &[&str]) -> Result<(), Box<dyn Error>> {
+    for binding in bindings {
+        let (mut daemon, first) = launch(&select(document, directory, binding)?)?;
         assert!(
             first.starts_with("northd: ready http://"),
             "{binding}: {first}"
         );
         assert!(daemon.0.try_wait()?.is_none());
     }
-    for (binding, reason) in [
-        ("broken", "provider credential unavailable"),
-        ("absent", "provider deployment does not match its grant"),
-    ] {
-        let (mut rejected, first) = launch(&select(&document, &directory, binding)?)?;
+    Ok(())
+}
+
+/// An unselected binding is not resolved; selecting it reports its own cause.
+fn refuse_each(
+    document: &str,
+    directory: &Path,
+    cases: &[(&str, &str)],
+) -> Result<(), Box<dyn Error>> {
+    for (binding, reason) in cases {
+        let (mut rejected, first) = launch(&select(document, directory, binding)?)?;
         assert!(first.contains(reason), "{binding}: {first}");
         rejected.wait_failed()?;
     }

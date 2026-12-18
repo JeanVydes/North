@@ -9,7 +9,7 @@ mod transport;
 mod wire;
 
 use authority::Deployment;
-use evidence::{EvidenceError, Selector, Source, current, established};
+use evidence::{EvidenceError, Origin, Selector, Source, current, established};
 use icr::Registry;
 use norte::{
     InferenceOperation,
@@ -88,24 +88,37 @@ fn materialize(
 ) -> Result<BoundModel, ProviderError> {
     let now = current()?;
     let selected = query.resolve(dataset, now)?;
-    let adapter = Adapter::for_wire(&selected.contract.wire)?;
+    let adapter = Adapter::for_wire(selected.wire())?;
     let endpoint = adapter.generation_endpoint();
-    let (caps, quirks) = projection::project(&selected, adapter, now)?;
-    let base = deployment.destination(established(&selected.contract.base_url)?)?;
-    let route = established(&selected.contract.route)?;
+    let (caps, quirks) = match &selected.origin {
+        Origin::Registry { contract, .. } => {
+            projection::project(contract, &selected.scope, adapter, now)?
+        }
+        Origin::Declared(declared) => (declared.capabilities.clone(), declared.quirks.clone()),
+    };
+    let route = match &selected.origin {
+        Origin::Registry { contract, .. } => established(&contract.route)?.clone(),
+        Origin::Declared(declared) => declared.route.clone(),
+    };
     // Only static service-relative records can be materialized on these wires.
     // Other coordinates are not reinterpreted or normalized into an apparent match.
-    if !is_service_route(route) {
+    if !is_service_route(&route) {
         return Err(EvidenceError::Unsupported.into());
     }
+    let base = match &selected.origin {
+        Origin::Registry { contract, .. } => {
+            deployment.destination(established(&contract.base_url)?)?
+        }
+        Origin::Declared(_) => deployment.destination(deployment.service())?,
+    };
     let routes = [PresetRoute::new(
         endpoint,
-        route,
+        &route,
         Some(InferenceOperation::Generation),
     )];
     let preset = WirePreset::new(
-        selected.provider.clone(),
-        selected.contract.wire.clone(),
+        selected.provider().clone(),
+        selected.wire().clone(),
         base.as_str(),
         &routes,
     )?
@@ -114,15 +127,9 @@ fn materialize(
     // credential values or the aliases used to locate them.
     let stamp = fingerprint(&(
         "north/executable-generation/v2",
-        &selected.provider,
-        &selected.contract.offering,
-        &selected.contract.surface,
-        &selected.contract.contract,
-        &selected.contract.model_id,
-        &selected.contract.wire,
-        selected.contract.operation,
+        &selected.origin,
         base,
-        route,
+        &route,
         &deployment.authentication,
         deployment.authority.as_str(),
         &query.conditions,
@@ -134,8 +141,8 @@ fn materialize(
         .quirks(quirks)
         .auth(deployment.credential()?)
         .build()?;
-    let url = profile.endpoint(route)?;
-    let model_id = selected.contract.model_id.clone();
+    let url = profile.endpoint(&route)?;
+    let model_id = selected.model().clone();
     let guard = transport::Egress::new(selected, url, transport);
     let binding = ServiceBinding::builder(profile)
         .transport(Arc::new(guard))

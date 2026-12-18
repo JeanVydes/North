@@ -2,7 +2,7 @@
 
 use super::{
     ProviderError,
-    evidence::{EvidenceError, Selection, established, known},
+    evidence::{EvidenceError, established, known},
     wire::Adapter,
 };
 use icr::{
@@ -18,13 +18,14 @@ use norte::{
 };
 
 pub(super) fn project(
-    selected: &Selection,
+    contract: &ResolvedContract,
+    scope: &Applicability,
     adapter: Adapter,
     now: Timestamp,
 ) -> Result<(GenerationCapabilities, Quirks), ProviderError> {
     Ok((
-        capabilities(&selected.contract)?,
-        dialect(&selected.contract, &selected.scope, adapter, now)?,
+        capabilities(contract)?,
+        dialect(contract, scope, adapter, now)?,
     ))
 }
 

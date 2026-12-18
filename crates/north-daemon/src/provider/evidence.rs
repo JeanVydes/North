@@ -1,4 +1,14 @@
 //! Evaluate a trusted immutable ICR dataset for this effect, not for process startup forever.
+//!
+//! One binding path with one authority per property:
+//! - ICR coordinates (offering and surface) make the registry the source of the
+//!   wire, model, route, capabilities and quirks. If they do not resolve, the
+//!   binding fails; it is never retried as declared coordinates.
+//! - Declared coordinates describe a service the registry does not know. They are
+//!   admitted only when no ICR coordinates are present, so two authorities never
+//!   answer for the same property.
+//! - The deployment, service commitment, authentication and credential always
+//!   belong to the operator.
 
 use super::ProviderError;
 use icr::{
@@ -9,8 +19,11 @@ use icr::{
     publication,
 };
 use jiff::Timestamp;
-use norte::{Digest, ExecutionMode, InferenceOperation, OperationTransport, ProviderId};
-use serde::Deserialize;
+use norte::{
+    Digest, ExecutionMode, GenerationCapabilities, InferenceOperation, ModelId, OperationTransport,
+    ProviderId, WireFamily, http::Quirks,
+};
+use serde::{Deserialize, Serialize};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use thiserror::Error;
 
@@ -42,16 +55,45 @@ impl Source {
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Selector {
-    pub(super) offering: OfferingId,
-    pub(super) surface: SurfaceId,
+    #[serde(default)]
+    offering: Option<OfferingId>,
+    #[serde(default)]
+    surface: Option<SurfaceId>,
     pub(super) deployment: String,
     #[serde(default)]
     pub(super) conditions: Applicability,
+    /// Operator coordinates for a service the registry does not describe.
+    #[serde(default)]
+    declared: Option<Declared>,
+}
+
+/// What the operator states about a service when ICR holds no record of it.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Declared {
+    provider: ProviderId,
+    wire: WireFamily,
+    model: ModelId,
+    pub(super) route: String,
+    pub(super) capabilities: GenerationCapabilities,
+    #[serde(default)]
+    pub(super) quirks: Quirks,
+}
+
+/// Where the executable coordinates of one binding came from.
+#[derive(Serialize)]
+pub(super) enum Origin {
+    /// The registry resolved them; the contract stays attached for identity.
+    Registry {
+        contract: Box<ResolvedContract>,
+        provider: ProviderId,
+    },
+    /// The operator declared them for a service absent from the registry.
+    Declared(Box<Declared>),
 }
 
 pub(super) struct Selection {
-    pub(super) contract: Box<ResolvedContract>,
-    pub(super) provider: ProviderId,
+    pub(super) origin: Origin,
     /// The operator's conditions, narrowed to the instant of admission, for projection.
     pub(super) scope: Applicability,
     /// First instant at which a validity bound could change the resolved outcome.
@@ -64,6 +106,27 @@ impl Selection {
     /// only validity bounds can move; `stable` is the earliest of them.
     pub(super) fn still_valid(&self, now: Timestamp) -> bool {
         self.stable.is_none_or(|until| now < until)
+    }
+
+    pub(super) fn provider(&self) -> &ProviderId {
+        match &self.origin {
+            Origin::Registry { provider, .. } => provider,
+            Origin::Declared(declared) => &declared.provider,
+        }
+    }
+
+    pub(super) fn wire(&self) -> &WireFamily {
+        match &self.origin {
+            Origin::Registry { contract, .. } => &contract.wire,
+            Origin::Declared(declared) => &declared.wire,
+        }
+    }
+
+    pub(super) fn model(&self) -> &ModelId {
+        match &self.origin {
+            Origin::Registry { contract, .. } => &contract.model_id,
+            Origin::Declared(declared) => &declared.model,
+        }
     }
 }
 
@@ -99,8 +162,25 @@ impl Selector {
         ) {
             return Err(EvidenceError::Unsupported);
         }
-        // ICR contains both the requested interval AND the point of use. A grant which
-        // outlasts a particular assertion must not rule out a valid instant, nor extend it.
+        match (&self.offering, &self.surface, &self.declared) {
+            (Some(offering), Some(surface), None) => {
+                self.resolve_registry(registry, now, offering, surface)
+            }
+            (None, None, Some(declared)) => Ok(Selection {
+                origin: Origin::Declared(Box::new(declared.clone())),
+                scope: self.narrowed(now)?,
+                stable: stable_until(std::iter::once(&self.conditions), now),
+            }),
+            // Mixing authorities for one binding is ambiguous; partial ICR
+            // coordinates are not a request the registry can answer.
+            (None, None, None) => Err(EvidenceError::NotApplicable),
+            _ => Err(EvidenceError::Ambiguous),
+        }
+    }
+
+    /// ICR contains both the requested interval AND the point of use. A grant which
+    /// outlasts a particular assertion must not rule out a valid instant, nor extend it.
+    fn narrowed(&self, now: Timestamp) -> Result<Applicability, EvidenceError> {
         let next = now
             .checked_add(Duration::from_nanos(1))
             .map_err(|_| EvidenceError::NotApplicable)?;
@@ -108,9 +188,20 @@ impl Selector {
         scope.validity = ValidityInterval::new(Some(now), Some(next))
             .map_err(|_| EvidenceError::NotApplicable)?;
         scope.execution = vec![ExecutionMode::Stream];
+        Ok(scope)
+    }
+
+    fn resolve_registry(
+        &self,
+        registry: &Registry,
+        now: Timestamp,
+        offering: &OfferingId,
+        surface: &SurfaceId,
+    ) -> Result<Selection, EvidenceError> {
+        let scope = self.narrowed(now)?;
         let query = ResolutionRequest {
-            offering: self.offering.clone(),
-            surface: self.surface.clone(),
+            offering: offering.clone(),
+            surface: surface.clone(),
             operation: InferenceOperation::Generation,
             conditions: scope.clone(),
             as_of: now,
@@ -122,15 +213,15 @@ impl Selector {
             ResolutionOutcome::Ambiguous(_) => return Err(EvidenceError::Ambiguous),
             ResolutionOutcome::NotApplicable(_) => return Err(EvidenceError::NotApplicable),
         };
-        let offering = registry
+        let record = registry
             .offerings()
-            .get(&self.offering)
+            .get(offering)
             .ok_or(EvidenceError::NotApplicable)?;
-        let surface = registry
+        let described = registry
             .surfaces()
-            .get(&self.surface)
+            .get(surface)
             .ok_or(EvidenceError::NotApplicable)?;
-        if offering.provider != surface.provider || surface.wire != contract.wire {
+        if record.provider != described.provider || described.wire != contract.wire {
             return Err(EvidenceError::Binding);
         }
         if !contract
@@ -156,22 +247,24 @@ impl Selector {
         if !streaming {
             return Err(EvidenceError::Unknown);
         }
-        let record = registry
+        let contract_record = registry
             .contracts()
             .get(&contract.contract)
             .ok_or(EvidenceError::Binding)?;
-        if !record.applicability.is_valid_at(&now) {
+        if !contract_record.applicability.is_valid_at(&now) {
             return Err(EvidenceError::NotApplicable);
         }
         let stable = stable_until(
             std::iter::once(&self.conditions)
-                .chain(std::iter::once(&record.applicability))
+                .chain(std::iter::once(&contract_record.applicability))
                 .chain(contract.quirks.iter().map(|assertion| &assertion.scope)),
             now,
         );
         Ok(Selection {
-            contract,
-            provider: offering.provider.clone(),
+            origin: Origin::Registry {
+                contract,
+                provider: record.provider.clone(),
+            },
             scope,
             stable,
         })

@@ -33,6 +33,11 @@ pub(super) struct Deployment {
 }
 
 impl Deployment {
+    /// The service identity this grant commits to.
+    pub(super) fn service(&self) -> &Url {
+        &self.service
+    }
+
     /// Compare the evidence to the operator's grant before resolving a secret reference.
     pub(super) fn destination(&self, evidenced: &Url) -> Result<&Url, ProviderError> {
         check_endpoint(&self.service)?;
