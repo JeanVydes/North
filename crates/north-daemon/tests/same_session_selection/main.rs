@@ -21,6 +21,8 @@ use raep_types::{
 };
 use std::{net::SocketAddr, process::Command, sync::atomic::Ordering};
 use support::*;
+mod helpers;
+use helpers::*;
 
 #[tokio::test]
 async fn one_session_two_bindings_and_unknown_rejected_before_provider() -> R {
