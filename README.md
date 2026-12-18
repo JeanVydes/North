@@ -90,7 +90,12 @@ There is one binding path. `[provider]` names one immutable ICR dataset by
 absolute path and verified digest; each `bindings` entry names an offering, a
 surface and a `deployments` entry. North resolves the contract, reconciles it
 with the operator's commitment and materializes the native Norte SDK types;
-there is no separate explicit mode. Precedence is per property: the service
+there is no separate explicit mode. A binding may instead declare `provider`,
+`wire`, `model`, `route` and `capabilities` (plus `quirks`) for a service the
+registry does not describe. With ICR coordinates present, a declaration fills
+only properties the registry leaves unknown, and a different value is rejected
+as a contradiction rather than accepted as an override. Precedence is per
+property: the service
 base URL is ICR evidence and `deployments.<name>.service` must commit to that
 same service (a trailing slash is not a different service); `proxy` is a
 separate transport relocation for a gateway, private endpoint or witness and
