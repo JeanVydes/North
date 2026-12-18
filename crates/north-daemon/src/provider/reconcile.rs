@@ -1,5 +1,9 @@
 //! Reconcile resolved evidence with the operator declaration, property by property.
 
+#[allow(
+    clippy::wildcard_imports,
+    reason = "module split keeps the parent scope explicit"
+)]
 use super::*;
 
 /// Complete the resolved evidence with authorized operator declarations:

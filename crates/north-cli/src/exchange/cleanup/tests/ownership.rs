@@ -1,4 +1,8 @@
 //! Close is scoped to the exact correlated disposable attachment.
+#[allow(
+    clippy::wildcard_imports,
+    reason = "test module uses the fixture prelude"
+)]
 use super::*;
 
 #[tokio::test]

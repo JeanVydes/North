@@ -1,5 +1,9 @@
 //! What the resolved evidence declares about a generation surface.
 
+#[allow(
+    clippy::wildcard_imports,
+    reason = "module split keeps the parent scope explicit"
+)]
 use super::*;
 
 /// What the resolved evidence declares about this surface, before operation facts.

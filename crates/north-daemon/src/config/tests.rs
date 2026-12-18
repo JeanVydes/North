@@ -1,3 +1,7 @@
+#[allow(
+    clippy::wildcard_imports,
+    reason = "module split keeps the parent scope explicit"
+)]
 use super::*;
 
 const MINIMAL: &str = r#"

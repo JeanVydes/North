@@ -1,5 +1,9 @@
 //! Installed text bindings and the inference selection content they read.
 
+#[allow(
+    clippy::wildcard_imports,
+    reason = "module split keeps the parent scope explicit"
+)]
 use super::*;
 
 /// Installed text bindings: one agent descriptor, one default alias and the
