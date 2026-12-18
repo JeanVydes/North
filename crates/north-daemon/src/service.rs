@@ -5,7 +5,7 @@ use thiserror::Error;
 use tokio::{net::TcpListener, task, time};
 use tokio_util::sync::CancellationToken;
 
-use crate::{config::Instance, provider};
+use crate::{config::Instance, provider::ProviderError};
 use crate::{
     config::RuntimeSettings,
     wire::{self, Host, Observations, OperationGate},
@@ -13,10 +13,11 @@ use crate::{
 use norte::Model;
 use north_runtime::{
     Store,
-    supervisor::{SupervisionError, Supervisor},
+    supervisor::{BoundModel, SupervisionError, Supervisor},
 };
 use raep_ports::ScopeCheck;
 use raep_server::OperationRegistry;
+use raep_types::{AgentDescriptor, AgentId};
 
 #[derive(Debug, Error)]
 enum DaemonError<E: std::error::Error + 'static> {
@@ -105,21 +106,28 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(feature = "stock-sqlite")]
         database,
         provider,
+        text,
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
-    let binding_fingerprint = provider.binding_fingerprint();
-    let provider = task::spawn_blocking(move || provider::open(provider)).await??;
+    let text = task::spawn_blocking(move || {
+        let ports = provider.map(|config| config.open()).transpose()?;
+        match (ports, text) {
+            (None, None) => Ok(None),
+            (Some(mut ports), Some(text)) if text.descriptor.resources.is_empty() => {
+                let (_, model) = ports
+                    .find(|(key, _)| key == &text.binding)
+                    .ok_or(ProviderError::Deployment)?;
+                Ok(Some((text.descriptor, model)))
+            }
+            _ => Err(ProviderError::Configuration),
+        }
+    })
+    .await??;
     #[cfg(feature = "stock-sqlite")]
     if let Some(database) = database {
         north_store_sql::sqlite_open::run(database, move |store| {
-            serve_bound(
-                runtime,
-                protocol,
-                store,
-                provider,
-                binding_fingerprint,
-                shutdown,
-                |_| Ok(stock_operations()),
-            )
+            serve_bound(runtime, protocol, store, text, shutdown, |_| {
+                Ok(stock_operations())
+            })
         })
         .await??;
         return Ok(());
@@ -128,8 +136,7 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         runtime,
         protocol,
         north_store_memory::Memory::new(),
-        provider,
-        binding_fingerprint,
+        text,
         shutdown,
         |_| Ok(stock_operations()),
     )
@@ -169,8 +176,15 @@ where
         settings,
         wire::Limits::default().resolve()?,
         store,
-        provider,
-        binding_fingerprint,
+        Some((
+            AgentDescriptor {
+                id: AgentId::new("north")?,
+                name: "North".to_owned(),
+                description: Some("Single text inference".to_owned()),
+                resources: vec![],
+            },
+            BoundModel::new(Arc::new(provider), binding_fingerprint),
+        )),
         shutdown,
         compose,
     )
@@ -180,14 +194,12 @@ where
 
 async fn serve_bound<
     S: Store + Send + Sync + 'static,
-    M: Model + 'static,
     P: Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
 >(
     settings: RuntimeSettings,
     protocol: raep_server::ServerConfig,
     store: S,
-    provider: M,
-    binding_fingerprint: [u8; 32],
+    text: Option<(AgentDescriptor, BoundModel)>,
     shutdown: impl Future<Output = ()>,
     compose: impl FnOnce(&Supervisor<S>) -> Result<(OperationRegistry, P), Box<dyn std::error::Error>>,
 ) -> Result<(), DaemonError<S::Error>> {
@@ -202,7 +214,6 @@ async fn serve_bound<
     let listener = TcpListener::bind(listen).await?;
     let address = listener.local_addr()?;
     let stop = CancellationToken::new();
-    let model = Arc::new(provider);
     let (supervisor, mut worker) =
         Supervisor::start(store, &owner, parallelism, recovery_bound, stop.clone()).await?;
     let gate = Arc::new(OperationGate::default());
@@ -210,7 +221,7 @@ async fn serve_bound<
         let ops = compose(&supervisor).map_err(|_| DaemonError::Composition)?;
         let observations =
             Observations::new(owner.clone(), supervisor.observations(), gate.clone());
-        let host = Host::new(owner, supervisor, model, binding_fingerprint, gate.clone())?;
+        let host = Host::new(owner, supervisor, text, gate.clone())?;
         wire::prepare((address, bearer), protocol, host, observations, ops)
             .map_err(DaemonError::from)
     })();

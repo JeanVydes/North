@@ -43,7 +43,7 @@ struct Settings {
     supervisor: SupervisorSettings,
     #[serde(default)]
     raep: crate::wire::Limits,
-    provider: ProviderConfig,
+    provider: Option<ProviderConfig>,
     #[serde(default)]
     storage: StorageSettings,
 }
@@ -51,9 +51,18 @@ struct Settings {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DaemonSettings {
+    text: Option<TextService>,
     listen: SocketAddr,
     principal: String,
     scope: String,
+}
+
+/// One explicitly installed stock text operation. Other host behaviors are not inferred.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TextService {
+    pub(crate) binding: String,
+    pub(crate) descriptor: raep_types::AgentDescriptor,
 }
 
 #[derive(Deserialize)]
@@ -114,7 +123,8 @@ pub(crate) struct Instance {
     pub(crate) protocol: raep_server::ServerConfig,
     #[cfg(feature = "stock-sqlite")]
     pub(crate) database: Option<PathBuf>,
-    pub(crate) provider: ProviderConfig,
+    pub(crate) provider: Option<ProviderConfig>,
+    pub(crate) text: Option<TextService>,
 }
 
 impl Instance {
@@ -154,6 +164,7 @@ impl Instance {
             #[cfg(feature = "stock-sqlite")]
             database,
             provider,
+            text: daemon.text,
         })
     }
 }
@@ -220,15 +231,6 @@ scope = "fixture"
 parallelism = 1
 recovery_bound = 8
 
-[provider]
-provider = "fixture"
-model = "demo"
-base_url = "http://127.0.0.1:1/"
-route = "chat/completions"
-credential_env = "FIXTURE_API_KEY"
-
-[provider.selection]
-mode = "explicit"
 "#;
 
     #[test]

@@ -4,7 +4,7 @@ mod keys;
 
 use super::{OperationGate, WireError};
 use keys::identity;
-use norte::{Model, ModelRequest, StreamLimits};
+use norte::{ModelRequest, StreamLimits};
 use north_runtime::supervisor::{BoundModel, SupervisionError, Supervisor};
 use north_runtime::{self as domain, Owner, Store, Submission};
 use raep_ports::{
@@ -21,20 +21,17 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 /// One bearer, one configured scope, one authenticated principal; no tenant aliases.
 pub(crate) struct Host<S: Store> {
     pub(super) principal: Principal,
-    pub(super) agent: AgentId,
+    pub(super) text: Option<(AgentDescriptor, BoundModel)>,
     owner: Owner,
     supervisor: Supervisor<S>,
-    model: BoundModel,
     pub(super) gate: Arc<OperationGate>,
-    binding_fingerprint: [u8; 32],
 }
 
 impl<S: Store> Host<S> {
     pub(crate) fn new(
         owner: Owner,
         supervisor: Supervisor<S>,
-        model: Arc<dyn Model>,
-        binding_fingerprint: [u8; 32],
+        text: Option<(AgentDescriptor, BoundModel)>,
         gate: Arc<OperationGate>,
     ) -> Result<Self, WireError> {
         Ok(Self {
@@ -43,12 +40,10 @@ impl<S: Store> Host<S> {
                     .map_err(|_| WireError::InvalidEndpoint)?,
                 tenant: None,
             },
-            agent: AgentId::new("north").map_err(|_| WireError::InvalidEndpoint)?,
+            text,
             owner,
             supervisor,
-            model: BoundModel::new(model, binding_fingerprint),
             gate,
-            binding_fingerprint,
         })
     }
 
@@ -104,12 +99,11 @@ impl<S: Store + Send + Sync + 'static> AgentDiscovery for Host<S> {
     fn discover<'a>(&'a self, principal: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
         Box::pin(async move {
             let _operation = self.enter(principal)?;
-            Ok(vec![AgentDescriptor {
-                id: self.agent.clone(),
-                name: "North".into(),
-                description: Some("Single text inference".into()),
-                resources: vec![],
-            }])
+            Ok(self
+                .text
+                .iter()
+                .map(|(descriptor, _)| descriptor.clone())
+                .collect())
         })
     }
 }
@@ -122,10 +116,12 @@ impl<S: Store + Send + Sync + 'static> SessionAccess for Host<S> {
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async move {
             let _operation = self.enter(ctx.principal())?;
-            if agent != &self.agent || ctx.key().resource() != &ResourceRef::Agent(agent.clone()) {
+            let (descriptor, model) = self.text.as_ref().ok_or(RuntimeError::NotFound)?;
+            if agent != &descriptor.id || ctx.key().resource() != &ResourceRef::Agent(agent.clone())
+            {
                 return Err(RuntimeError::NotFound);
             }
-            let (key, fingerprint) = identity(ctx, &self.binding_fingerprint)?;
+            let (key, fingerprint) = identity(ctx, &model.deployment())?;
             let proposed = session_id(&SessionId::generate())?;
             let id = self
                 .supervisor
@@ -214,13 +210,14 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
             if ctx.key().resource() != &ResourceRef::Session(session.clone()) {
                 return Err(RuntimeError::NotFound);
             }
+            let (_, model) = self.text.as_ref().ok_or(RuntimeError::Unsupported)?;
             let [ContentPart::Text(text)] = message.content.as_slice() else {
                 return Err(RuntimeError::Unsupported);
             };
             if text.is_empty() || text.len() > 65_536 {
                 return Err(RuntimeError::Unsupported);
             }
-            let (key, fingerprint) = identity(ctx, &self.binding_fingerprint)?;
+            let (key, fingerprint) = identity(ctx, &model.deployment())?;
             let proposal = Submission::new(
                 Some(session_id(session)?),
                 key,
@@ -228,7 +225,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
                 execution_id(&ExecutionId::generate())?,
             );
             let mut generation = ModelRequest::new(
-                self.model.reference().clone(),
+                model.reference().clone(),
                 vec![norte::Message::user(text.as_str())],
             );
             generation.limits = StreamLimits {
@@ -239,7 +236,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
             };
             let id = self
                 .supervisor
-                .submit(&self.owner, proposal, self.model.clone(), generation)
+                .submit(&self.owner, proposal, model.clone(), generation)
                 .await
                 .map_err(|error| failure(&error))?;
             ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)

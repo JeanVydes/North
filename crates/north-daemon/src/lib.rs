@@ -7,5 +7,6 @@ mod service;
 mod wire;
 
 pub use config::RuntimeSettings;
+pub use provider::{ProviderConfig, ProviderError};
 pub use service::run;
 pub use service::start;

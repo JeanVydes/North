@@ -79,7 +79,9 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
     let host = Arc::new(host);
     let access = Access::new(
         bearer,
-        host.agent.clone(),
+        host.text
+            .as_ref()
+            .map(|(descriptor, _)| descriptor.id.clone()),
         host.principal.clone(),
         host.gate.clone(),
         permits,

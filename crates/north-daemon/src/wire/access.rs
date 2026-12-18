@@ -10,7 +10,7 @@ use subtle::ConstantTimeEq;
 #[derive(Clone)]
 pub(super) struct Access {
     bearer: Arc<str>,
-    agent: AgentId,
+    agent: Option<AgentId>,
     principal: Principal,
     gate: Arc<OperationGate>,
     permits_operation: Arc<dyn Fn(&ScopeCheck) -> bool + Send + Sync>,
@@ -19,7 +19,7 @@ pub(super) struct Access {
 impl Access {
     pub(super) fn new(
         bearer: String,
-        agent: AgentId,
+        agent: Option<AgentId>,
         principal: Principal,
         gate: Arc<OperationGate>,
         permits: impl Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
@@ -54,7 +54,9 @@ impl Access {
                 ),
                 ResourceRef::Session(_),
             ) => true,
-            (Scope::Standard(StandardScope::Control), ResourceRef::Agent(id)) => id == &self.agent,
+            (Scope::Standard(StandardScope::Control), ResourceRef::Agent(id)) => {
+                self.agent.as_ref() == Some(id)
+            }
             _ => false,
         }
     }

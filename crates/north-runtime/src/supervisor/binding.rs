@@ -64,7 +64,10 @@ impl BoundModel {
         ))
     }
 
-    pub(super) const fn deployment(&self) -> [u8; 32] {
+    /// Non-secret commitment supplied by the host for this effective deployment.
+    /// It is not an execution grant or evidence that an arbitrary native token originated here.
+    #[must_use]
+    pub const fn deployment(&self) -> [u8; 32] {
         self.deployment
     }
 
