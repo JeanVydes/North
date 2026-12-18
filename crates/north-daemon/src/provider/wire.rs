@@ -2,9 +2,9 @@
 
 use super::{ProviderError, evidence::EvidenceError};
 use norte::{
-    GenerationCapabilities, InferenceOperation, Model, WireFamily,
+    GenerationCapabilities, Model, WireFamily,
     http::{Endpoint, ModelBinding, Quirk},
-    openai::{OpenAiChat, OpenAiResponses, WIRE_CHAT, WIRE_RESPONSES, presets},
+    openai::{OpenAiChat, OpenAiResponses, WIRE_CHAT, WIRE_RESPONSES},
 };
 use std::sync::Arc;
 
@@ -25,25 +25,12 @@ impl Adapter {
         }
     }
 
-    pub(super) fn generation_endpoint(self) -> Result<Endpoint, ProviderError> {
-        // Reuse only the SDK's native operation-to-resource association. The
-        // commercial preset's destination, identity and authentication are not grants.
-        let preset = match self {
-            Self::Chat => presets::chat()?,
-            Self::Responses => presets::responses()?,
-        };
-        let mut candidates = preset
-            .routes()
-            .iter()
-            .filter(|r| r.operation == Some(InferenceOperation::Generation));
-        let endpoint = candidates
-            .next()
-            .ok_or(EvidenceError::Unsupported)?
-            .endpoint;
-        if candidates.next().is_some() {
-            return Err(EvidenceError::Ambiguous.into());
+    /// The SDK's own operation-to-resource association for this wire.
+    pub(super) fn generation_endpoint(self) -> Endpoint {
+        match self {
+            Self::Chat => OpenAiChat::generation_endpoint(),
+            Self::Responses => OpenAiResponses::generation_endpoint(),
         }
-        Ok(endpoint)
     }
 
     pub(super) fn supports(self, value: &Quirk) -> bool {

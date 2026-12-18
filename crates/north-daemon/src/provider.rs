@@ -89,7 +89,7 @@ fn materialize(
     let now = current()?;
     let selected = query.resolve(dataset, now)?;
     let adapter = Adapter::for_wire(&selected.contract.wire)?;
-    let endpoint = adapter.generation_endpoint()?;
+    let endpoint = adapter.generation_endpoint();
     let (caps, quirks) = projection::project(&selected, adapter, now)?;
     let base = deployment.destination(established(&selected.contract.base_url)?)?;
     let route = established(&selected.contract.route)?;
