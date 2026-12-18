@@ -129,7 +129,7 @@ pub(super) async fn change(
     owner: &Owner,
     id: &ExecutionId,
     expected: Revision,
-    operation: Change,
+    operation: Change<'_>,
 ) -> ResultOf<Snapshot> {
     let tx = mutation(db, epoch).await?;
     let prior = load(&tx, owner, id).await?;
@@ -173,7 +173,7 @@ async fn persist(
     owner: &Owner,
     id: &ExecutionId,
     prior: Snapshot,
-    operation: Change,
+    operation: Change<'_>,
 ) -> ResultOf<Snapshot> {
     let expected = prior.revision();
     let encoded = match &operation {

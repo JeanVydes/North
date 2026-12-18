@@ -1,13 +1,14 @@
 //! A bounded, volatile North storage adapter.
 mod codec;
+mod result;
 mod store;
 
 const MAX_SESSIONS: usize = 128;
 const MAX_EXECUTIONS: usize = 128;
 
 use north_runtime::{
-    Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, SessionId, Snapshot,
-    StoreError, Stored, Submission,
+    Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, SessionId, Snapshot,
+    State, StoreError, Stored, Submission,
 };
 use std::{
     convert::Infallible,
@@ -43,6 +44,7 @@ impl Default for Memory {
 struct Tables {
     sessions: Vec<Session>,
     executions: Vec<Record>,
+    result_limits: Option<result::Limits>,
 }
 
 struct Session {
@@ -60,6 +62,8 @@ struct Record {
     key: RequestKey,
     fingerprint: Fingerprint,
     value: Snapshot,
+    retention: Option<north_runtime::RetentionPolicy>,
+    output: result::Slot,
     events: Vec<(Cursor, Observation)>,
     native_bytes: usize,
     native_count: usize,
@@ -100,15 +104,58 @@ impl Tables {
         {
             return Err(StoreError::Missing);
         }
+        if request.retention().is_some() && self.result_limits.is_none() {
+            return Err(StoreError::Unsupported);
+        }
         if let Some(e) = self.executions.iter().find(|e| {
             &e.owner == owner && e.session.as_ref() == request.session() && &e.key == request.key()
         }) {
-            return if &e.fingerprint == request.fingerprint() {
+            return if &e.fingerprint == request.fingerprint()
+                && e.retention.as_ref() == request.retention()
+            {
                 Ok(Some(e.id.clone()))
             } else {
                 Err(StoreError::Conflict)
             };
         }
         Ok(None)
+    }
+}
+
+impl Memory {
+    fn update<'a>(
+        &self,
+        owner: &Owner,
+        id: &ExecutionId,
+        decide: impl FnOnce(&Snapshot) -> ResultOf<Option<Change<'a>>>,
+    ) -> ResultOf<Snapshot> {
+        let mut state = lock(&self.state)?;
+        let e = state
+            .executions
+            .iter_mut()
+            .find(|e| &e.owner == owner && &e.id == id)
+            .ok_or(StoreError::Missing)?;
+        let Some(change) = decide(&e.value)? else {
+            return Ok(e.value.clone());
+        };
+        if matches!(
+            change,
+            Change::Observe(_) | Change::Settle(north_runtime::Outcome::Completed)
+        ) && e.retention.is_some()
+        {
+            return Err(StoreError::Conflict);
+        }
+        let (change, bytes, count) = codec::prepare(e, change)?;
+        let (next, event) = e.value.advance(change).map_err(|_| StoreError::Conflict)?;
+        if let Some(event) = event {
+            e.events.push((next.cursor(), event));
+        }
+        if matches!(next.state(), State::Terminal(_)) {
+            e.output = result::Slot::Vacant;
+        }
+        e.value = next.clone();
+        e.native_bytes = bytes;
+        e.native_count = count;
+        Ok(next)
     }
 }

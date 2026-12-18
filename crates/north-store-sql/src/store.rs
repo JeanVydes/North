@@ -67,10 +67,16 @@ impl Store for RelationalStore {
         owner: &Owner,
         submission: &Submission,
     ) -> ResultOf<Option<ExecutionId>> {
+        if submission.retention().is_some() {
+            return Err(north_runtime::StoreError::Unsupported);
+        }
         admission::receipt(&self.db, owner, submission).await
     }
 
     async fn admit(&self, owner: &Owner, submission: &Submission) -> ResultOf<Admission> {
+        if submission.retention().is_some() {
+            return Err(north_runtime::StoreError::Unsupported);
+        }
         admission::admit(&self.db, self.epoch.as_ref(), owner, submission).await
     }
 
@@ -83,8 +89,11 @@ impl Store for RelationalStore {
         owner: &Owner,
         id: &ExecutionId,
         expected: Revision,
-        change: Change,
+        change: Change<'_>,
     ) -> ResultOf<Snapshot> {
+        if matches!(change, Change::CompleteRetained(_)) {
+            return Err(north_runtime::StoreError::Unsupported);
+        }
         records::change(&self.db, self.epoch.as_ref(), owner, id, expected, change).await
     }
 

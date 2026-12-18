@@ -1,15 +1,21 @@
 //! Typed embedded work. Type erasure ends at the existing dispatch queue.
 
+use super::retained::BehaviorRequest;
 use super::{ParentScope, Supervised, SupervisionError, Supervisor, Work};
-use crate::{Admission, ExecutionId, Outcome, Owner, Store, Submission};
+use crate::{Admission, ExecutionId, Outcome, Owner, Store};
 use futures_util::{FutureExt, future::BoxFuture};
 use std::{future::Future, panic::AssertUnwindSafe};
 use tokio::sync::oneshot;
 use tokio_util::sync::{CancellationToken, WaitForCancellationFutureOwned};
 
 pub(super) type Deliver = Box<dyn FnOnce() + Send>;
+pub(super) enum Terminal {
+    Outcome(Outcome),
+    Retained(crate::EncodedResult),
+}
+
 pub(super) type Body = Box<
-    dyn FnOnce(ExecutionId, CancellationToken) -> BoxFuture<'static, (Outcome, Option<Deliver>)>
+    dyn FnOnce(ExecutionId, CancellationToken) -> BoxFuture<'static, (Terminal, Option<Deliver>)>
         + Send,
 >;
 
@@ -34,7 +40,9 @@ pub(super) type Body = Box<
 /// future; interruption after a possible effect is indeterminate. A normal
 /// return completes the computation, not necessarily an external effect.
 ///
-/// Only the fresh caller receives a process-local channel for one inline
+/// With an explicit retained request, the consuming codec fills its authorized
+/// buffer once. This mode promises no duplicate receiver. The default is transient:
+/// only its fresh caller receives a process-local channel for one inline
 /// result of at most 256 bytes. The trusted host must bound all indirect
 /// resources, including errors. This is not a heap bound. The value is sent
 /// only after successful settlement and release of its behavior capacity.
@@ -48,7 +56,7 @@ pub(super) type Body = Box<
 pub async fn admit_behavior<S, B, F, E, R>(
     supervisor: &Supervisor<S>,
     owner: &Owner,
-    request: Submission,
+    request: impl Into<BehaviorRequest<R>>,
     bind: B,
 ) -> Supervised<(Admission, Option<oneshot::Receiver<R>>), S::Error>
 where
@@ -59,15 +67,47 @@ where
     F: Future<Output = R> + Send + 'static,
     R: Send + 'static,
 {
+    let BehaviorRequest {
+        submission: request,
+        encode,
+    } = request.into();
+    if request.retention().is_some() != encode.is_some() {
+        return Err(SupervisionError::Unsupported);
+    }
+    let policy = request.retention().cloned();
     let source = supervisor.clone();
     let session = request.session().cloned();
     supervisor.shared.authorize(owner)?;
-    if size_of::<R>() > 256 {
+    if request.retention().is_some() {
+        source
+            .shared
+            .store
+            .check_result_support()
+            .map_err(super::store_error)?;
+    }
+    if encode.is_none() && size_of::<R>() > 256 {
         return Err(SupervisionError::Limits);
     }
-    let (sender, receiver) = oneshot::channel();
+    let (sender, receiver) = if encode.is_some() {
+        (None, None)
+    } else {
+        let (send, recv) = oneshot::channel();
+        (Some(send), Some(recv))
+    };
     let body: Body = Box::new(move |id, token| {
         Box::pin(async move {
+            let backing = match policy {
+                Some(policy) => {
+                    let mut bytes = Vec::new();
+                    let max = policy.max_bytes().get();
+                    if bytes.try_reserve_exact(max).is_err() {
+                        return (Terminal::Outcome(Outcome::Failed), None);
+                    }
+                    bytes.resize(max, 0);
+                    Some((policy, bytes.into_boxed_slice()))
+                }
+                None => None,
+            };
             let children = token.child_token();
             let _lifetime = children.clone().drop_guard();
             let scope = ParentScope {
@@ -76,31 +116,46 @@ where
                 stop: &children,
             };
             let Ok(future) = bind(id, token.clone().cancelled_owned(), scope) else {
-                return (Outcome::Failed, None);
+                return (Terminal::Outcome(Outcome::Failed), None);
             };
             if token.is_cancelled() {
-                return (Outcome::Cancelled, None);
+                return (Terminal::Outcome(Outcome::Cancelled), None);
             }
             // Cancelling a parent can wake a child and make the body ready in
             // the same poll. Never turn that interruption into a success.
             let value = tokio::select! {
                 biased;
-                () = token.cancelled() => return (Outcome::Indeterminate, None),
+                () = token.cancelled() => return (Terminal::Outcome(Outcome::Indeterminate), None),
                 result = future => result,
             };
             if token.is_cancelled() {
-                return (Outcome::Indeterminate, None);
+                return (Terminal::Outcome(Outcome::Indeterminate), None);
             }
-            let send: Deliver = Box::new(move || {
-                let _ = sender.send(value);
-            });
-            (Outcome::Completed, Some(send))
+            match (encode, backing, sender) {
+                (Some(encode), Some((policy, mut bytes)), None) => {
+                    let encoded = encode(value, &mut bytes)
+                        .and_then(|used| crate::EncodedResult::finish(policy, bytes, used));
+                    match encoded {
+                        Some(result) => (Terminal::Retained(result), None),
+                        None => (Terminal::Outcome(Outcome::Indeterminate), None),
+                    }
+                }
+                (None, None, Some(send)) => {
+                    let deliver: Deliver = Box::new(move || {
+                        let _ = send.send(value);
+                    });
+                    (Terminal::Outcome(Outcome::Completed), Some(deliver))
+                }
+                _ => (Terminal::Outcome(Outcome::Indeterminate), None),
+            }
         })
     });
     let admission = supervisor
         .enqueue(owner, request, Work::Behavior(body))
         .await?;
-    let output = matches!(admission, Admission::Fresh(_)).then_some(receiver);
+    let output = matches!(admission, Admission::Fresh(_))
+        .then_some(receiver)
+        .flatten();
     Ok((admission, output))
 }
 
@@ -108,9 +163,9 @@ pub(super) async fn execute(
     body: Body,
     id: ExecutionId,
     stop: &CancellationToken,
-) -> (Outcome, Option<Deliver>) {
+) -> (Terminal, Option<Deliver>) {
     AssertUnwindSafe(async { body(id, stop.clone()).await })
         .catch_unwind()
         .await
-        .unwrap_or((Outcome::Indeterminate, None))
+        .unwrap_or((Terminal::Outcome(Outcome::Indeterminate), None))
 }

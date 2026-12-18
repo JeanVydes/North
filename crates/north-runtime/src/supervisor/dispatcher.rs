@@ -51,6 +51,9 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         previous: Option<[u8; 32]>,
     ) -> Supervised<Admission, S::Error> {
         self.shared.authorize(owner)?;
+        if request.retention().is_some() {
+            return Err(SupervisionError::Unsupported);
+        }
         if !binding.accepts(&generation, previous) {
             return Err(SupervisionError::Binding);
         }

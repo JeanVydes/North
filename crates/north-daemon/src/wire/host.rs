@@ -59,7 +59,7 @@ pub(super) fn failure<E>(error: &SupervisionError<E>) -> RuntimeError {
     use SupervisionError as E;
     match error {
         E::Missing => RuntimeError::NotFound,
-        E::Binding | E::Limits => RuntimeError::Unsupported,
+        E::Binding | E::Limits | E::Unsupported => RuntimeError::Unsupported,
         E::Conflict => RuntimeError::Conflict {
             reason: "request conflicts with current state".into(),
         },
