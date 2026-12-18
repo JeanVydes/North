@@ -134,12 +134,12 @@ permission to start, urgency, small scope, documentation changes or green CI.
 
 1. Investigate existing implementations under the [reuse policy](../AGENTS.md#reuse-existing-implementations).
    Audit main, relevant branches and PRs, shared contracts and real consumers.
-2. Settle the design before implementation. A GPT-6.3 Astra decision-maker
+2. Settle the design before implementation. A designated decision-maker
    determines ownership, contracts, alternatives and invariants. A separate
-   GPT-6.3 Astra lead auditor independently challenges those decisions.
-   Resolve disagreements with evidence before proceeding.
-3. A different GPT-6.3 Astra specialist implements. Manager coordinates and
-   does not implement. Neither reviewer may be an implementer.
+   lead auditor independently challenges those decisions. Resolve
+   disagreements with evidence before proceeding.
+3. A specialist distinct from both reviewers implements. Manager coordinates
+   and does not implement. Neither reviewer may be an implementer.
 4. Obtain independent technical review from both reviewers for every exact
    commit introduced by the PR and separately for the complete final PR
    head against its effective base. Verify actual composition, including
