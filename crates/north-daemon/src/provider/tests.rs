@@ -5,8 +5,8 @@ use super::{
     wire::Adapter,
 };
 use norte::{
-    GenerationCapabilities, GenerationSupport, Message, Modality, Model, ModelRequest,
-    SupportedParam,
+    CacheMechanism, GenerationCapabilities, GenerationSupport, Message, Modality, Model, ModelId,
+    ModelRef, ModelRequest, ProviderId, SupportedParam,
     http::{
         AuthScheme, BodyStream, Headers, HttpHead, HttpRequest, HttpResponse, HttpTransport,
         MaxTokensField, Quirk, ServiceBinding, VendorProfile, port::TransportFuture,
@@ -325,43 +325,83 @@ fn service_base_and_route_compose_without_losing_prefixes() -> Result<(), Box<dy
     Ok(())
 }
 
+struct Recording {
+    reference: ModelRef,
+    capabilities: GenerationCapabilities,
+    seen: Arc<Mutex<Option<ModelRequest>>>,
+}
+
+#[async_trait::async_trait]
+impl Model for Recording {
+    fn reference(&self) -> &ModelRef {
+        &self.reference
+    }
+    fn capabilities(&self) -> &GenerationCapabilities {
+        &self.capabilities
+    }
+    fn continuity(&self) -> &dyn norte::ContinuityAdapter {
+        &norte_core::no_continuity::NoContinuity
+    }
+    async fn stream(&self, request: ModelRequest) -> norte::Result<norte::ModelStream> {
+        *self.seen.lock().expect("record lock") = Some(request);
+        Ok(Box::pin(futures_util::stream::empty()))
+    }
+}
+
+fn recording(
+    capabilities: GenerationCapabilities,
+) -> (super::granted::Granted, Arc<Mutex<Option<ModelRequest>>>) {
+    let seen = Arc::new(Mutex::new(None));
+    let model = super::granted::Granted::new(
+        Arc::new(Recording {
+            reference: ModelRef::new(
+                ProviderId::new("fixture").expect("provider"),
+                ModelId::new("demo").expect("model"),
+            ),
+            capabilities: capabilities.clone(),
+            seen: seen.clone(),
+        }),
+        &capabilities,
+    );
+    (model, seen)
+}
+
 #[tokio::test]
-async fn the_grant_rejects_uncovered_request_fields_before_transport() -> Result<(), Box<dyn Error>>
-{
-    let captured = Arc::new(Mutex::new(None));
-    let transport = Arc::new(Capture(captured.clone()));
-    let profile = VendorProfile::builder()
-        .preset(presets::chat()?)
-        .base_url("http://127.0.0.1:1/")
-        .auth(AuthScheme::bearer("fixture-only"))
-        .build()?;
-    let binding = ServiceBinding::builder(profile)
-        .transport(transport)
-        .build()?
-        .bind_model("demo")?;
-    let capabilities = GenerationCapabilities::builder()
+async fn the_grant_admits_only_fields_covered_by_the_binding() {
+    let plain = GenerationCapabilities::builder()
         .input(Modality::Text)
         .output(Modality::Text)
-        .build()?;
-    let model = super::granted::Granted(Arc::new(OpenAiChat::new(binding, capabilities)?));
-    let fresh = |model: &super::granted::Granted| {
-        ModelRequest::new(model.reference().clone(), vec![Message::user("hi")])
-    };
-    let mut cached = fresh(&model);
+        .build()
+        .expect("capabilities");
+    let (model, seen) = recording(plain);
+    let fresh = || ModelRequest::new(model.reference().clone(), vec![Message::user("hi")]);
+    let mut cached = fresh();
     cached.cache_boundaries = vec![1];
     assert!(model.stream(cached).await.is_err());
-    assert!(captured.lock().expect("capture lock").is_none());
-    let mut extended = fresh(&model);
+    assert!(seen.lock().expect("record lock").is_none());
+    let mut extended = fresh();
     extended.extensions.insert(
         norte::VendorExtensionKey::new(
-            norte::WireFamily::new(norte::openai::WIRE_CHAT)?,
+            norte::WireFamily::new(norte::openai::WIRE_CHAT).expect("wire"),
             "extra.body",
-        )?,
-        serde_json::from_str(r#"{"x":1}"#)?,
+        )
+        .expect("key"),
+        serde_json::from_str(r#"{"x":1}"#).expect("value"),
     );
     assert!(model.stream(extended).await.is_err());
-    assert!(captured.lock().expect("capture lock").is_none());
-    let _ = model.stream(fresh(&model)).await;
-    assert!(captured.lock().expect("capture lock").is_some());
-    Ok(())
+    assert!(seen.lock().expect("record lock").is_none());
+    assert!(model.stream(fresh()).await.is_ok());
+    assert!(seen.lock().expect("record lock").is_some());
+
+    let caching = GenerationCapabilities::builder()
+        .input(Modality::Text)
+        .output(Modality::Text)
+        .cache_mechanism(CacheMechanism::Explicit)
+        .build()
+        .expect("caching capabilities");
+    let (model, seen) = recording(caching);
+    let mut cached = ModelRequest::new(model.reference().clone(), vec![Message::user("hi")]);
+    cached.cache_boundaries = vec![1];
+    assert!(model.stream(cached).await.is_ok());
+    assert!(seen.lock().expect("record lock").is_some());
 }

@@ -141,10 +141,8 @@ fn materialize(
         .transport(Arc::new(guard))
         .build()?
         .bind_model(model_id)?;
-    Ok(BoundModel::new(
-        Arc::new(granted::Granted(adapter.bind(binding, caps)?)),
-        stamp,
-    ))
+    let granted = granted::Granted::new(adapter.bind(binding, caps.clone())?, &caps);
+    Ok(BoundModel::new(Arc::new(granted), stamp))
 }
 
 fn fingerprint(value: &impl Serialize) -> Result<[u8; 32], ProviderError> {
