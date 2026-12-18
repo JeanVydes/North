@@ -15,13 +15,43 @@ use raep_types::{
     AgentDescriptor, AgentId, ContentPart, ExecutionId, InteractionAnswer, InteractionId, Message,
     Principal, ResourceRef, ResourceResult, SessionId, SubjectId,
 };
-use std::sync::Arc;
+use serde::Deserialize as _;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::task::task_tracker::TaskTrackerToken;
+
+/// Installed text bindings: one agent descriptor, one default alias and the
+/// rest selectable per execution through the inference selection part.
+pub(crate) struct TextServices {
+    pub(super) descriptor: AgentDescriptor,
+    pub(super) default: String,
+    pub(super) bindings: BTreeMap<String, BoundModel>,
+}
+
+impl TextServices {
+    pub(crate) fn new(
+        descriptor: AgentDescriptor,
+        default: String,
+        bindings: BTreeMap<String, BoundModel>,
+    ) -> Self {
+        Self {
+            descriptor,
+            default,
+            bindings,
+        }
+    }
+
+    /// The installed binding for an explicit selection, or the default one.
+    fn model(&self, selected: Option<&str>) -> Result<&BoundModel, RuntimeError> {
+        self.bindings
+            .get(selected.unwrap_or(&self.default))
+            .ok_or(RuntimeError::NotFound)
+    }
+}
 
 /// One bearer, one configured scope, one authenticated principal; no tenant aliases.
 pub(crate) struct Host<S: Store> {
     pub(super) principal: Principal,
-    pub(super) text: Option<(AgentDescriptor, BoundModel)>,
+    pub(super) text: Option<TextServices>,
     owner: Owner,
     supervisor: Supervisor<S>,
     pub(super) gate: Arc<OperationGate>,
@@ -31,7 +61,7 @@ impl<S: Store> Host<S> {
     pub(crate) fn new(
         owner: Owner,
         supervisor: Supervisor<S>,
-        text: Option<(AgentDescriptor, BoundModel)>,
+        text: Option<TextServices>,
         gate: Arc<OperationGate>,
     ) -> Result<Self, WireError> {
         Ok(Self {
@@ -53,6 +83,37 @@ impl<S: Store> Host<S> {
         }
         self.gate.enter()
     }
+}
+
+/// One text prompt and at most one inference selection, read from the generic
+/// operation content. Anything else is not a request this host serves.
+fn inference_content(content: &[ContentPart]) -> Result<(String, Option<String>), RuntimeError> {
+    let mut prompt = None;
+    let mut selected = None;
+    for part in content {
+        match part {
+            ContentPart::Text(value) if prompt.is_none() => prompt = Some(value.clone()),
+            ContentPart::Extension(extension)
+                if extension.name.as_str() == super::selection::EXTENSION =>
+            {
+                if selected.is_some() {
+                    return Err(RuntimeError::Unsupported);
+                }
+                let choice = super::selection::Selection::deserialize(extension.payload.clone())
+                    .map_err(|_| RuntimeError::Unsupported)?;
+                if choice.binding.is_empty() {
+                    return Err(RuntimeError::Unsupported);
+                }
+                selected = Some(choice.binding);
+            }
+            _ => return Err(RuntimeError::Unsupported),
+        }
+    }
+    let prompt = prompt.ok_or(RuntimeError::Unsupported)?;
+    if prompt.is_empty() || prompt.len() > 65_536 {
+        return Err(RuntimeError::Unsupported);
+    }
+    Ok((prompt, selected))
 }
 
 pub(super) fn failure<E>(error: &SupervisionError<E>) -> RuntimeError {
@@ -102,7 +163,7 @@ impl<S: Store + Send + Sync + 'static> AgentDiscovery for Host<S> {
             Ok(self
                 .text
                 .iter()
-                .map(|(descriptor, _)| descriptor.clone())
+                .map(|text| text.descriptor.clone())
                 .collect())
         })
     }
@@ -116,12 +177,13 @@ impl<S: Store + Send + Sync + 'static> SessionAccess for Host<S> {
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async move {
             let _operation = self.enter(ctx.principal())?;
-            let (descriptor, model) = self.text.as_ref().ok_or(RuntimeError::NotFound)?;
-            if agent != &descriptor.id || ctx.key().resource() != &ResourceRef::Agent(agent.clone())
+            let text = self.text.as_ref().ok_or(RuntimeError::NotFound)?;
+            if agent != &text.descriptor.id
+                || ctx.key().resource() != &ResourceRef::Agent(agent.clone())
             {
                 return Err(RuntimeError::NotFound);
             }
-            let (key, fingerprint) = identity(ctx, &model.deployment())?;
+            let (key, fingerprint) = identity(ctx, &text.model(None)?.deployment())?;
             let proposed = session_id(&SessionId::generate())?;
             let id = self
                 .supervisor
@@ -210,13 +272,9 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
             if ctx.key().resource() != &ResourceRef::Session(session.clone()) {
                 return Err(RuntimeError::NotFound);
             }
-            let (_, model) = self.text.as_ref().ok_or(RuntimeError::Unsupported)?;
-            let [ContentPart::Text(text)] = message.content.as_slice() else {
-                return Err(RuntimeError::Unsupported);
-            };
-            if text.is_empty() || text.len() > 65_536 {
-                return Err(RuntimeError::Unsupported);
-            }
+            let text = self.text.as_ref().ok_or(RuntimeError::Unsupported)?;
+            let (prompt, selected) = inference_content(message.content.as_slice())?;
+            let model = text.model(selected.as_deref())?;
             let (key, fingerprint) = identity(ctx, &model.deployment())?;
             let proposal = Submission::new(
                 Some(session_id(session)?),
@@ -226,7 +284,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
             );
             let mut generation = ModelRequest::new(
                 model.reference().clone(),
-                vec![norte::Message::user(text.as_str())],
+                vec![norte::Message::user(prompt)],
             );
             generation.limits = StreamLimits {
                 max_part_bytes: 1024 * 1024,

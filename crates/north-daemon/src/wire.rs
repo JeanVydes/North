@@ -4,6 +4,7 @@ mod access;
 mod gate;
 mod host;
 mod observe;
+mod selection;
 
 use access::Access;
 use axum::{
@@ -14,7 +15,7 @@ use axum::{
     response::Response,
 };
 pub(crate) use gate::OperationGate;
-pub(crate) use host::Host;
+pub(crate) use host::{Host, TextServices};
 use north_runtime::Store;
 pub(crate) use observe::Observations;
 use raep_server::{OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig};
@@ -79,9 +80,7 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
     let host = Arc::new(host);
     let access = Access::new(
         bearer,
-        host.text
-            .as_ref()
-            .map(|(descriptor, _)| descriptor.id.clone()),
+        host.text.as_ref().map(|text| text.descriptor.id.clone()),
         host.principal.clone(),
         host.gate.clone(),
         permits,

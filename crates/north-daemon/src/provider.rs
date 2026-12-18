@@ -38,24 +38,23 @@ pub struct ProviderConfig {
 }
 
 impl ProviderConfig {
-    /// Materialize only the binding selected by the trusted host. Uses local evidence
-    /// and that deployment's named credential reference, without making any provider
-    /// requests; unselected entries are validated structurally but not resolved.
+    /// Materialize every binding installed by the trusted host. Each binding is
+    /// selectable per execution, so all of them are resolved and validated; uses
+    /// local evidence and named credential references without provider requests.
     ///
     /// # Errors
     /// Rejects unknown references, invalid projections, conflicting knowledge or an
-    /// unavailable credential before yielding an executable port.
-    pub fn open(self, binding: &str) -> Result<BoundModel, ProviderError> {
+    /// unavailable credential before yielding any executable port.
+    pub fn open(self) -> Result<BTreeMap<String, BoundModel>, ProviderError> {
         let transport: Arc<dyn HttpTransport> =
             Arc::new(HttpClient::with_policy(TransportPolicy::without_retries())?);
-        self.open_with(binding, &transport)
+        self.open_with(&transport)
     }
 
     fn open_with(
         self,
-        binding: &str,
         transport: &Arc<dyn HttpTransport>,
-    ) -> Result<BoundModel, ProviderError> {
+    ) -> Result<BTreeMap<String, BoundModel>, ProviderError> {
         if self.bindings.is_empty()
             || self.deployments.is_empty()
             || self.bindings.len() > self.activation_limit.get()
@@ -66,17 +65,18 @@ impl ProviderConfig {
         for name in self.deployments.keys().chain(self.bindings.keys()) {
             ScopeId::new(name).map_err(|_| ProviderError::Configuration)?;
         }
-        let query = self
-            .bindings
-            .get(binding)
-            .cloned()
-            .ok_or(ProviderError::Deployment)?;
-        let deployment = self
-            .deployments
-            .get(&query.deployment)
-            .ok_or(ProviderError::Deployment)?;
         let registry = self.registry.open()?;
-        materialize(&registry, &query, deployment, Arc::clone(transport))
+        self.bindings
+            .into_iter()
+            .map(|(name, query)| {
+                let deployment = self
+                    .deployments
+                    .get(&query.deployment)
+                    .ok_or(ProviderError::Deployment)?;
+                let bound = materialize(&registry, &query, deployment, Arc::clone(transport))?;
+                Ok((name, bound))
+            })
+            .collect()
     }
 }
 

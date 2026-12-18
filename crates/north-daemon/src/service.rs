@@ -110,7 +110,17 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
     let text = task::spawn_blocking(move || match (provider, text) {
         (None, None) => Ok(None),
-        (Some(config), Some(text)) => Ok(Some((text.descriptor, config.open(&text.binding)?))),
+        (Some(config), Some(text)) => {
+            let bindings = config.open()?;
+            if !bindings.contains_key(&text.binding) {
+                return Err(ProviderError::Deployment);
+            }
+            Ok(Some(wire::TextServices::new(
+                text.descriptor,
+                text.binding,
+                bindings,
+            )))
+        }
         _ => Err(ProviderError::Configuration),
     })
     .await??;
@@ -168,14 +178,18 @@ where
         settings,
         wire::Limits::default().resolve()?,
         store,
-        Some((
+        Some(wire::TextServices::new(
             AgentDescriptor {
                 id: AgentId::new("north")?,
                 name: "North".to_owned(),
                 description: Some("Single text inference".to_owned()),
                 resources: vec![],
             },
-            BoundModel::new(Arc::new(provider), binding_fingerprint),
+            "text".to_owned(),
+            std::collections::BTreeMap::from([(
+                "text".to_owned(),
+                BoundModel::new(Arc::new(provider), binding_fingerprint),
+            )]),
         )),
         shutdown,
         compose,
@@ -191,7 +205,7 @@ async fn serve_bound<
     settings: RuntimeSettings,
     protocol: raep_server::ServerConfig,
     store: S,
-    text: Option<(AgentDescriptor, BoundModel)>,
+    text: Option<wire::TextServices>,
     shutdown: impl Future<Output = ()>,
     compose: impl FnOnce(&Supervisor<S>) -> Result<(OperationRegistry, P), Box<dyn std::error::Error>>,
 ) -> Result<(), DaemonError<S::Error>> {

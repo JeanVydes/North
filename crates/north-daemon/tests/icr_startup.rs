@@ -401,14 +401,11 @@ capabilities = {{ modalities = {{ input = {{ text = {{}} }}, output = ["text"] }
 }
 
 #[test]
-fn an_unselected_binding_neither_blocks_nor_authorizes() -> Result<(), Box<dyn Error>> {
+fn every_installed_binding_is_selectable_and_authorized() -> Result<(), Box<dyn Error>> {
     let (_temp, directory) = private_directory()?;
     let (registry, digest) = locked_dataset()?;
-    let settings = directory.join("precedence.toml");
-    fs::write(
-        &settings,
-        format!(
-            r#"
+    let base = format!(
+        r#"
 [daemon]
 listen = "127.0.0.1:0"
 principal = "test-owner"
@@ -432,51 +429,61 @@ proxy = "http://127.0.0.1:1/v1"
 authority = "lane-a"
 authentication = {{ scheme = "bearer" }}
 credential_env = "OPENAI_API_KEY"
-[provider.deployments.absent]
-service = "https://api.openai.com/v1"
-proxy = "http://127.0.0.1:4/v1"
-authority = "lane-d"
-authentication = {{ scheme = "bearer" }}
-credential_env = "ABSENT_API_KEY"
 [provider.bindings.chat]
 offering = "openai/gpt-6.3-astra"
 surface = "openai/chat-completions"
 deployment = "openai-bearer"
-[provider.bindings.broken]
-offering = "openai/gpt-6.3-astra"
-surface = "openai/chat-completions"
-deployment = "absent"
-[provider.bindings.unlisted]
+"#
+    );
+    let settings = directory.join("base.toml");
+    fs::write(&settings, &base)?;
+    let (mut daemon, first) = launch(&settings)?;
+    assert!(first.starts_with("northd: ready http://"), "{first}");
+    assert!(daemon.0.try_wait()?.is_none());
+    // Every installed binding is selectable per execution, so each one is
+    // resolved and validated before the composition is admitted.
+    let cases = [
+        (
+            r#"[provider.bindings.unlisted]
 offering = "openai/gpt-6.3-astra"
 surface = "openai/chat-completions"
 deployment = "elsewhere"
-[provider.bindings.mixed]
+"#,
+            "provider deployment does not match its grant",
+        ),
+        (
+            r#"[provider.bindings.mixed]
 offering = "openai/gpt-6.3-astra"
 surface = "openai/chat-completions"
 deployment = "openai-bearer"
 [provider.bindings.mixed.declared]
 provider = "local"
-wire = "openai.chat"
-model = "private-model"
-route = "chat/completions"
-capabilities = {{ modalities = {{ input = {{ text = {{}} }}, output = ["text"] }} }}
-"#
+"#,
+            "required claim is disputed",
         ),
-    )?;
-    let document = fs::read_to_string(&settings)?;
-    // The selected binding starts even though other configured bindings cannot.
-    let (mut daemon, first) = launch(&select(&document, &directory, "chat")?)?;
-    assert!(first.starts_with("northd: ready http://"), "{first}");
-    assert!(daemon.0.try_wait()?.is_none());
-    refuse_each(
-        &document,
-        &directory,
-        &[
-            ("broken", "provider credential unavailable"),
-            ("unlisted", "provider deployment does not match its grant"),
-            ("mixed", "required claim is disputed"),
-        ],
-    )
+        (
+            r#"[provider.deployments.absent]
+service = "https://api.openai.com/v1"
+proxy = "http://127.0.0.1:4/v1"
+authority = "lane-d"
+authentication = { scheme = "bearer" }
+credential_env = "ABSENT_API_KEY"
+[provider.bindings.broken]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/chat-completions"
+deployment = "absent"
+"#,
+            "provider credential unavailable",
+        ),
+    ];
+    for (index, (extra, reason)) in cases.iter().enumerate() {
+        let path = directory.join(format!("case-{index}.toml"));
+        fs::write(&path, format!("{base}{extra}"))?;
+        let (mut rejected, first) = launch(&path)?;
+        assert!(first.contains(reason), "{reason}: {first}");
+        rejected.wait_failed()?;
+    }
+    Ok(())
 }
 
 /// Each configured alias is a complete composition on its own.
@@ -488,20 +495,6 @@ fn start_each(document: &str, directory: &Path, bindings: &[&str]) -> Result<(),
             "{binding}: {first}"
         );
         assert!(daemon.0.try_wait()?.is_none());
-    }
-    Ok(())
-}
-
-/// An unselected binding is not resolved; selecting it reports its own cause.
-fn refuse_each(
-    document: &str,
-    directory: &Path,
-    cases: &[(&str, &str)],
-) -> Result<(), Box<dyn Error>> {
-    for (binding, reason) in cases {
-        let (mut rejected, first) = launch(&select(document, directory, binding)?)?;
-        assert!(first.contains(reason), "{binding}: {first}");
-        rejected.wait_failed()?;
     }
     Ok(())
 }
