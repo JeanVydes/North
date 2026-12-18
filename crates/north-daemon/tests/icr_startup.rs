@@ -474,7 +474,7 @@ capabilities = {{ modalities = {{ input = {{ text = {{}} }}, output = ["text"] }
         &[
             ("broken", "provider credential unavailable"),
             ("unlisted", "provider deployment does not match its grant"),
-            ("mixed", "ambiguous binding"),
+            ("mixed", "required claim is disputed"),
         ],
     )
 }

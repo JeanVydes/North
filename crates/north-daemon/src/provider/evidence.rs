@@ -67,15 +67,22 @@ pub(super) struct Selector {
     declared: Option<Declared>,
 }
 
-/// What the operator states about a service when ICR holds no record of it.
+/// What the operator states about a service. Each field is a property the
+/// operator can establish; with ICR coordinates present they may only complete
+/// what the registry leaves unknown, never contradict it.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Declared {
-    provider: ProviderId,
-    wire: WireFamily,
-    model: ModelId,
-    pub(super) route: String,
-    pub(super) capabilities: GenerationCapabilities,
+    #[serde(default)]
+    provider: Option<ProviderId>,
+    #[serde(default)]
+    wire: Option<WireFamily>,
+    #[serde(default)]
+    model: Option<ModelId>,
+    #[serde(default)]
+    pub(super) route: Option<String>,
+    #[serde(default)]
+    pub(super) capabilities: Option<GenerationCapabilities>,
     #[serde(default)]
     pub(super) quirks: Quirks,
 }
@@ -87,6 +94,8 @@ pub(super) enum Origin {
     Registry {
         contract: Box<ResolvedContract>,
         provider: ProviderId,
+        /// Operator declarations that may complete properties ICR leaves unknown.
+        declared: Option<Box<Declared>>,
     },
     /// The operator declared them for a service absent from the registry.
     Declared(Box<Declared>),
@@ -108,24 +117,60 @@ impl Selection {
         self.stable.is_none_or(|until| now < until)
     }
 
-    pub(super) fn provider(&self) -> &ProviderId {
+    /// Per-property precedence: ICR establishes the value, an operator
+    /// declaration may complete it only when absent, and a different value is
+    /// a contradiction rather than an override.
+    pub(super) fn provider(&self) -> Result<&ProviderId, EvidenceError> {
         match &self.origin {
-            Origin::Registry { provider, .. } => provider,
-            Origin::Declared(declared) => &declared.provider,
+            Origin::Registry {
+                provider, declared, ..
+            } => {
+                if declared
+                    .as_ref()
+                    .and_then(|declared| declared.provider.as_ref())
+                    .is_some_and(|declared| declared != provider)
+                {
+                    return Err(EvidenceError::Disputed);
+                }
+                Ok(provider)
+            }
+            Origin::Declared(declared) => declared.provider.as_ref().ok_or(EvidenceError::Unknown),
         }
     }
 
-    pub(super) fn wire(&self) -> &WireFamily {
+    pub(super) fn wire(&self) -> Result<&WireFamily, EvidenceError> {
         match &self.origin {
-            Origin::Registry { contract, .. } => &contract.wire,
-            Origin::Declared(declared) => &declared.wire,
+            Origin::Registry {
+                contract, declared, ..
+            } => {
+                if declared
+                    .as_ref()
+                    .and_then(|declared| declared.wire.as_ref())
+                    .is_some_and(|declared| declared != &contract.wire)
+                {
+                    return Err(EvidenceError::Disputed);
+                }
+                Ok(&contract.wire)
+            }
+            Origin::Declared(declared) => declared.wire.as_ref().ok_or(EvidenceError::Unknown),
         }
     }
 
-    pub(super) fn model(&self) -> &ModelId {
+    pub(super) fn model(&self) -> Result<&ModelId, EvidenceError> {
         match &self.origin {
-            Origin::Registry { contract, .. } => &contract.model_id,
-            Origin::Declared(declared) => &declared.model,
+            Origin::Registry {
+                contract, declared, ..
+            } => {
+                if declared
+                    .as_ref()
+                    .and_then(|declared| declared.model.as_ref())
+                    .is_some_and(|declared| declared != &contract.model_id)
+                {
+                    return Err(EvidenceError::Disputed);
+                }
+                Ok(&contract.model_id)
+            }
+            Origin::Declared(declared) => declared.model.as_ref().ok_or(EvidenceError::Unknown),
         }
     }
 }
@@ -162,18 +207,23 @@ impl Selector {
         ) {
             return Err(EvidenceError::Unsupported);
         }
-        match (&self.offering, &self.surface, &self.declared) {
-            (Some(offering), Some(surface), None) => {
-                self.resolve_registry(registry, now, offering, surface)
-            }
-            (None, None, Some(declared)) => Ok(Selection {
-                origin: Origin::Declared(Box::new(declared.clone())),
-                scope: self.narrowed(now)?,
-                stable: stable_until(std::iter::once(&self.conditions), now),
-            }),
-            // Mixing authorities for one binding is ambiguous; partial ICR
-            // coordinates are not a request the registry can answer.
-            (None, None, None) => Err(EvidenceError::NotApplicable),
+        match (&self.offering, &self.surface) {
+            (Some(offering), Some(surface)) => self.resolve_registry(
+                registry,
+                now,
+                offering,
+                surface,
+                self.declared.clone().map(Box::new),
+            ),
+            (None, None) => match &self.declared {
+                Some(declared) => Ok(Selection {
+                    origin: Origin::Declared(Box::new(declared.clone())),
+                    scope: self.narrowed(now)?,
+                    stable: stable_until(std::iter::once(&self.conditions), now),
+                }),
+                None => Err(EvidenceError::NotApplicable),
+            },
+            // Half an ICR request is not something the registry can answer.
             _ => Err(EvidenceError::Ambiguous),
         }
     }
@@ -197,6 +247,7 @@ impl Selector {
         now: Timestamp,
         offering: &OfferingId,
         surface: &SurfaceId,
+        declared: Option<Box<Declared>>,
     ) -> Result<Selection, EvidenceError> {
         let scope = self.narrowed(now)?;
         let query = ResolutionRequest {
@@ -264,6 +315,7 @@ impl Selector {
             origin: Origin::Registry {
                 contract,
                 provider: record.provider.clone(),
+                declared,
             },
             scope,
             stable,

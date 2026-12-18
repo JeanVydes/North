@@ -9,12 +9,12 @@ mod transport;
 mod wire;
 
 use authority::Deployment;
-use evidence::{EvidenceError, Origin, Selector, Source, current, established};
+use evidence::{EvidenceError, Origin, Selection, Selector, Source, current, established, known};
 use icr::Registry;
 use norte::{
-    InferenceOperation,
+    GenerationCapabilities, InferenceOperation,
     http::{
-        HttpClient, HttpTransport, ServiceBinding, TransportPolicy, VendorProfile,
+        HttpClient, HttpTransport, Quirks, ServiceBinding, TransportPolicy, VendorProfile,
         vendor::{PresetRoute, WirePreset},
     },
 };
@@ -88,18 +88,10 @@ fn materialize(
 ) -> Result<BoundModel, ProviderError> {
     let now = current()?;
     let selected = query.resolve(dataset, now)?;
-    let adapter = Adapter::for_wire(selected.wire())?;
+    let adapter = Adapter::for_wire(selected.wire()?)?;
     let endpoint = adapter.generation_endpoint();
-    let (caps, quirks) = match &selected.origin {
-        Origin::Registry { contract, .. } => {
-            projection::project(contract, &selected.scope, adapter, now)?
-        }
-        Origin::Declared(declared) => (declared.capabilities.clone(), declared.quirks.clone()),
-    };
-    let route = match &selected.origin {
-        Origin::Registry { contract, .. } => established(&contract.route)?.clone(),
-        Origin::Declared(declared) => declared.route.clone(),
-    };
+    let (caps, quirks) = reconcile(&selected, adapter, now)?;
+    let route = effective_route(&selected)?;
     // Only static service-relative records can be materialized on these wires.
     // Other coordinates are not reinterpreted or normalized into an apparent match.
     if !is_service_route(&route) {
@@ -117,8 +109,8 @@ fn materialize(
         Some(InferenceOperation::Generation),
     )];
     let preset = WirePreset::new(
-        selected.provider().clone(),
-        selected.wire().clone(),
+        selected.provider()?.clone(),
+        selected.wire()?.clone(),
         base.as_str(),
         &routes,
     )?
@@ -142,7 +134,7 @@ fn materialize(
         .auth(deployment.credential()?)
         .build()?;
     let url = profile.endpoint(&route)?;
-    let model_id = selected.model().clone();
+    let model_id = selected.model()?.clone();
     let guard = transport::Egress::new(selected, url, transport);
     let binding = ServiceBinding::builder(profile)
         .transport(Arc::new(guard))
@@ -150,6 +142,93 @@ fn materialize(
         .bind_model(model_id)?;
     let granted = granted::Granted::new(adapter.bind(binding, caps.clone())?, &caps);
     Ok(BoundModel::new(Arc::new(granted), stamp))
+}
+
+/// Complete the resolved evidence with authorized operator declarations:
+/// absent properties may be filled, a different value is a contradiction.
+fn reconcile(
+    selected: &Selection,
+    adapter: Adapter,
+    now: jiff::Timestamp,
+) -> Result<(GenerationCapabilities, Quirks), ProviderError> {
+    match &selected.origin {
+        Origin::Registry {
+            contract, declared, ..
+        } => match (
+            projection::project(contract, &selected.scope, adapter, now),
+            declared,
+        ) {
+            (Ok((caps, quirks)), Some(declared)) => {
+                if declared
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|value| value != &caps)
+                {
+                    return Err(EvidenceError::Disputed.into());
+                }
+                Ok((caps, merge_quirks(quirks, &declared.quirks)?))
+            }
+            (Ok(pair), None) => Ok(pair),
+            (Err(ProviderError::Evidence(EvidenceError::Unknown)), Some(declared)) => {
+                let caps = declared
+                    .capabilities
+                    .clone()
+                    .ok_or(EvidenceError::Unknown)?;
+                Ok((caps, declared.quirks.clone()))
+            }
+            (Err(error), _) => Err(error),
+        },
+        Origin::Declared(declared) => Ok((
+            declared
+                .capabilities
+                .clone()
+                .ok_or(EvidenceError::Unknown)?,
+            declared.quirks.clone(),
+        )),
+    }
+}
+
+/// One quirk per semantic category: an operator may add a category the
+/// evidence does not assert, never a second value for the same one.
+fn merge_quirks(mut asserted: Quirks, declared: &Quirks) -> Result<Quirks, EvidenceError> {
+    for quirk in declared {
+        let category = icr::records::quirk_category(quirk).ok_or(EvidenceError::Unsupported)?;
+        match asserted
+            .iter()
+            .find(|other| icr::records::quirk_category(other) == Some(category))
+        {
+            Some(existing) if existing != quirk => return Err(EvidenceError::Disputed),
+            Some(_) => {}
+            None => {
+                asserted.insert(quirk.clone());
+            }
+        }
+    }
+    Ok(asserted)
+}
+
+fn effective_route(selected: &Selection) -> Result<String, EvidenceError> {
+    match &selected.origin {
+        Origin::Registry {
+            contract, declared, ..
+        } => match known(&contract.route)? {
+            Some(route) => {
+                if declared
+                    .as_ref()
+                    .and_then(|declared| declared.route.as_ref())
+                    .is_some_and(|declared| declared != route)
+                {
+                    return Err(EvidenceError::Disputed);
+                }
+                Ok(route.clone())
+            }
+            None => declared
+                .as_ref()
+                .and_then(|declared| declared.route.clone())
+                .ok_or(EvidenceError::Unknown),
+        },
+        Origin::Declared(declared) => declared.route.clone().ok_or(EvidenceError::Unknown),
+    }
 }
 
 fn fingerprint(value: &impl Serialize) -> Result<[u8; 32], ProviderError> {
