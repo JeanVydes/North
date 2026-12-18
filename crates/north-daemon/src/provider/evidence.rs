@@ -24,6 +24,9 @@ use norte::{
     ProviderId, WireFamily, http::Quirks,
 };
 use serde::{Deserialize, Serialize};
+
+mod selection;
+pub(super) use selection::{Declared, Origin, Selection};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use thiserror::Error;
 
@@ -65,114 +68,6 @@ pub(super) struct Selector {
     /// Operator coordinates for a service the registry does not describe.
     #[serde(default)]
     declared: Option<Declared>,
-}
-
-/// What the operator states about a service. Each field is a property the
-/// operator can establish; with ICR coordinates present they may only complete
-/// what the registry leaves unknown, never contradict it.
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Declared {
-    #[serde(default)]
-    provider: Option<ProviderId>,
-    #[serde(default)]
-    wire: Option<WireFamily>,
-    #[serde(default)]
-    model: Option<ModelId>,
-    #[serde(default)]
-    pub(super) route: Option<String>,
-    #[serde(default)]
-    pub(super) capabilities: Option<GenerationCapabilities>,
-    #[serde(default)]
-    pub(super) quirks: Quirks,
-}
-
-/// Where the executable coordinates of one binding came from.
-#[derive(Serialize)]
-pub(super) enum Origin {
-    /// The registry resolved them; the contract stays attached for identity.
-    Registry {
-        contract: Box<ResolvedContract>,
-        provider: ProviderId,
-        /// Operator declarations that may complete properties ICR leaves unknown.
-        declared: Option<Box<Declared>>,
-    },
-    /// The operator declared them for a service absent from the registry.
-    Declared(Box<Declared>),
-}
-
-pub(super) struct Selection {
-    pub(super) origin: Origin,
-    /// The operator's conditions, narrowed to the instant of admission, for projection.
-    pub(super) scope: Applicability,
-    /// First instant at which a validity bound could change the resolved outcome.
-    stable: Option<Timestamp>,
-}
-
-impl Selection {
-    /// Whether the premises that can change with time still hold. The registry is an
-    /// immutable snapshot and the contract identity is fixed at materialization, so
-    /// only validity bounds can move; `stable` is the earliest of them.
-    pub(super) fn still_valid(&self, now: Timestamp) -> bool {
-        self.stable.is_none_or(|until| now < until)
-    }
-
-    /// Per-property precedence: ICR establishes the value, an operator
-    /// declaration may complete it only when absent, and a different value is
-    /// a contradiction rather than an override.
-    pub(super) fn provider(&self) -> Result<&ProviderId, EvidenceError> {
-        match &self.origin {
-            Origin::Registry {
-                provider, declared, ..
-            } => {
-                if declared
-                    .as_ref()
-                    .and_then(|declared| declared.provider.as_ref())
-                    .is_some_and(|declared| declared != provider)
-                {
-                    return Err(EvidenceError::Disputed);
-                }
-                Ok(provider)
-            }
-            Origin::Declared(declared) => declared.provider.as_ref().ok_or(EvidenceError::Unknown),
-        }
-    }
-
-    pub(super) fn wire(&self) -> Result<&WireFamily, EvidenceError> {
-        match &self.origin {
-            Origin::Registry {
-                contract, declared, ..
-            } => {
-                if declared
-                    .as_ref()
-                    .and_then(|declared| declared.wire.as_ref())
-                    .is_some_and(|declared| declared != &contract.wire)
-                {
-                    return Err(EvidenceError::Disputed);
-                }
-                Ok(&contract.wire)
-            }
-            Origin::Declared(declared) => declared.wire.as_ref().ok_or(EvidenceError::Unknown),
-        }
-    }
-
-    pub(super) fn model(&self) -> Result<&ModelId, EvidenceError> {
-        match &self.origin {
-            Origin::Registry {
-                contract, declared, ..
-            } => {
-                if declared
-                    .as_ref()
-                    .and_then(|declared| declared.model.as_ref())
-                    .is_some_and(|declared| declared != &contract.model_id)
-                {
-                    return Err(EvidenceError::Disputed);
-                }
-                Ok(&contract.model_id)
-            }
-            Origin::Declared(declared) => declared.model.as_ref().ok_or(EvidenceError::Unknown),
-        }
-    }
 }
 
 impl Selector {
