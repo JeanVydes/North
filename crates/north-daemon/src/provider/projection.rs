@@ -6,7 +6,8 @@ use super::{
     wire::Adapter,
 };
 use icr::{
-    knowledge::Knowledge,
+    ResolvedContract,
+    knowledge::{Applicability, Knowledge},
     records::{OperationFact, OutputSupport, effective_for, quirk_category},
 };
 use jiff::Timestamp;
@@ -21,61 +22,72 @@ pub(super) fn project(
     adapter: Adapter,
     now: Timestamp,
 ) -> Result<(GenerationCapabilities, Quirks), ProviderError> {
-    let native = &selected.contract;
+    Ok((
+        capabilities(&selected.contract)?,
+        dialect(&selected.contract, &selected.scope, adapter, now)?,
+    ))
+}
+
+/// Quirks are asserted deviations, not restatements of normal wire behavior:
+/// the reference preset already implements the protocol, so only evidence that
+/// claims a deviation enters the profile. Generation facts are used to detect a
+/// contradiction with an asserted deviation, never to invent one.
+fn dialect(
+    native: &ResolvedContract,
+    scope: &Applicability,
+    adapter: Adapter,
+    now: Timestamp,
+) -> Result<Quirks, EvidenceError> {
     let generation = native.generation.as_ref().ok_or(EvidenceError::Unknown)?;
-    // Keep claims and executable deviations separate: an actual dialect fact
-    // may already be a guaranteed part of this wire or need a native SDK option.
-    let mut dialect = effective_for(&native.quirks, &selected.scope, &now)
-        .map_err(|_| EvidenceError::Ambiguous)?;
-    merge(
-        &mut dialect,
+    let dialect =
+        effective_for(&native.quirks, scope, &now).map_err(|_| EvidenceError::Ambiguous)?;
+    for fact in [
         Some(Quirk::StreamFraming(*established(
             &generation.streaming.framing,
         )?)),
-    )?;
-    merge(
-        &mut dialect,
         Some(Quirk::StreamTermination(*established(
             &generation.streaming.termination,
         )?)),
-    )?;
-    merge(
-        &mut dialect,
         known(&generation.streaming.usage)?
             .copied()
             .map(Quirk::StreamUsageMode),
-    )?;
-    merge(
-        &mut dialect,
         known(&generation.reasoning.format)?
             .cloned()
             .map(Quirk::ReasoningFormat),
-    )?;
-    merge(
-        &mut dialect,
         known(&generation.reasoning.replay)?
             .copied()
             .map(Quirk::ReasoningReplay),
-    )?;
-    merge(
-        &mut dialect,
         known(&generation.reasoning.control)?
             .cloned()
             .map(Quirk::ThinkingControl),
-    )?;
-    merge(
-        &mut dialect,
         known(&generation.tools.arguments)?
             .copied()
             .map(Quirk::ToolCallArgumentsFormat),
-    )?;
-    if dialect
-        .iter()
-        .any(|value| value.is_host() || !adapter.supports(value))
-    {
-        return Err(EvidenceError::Unsupported.into());
+    ] {
+        cross_check(&dialect, fact)?;
     }
+    if dialect.iter().any(|value| !adapter.supports(value)) {
+        return Err(EvidenceError::Unsupported);
+    }
+    Ok(dialect)
+}
 
+/// An asserted deviation and a resolved generation fact must not disagree.
+fn cross_check(asserted: &Quirks, fact: Option<Quirk>) -> Result<(), EvidenceError> {
+    let Some(fact) = fact else { return Ok(()) };
+    let category = quirk_category(&fact).ok_or(EvidenceError::Unsupported)?;
+    if let Some(other) = asserted
+        .iter()
+        .find(|quirk| quirk_category(quirk) == Some(category))
+        && other != &fact
+    {
+        return Err(EvidenceError::Disputed);
+    }
+    Ok(())
+}
+
+fn capabilities(native: &ResolvedContract) -> Result<GenerationCapabilities, ProviderError> {
+    let generation = native.generation.as_ref().ok_or(EvidenceError::Unknown)?;
     let info = native
         .operation_description
         .as_ref()
@@ -149,23 +161,44 @@ pub(super) fn project(
             _ => {}
         }
     }
-    Ok((
-        caps.generation(params.build())
-            .reasoning(reasoning.build()?)
-            .build()?,
-        dialect,
-    ))
+    Ok(caps
+        .generation(params.build())
+        .reasoning(reasoning.build()?)
+        .build()?)
 }
 
-fn merge(options: &mut Quirks, value: Option<Quirk>) -> Result<(), EvidenceError> {
-    let Some(value) = value else { return Ok(()) };
-    let category = quirk_category(&value).ok_or(EvidenceError::Unsupported)?;
-    if options
-        .iter()
-        .any(|other| quirk_category(other) == Some(category) && other != &value)
-    {
-        return Err(EvidenceError::Disputed);
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use norte::http::{Quirk, Quirks, StreamTermination};
+
+    fn asserted(quirk: Quirk) -> Quirks {
+        let mut quirks = Quirks::new();
+        quirks.insert(quirk);
+        quirks
     }
-    options.insert(value);
-    Ok(())
+
+    #[test]
+    fn contradictory_stream_termination_is_disputed() {
+        let asserted = asserted(Quirk::StreamTermination(
+            StreamTermination::SentinelRequired,
+        ));
+        assert!(matches!(
+            cross_check(
+                &asserted,
+                Some(Quirk::StreamTermination(StreamTermination::FinishEventRequired))
+            ),
+            Err(EvidenceError::Disputed)
+        ));
+        assert!(
+            cross_check(
+                &asserted,
+                Some(Quirk::StreamTermination(
+                    StreamTermination::SentinelRequired
+                ))
+            )
+            .is_ok()
+        );
+        assert!(cross_check(&asserted, None).is_ok());
+    }
 }

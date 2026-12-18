@@ -4,7 +4,9 @@ use std::{error::Error, sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use norte::{
-    Message, Model, ModelRequest, StreamEvent,
+    GenerationCapabilities, Message, Modality, Model, ModelRequest, StreamEvent,
+    http::{AuthScheme, HttpClient, HttpTransport, ServiceBinding, TransportPolicy, VendorProfile},
+    openai::{OpenAiChat, presets},
     otel::{OtelConfig, OtelTransport, SCOPE, Telemetry, semconv::metrics::HTTP_REQUEST_DURATION},
 };
 use opentelemetry::{global::BoxedTracer, metrics::MeterProvider, trace::noop::NoopTracer};
@@ -16,20 +18,32 @@ use opentelemetry_sdk::{
     },
 };
 
-use super::{OpenAiChat, ProviderConfig, open, open_with};
-
 type Check<T = ()> = Result<T, Box<dyn Error>>;
 
-fn fixture() -> Check<ProviderConfig> {
+/// The witness serves one ChatGPT-compatible surface; credentials stay in the environment.
+fn profile() -> Check<VendorProfile> {
     let port: u16 = std::env::var("NORTH_WITNESS_PORT")?.parse()?;
-    if std::env::var("FIXTURE_API_KEY")? != "north-ci-provider-fixture-only" {
+    let key = std::env::var("FIXTURE_API_KEY")?;
+    if key != "north-ci-provider-fixture-only" {
         return Err("expected the local witness credential".into());
     }
-    Ok(serde_json::from_str(&format!(
-        r#"{{"provider":"fixture","model":"private-model","route":"chat/completions",
-        "base_url":"http://127.0.0.1:{port}/","credential_env":"FIXTURE_API_KEY",
-        "selection":{{"mode":"explicit"}}}}"#
-    ))?)
+    Ok(VendorProfile::builder()
+        .preset(presets::chat()?)
+        .base_url(format!("http://127.0.0.1:{port}/"))
+        .auth(AuthScheme::bearer(key))
+        .build()?)
+}
+
+fn fixture(transport: Arc<dyn HttpTransport>) -> Check<OpenAiChat> {
+    let binding = ServiceBinding::builder(profile()?)
+        .transport(transport)
+        .build()?
+        .bind_model("private-model")?;
+    let facts = GenerationCapabilities::builder()
+        .input(Modality::Text)
+        .output(Modality::Text)
+        .build()?;
+    Ok(OpenAiChat::new(binding, facts)?)
 }
 
 fn meter_provider(sink: &InMemoryMetricExporter) -> SdkMeterProvider {
@@ -109,7 +123,9 @@ fn check_output(sink: &InMemoryMetricExporter) -> Check {
 #[tokio::test]
 #[ignore = "run python3 tests/first_inference.py --experimental-http-metrics"]
 async fn same_binding_without_export() -> Check {
-    let baseline = open(fixture()?)?;
+    let client: Arc<dyn HttpTransport> =
+        Arc::new(HttpClient::with_policy(TransportPolicy::without_retries())?);
+    let baseline = fixture(client.clone())?;
     let expected = observe(&baseline).await?;
     let sink = InMemoryMetricExporter::default();
     let provider = meter_provider(&sink);
@@ -118,9 +134,7 @@ async fn same_binding_without_export() -> Check {
         &provider.meter(SCOPE),
         OtelConfig::new(),
     );
-    let wrapped = open_with(fixture()?, move |transport| {
-        Arc::new(OtelTransport::new(transport, telemetry))
-    })?;
+    let wrapped = fixture(Arc::new(OtelTransport::new(client, telemetry)))?;
     let actual = observe(&wrapped).await?;
     assert!(actual == expected, "instrumentation changed the SDK stream");
     provider.force_flush()?;

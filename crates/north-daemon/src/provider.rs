@@ -45,13 +45,14 @@ impl ProviderConfig {
     /// Rejects unknown references, invalid projections, conflicting knowledge or an
     /// unavailable credential before yielding any executable port.
     pub fn open(self) -> Result<impl Iterator<Item = (String, BoundModel)>, ProviderError> {
-        let client = HttpClient::with_policy(TransportPolicy::without_retries())?;
-        Ok(self.open_with(Arc::new(client))?.into_iter())
+        let client: Arc<dyn HttpTransport> =
+            Arc::new(HttpClient::with_policy(TransportPolicy::without_retries())?);
+        Ok(self.open_with(&client)?.into_iter())
     }
 
     fn open_with(
         self,
-        transport: Arc<dyn HttpTransport>,
+        transport: &Arc<dyn HttpTransport>,
     ) -> Result<BTreeMap<String, BoundModel>, ProviderError> {
         let registry = self.registry.open()?;
         if self.bindings.is_empty()
@@ -71,7 +72,8 @@ impl ProviderConfig {
                     .deployments
                     .get(&query.deployment)
                     .ok_or(ProviderError::Deployment)?;
-                let bound = materialize(registry.clone(), query, deployment, transport.clone())?;
+                let bound =
+                    materialize(registry.clone(), query, deployment, Arc::clone(transport))?;
                 Ok((name, bound))
             })
             .collect()

@@ -74,9 +74,39 @@ fn launch(config: &Path) -> Result<(Running, String), Box<dyn Error>> {
                 "north-fixture-only-control-secret-00001",
             )
             .env("OPENAI_API_KEY", "local-fixture-only")
+            .env("SECOND_API_KEY", "local-fixture-only")
+            .env("SUBQ_API_KEY", "local-fixture-only")
             .env("NO_PROXY", "127.0.0.1")
             .env("no_proxy", "127.0.0.1"),
     )
+}
+
+/// One composition request. Defaults describe an admissible `OpenAI` `Chat` binding
+/// whose egress is relocated to the loopback sentinel.
+struct Intent<'a> {
+    offering: &'a str,
+    surface: &'a str,
+    mode: &'a str,
+    validity: (&'a str, &'a str),
+    deployment: &'a str,
+    service: &'a str,
+    auth: &'a str,
+    credential: &'a str,
+}
+
+impl Default for Intent<'_> {
+    fn default() -> Self {
+        Self {
+            offering: "openai/gpt-6.3-astra",
+            surface: "openai/chat-completions",
+            mode: "stream",
+            validity: ("2020-01-01T00:00:00Z", "2030-01-01T00:00:00Z"),
+            deployment: "upstream",
+            service: "https://api.openai.com/v1",
+            auth: r#"{ scheme = "bearer" }"#,
+            credential: "OPENAI_API_KEY",
+        }
+    }
 }
 
 struct Profile<'a> {
@@ -84,24 +114,27 @@ struct Profile<'a> {
     registry: &'a Path,
     digest: Digest,
     endpoint: SocketAddr,
-    as_of: &'static str,
 }
 
 impl Profile<'_> {
     fn start(
         &self,
         listener: SocketAddr,
-        model: &str,
-        mode: &str,
+        intent: &Intent<'_>,
     ) -> Result<(Running, String), Box<dyn Error>> {
         let config = self.directory.join("config.toml");
         let database = serde_json::to_string(&self.directory.join("north.sqlite"))?;
         let registry = serde_json::to_string(self.registry)?;
         let digest = serde_json::to_string(&self.digest)?;
-        let model = serde_json::to_string(model)?;
-        let mode = serde_json::to_string(mode)?;
+        let offering = serde_json::to_string(intent.offering)?;
+        let surface = serde_json::to_string(intent.surface)?;
+        let mode = serde_json::to_string(intent.mode)?;
+        let deployment = serde_json::to_string(intent.deployment)?;
+        let service = serde_json::to_string(intent.service)?;
+        let credential = serde_json::to_string(intent.credential)?;
+        let auth = intent.auth;
+        let (start, end) = intent.validity;
         let endpoint = self.endpoint;
-        let as_of = serde_json::to_string(self.as_of)?;
         // Deliberately author the user's configuration independently of daemon DTOs.
         fs::write(
             &config,
@@ -111,25 +144,30 @@ impl Profile<'_> {
 listen = "{listener}"
 principal = "test-owner"
 scope = "test"
+[daemon.text]
+binding = "text"
+[daemon.text.descriptor]
+id = "north"
+name = "North"
+description = "Single text inference"
+resources = []
 [supervisor]
 parallelism = 1
 recovery_bound = 8
 [provider]
-provider = "openai"
-model = {model}
-base_url = "http://{endpoint}/v1"
-route = "chat/completions"
-credential_env = "OPENAI_API_KEY"
-[provider.selection]
-mode = "icr"
-registry = {registry}
-digest = {digest}
-[provider.selection.request]
-offering = "openai/gpt-6.3-astra"
-surface = "openai/chat-completions"
-operation = "generation"
-as_of = {as_of}
-conditions = {{ execution = [{{ mode = {mode} }}], validity = {{ start = "2026-12-14T09:00:00Z", end = "2026-12-14T10:00:00Z" }} }}
+registry = {{ path = {registry}, digest = {digest} }}
+activation_limit = 4
+[provider.deployments.upstream]
+service = {service}
+proxy = "http://{endpoint}/v1"
+authority = "test"
+authentication = {auth}
+credential_env = {credential}
+[provider.bindings.text]
+offering = {offering}
+surface = {surface}
+deployment = {deployment}
+conditions = {{ execution = [{{ mode = {mode} }}], validity = {{ start = "{start}", end = "{end}" }} }}
 [storage]
 backend = "sqlite"
 path = {database}
@@ -139,14 +177,11 @@ path = {database}
         launch(&config)
     }
 
-    fn refused(&self, model: &str, mode: &str, reason: &str) -> Result<(), Box<dyn Error>> {
-        // A premature bind would fail with address-in-use, not the ICR category.
+    fn refused(&self, intent: &Intent<'_>, reason: &str) -> Result<(), Box<dyn Error>> {
+        // A premature bind would fail with address-in-use, not the composition category.
         let occupied = TcpListener::bind("127.0.0.1:0")?;
-        let (mut daemon, first) = self.start(occupied.local_addr()?, model, mode)?;
-        assert!(
-            first.contains("registry binding rejected") && first.contains(reason),
-            "{first}"
-        );
+        let (mut daemon, first) = self.start(occupied.local_addr()?, intent)?;
+        assert!(first.contains(reason), "expected {reason}: {first}");
         assert!(!self.directory.join("north.sqlite").exists());
         daemon.wait_failed()
     }
@@ -173,19 +208,54 @@ fn locked_registry_controls_real_daemon_before_serving() -> Result<(), Box<dyn E
         registry: &registry,
         digest: Digest::of(b"untrusted revision"),
         endpoint: upstream.local_addr()?,
-        as_of: "2026-12-14T09:00:00Z",
     };
-    profile.refused("gpt-6.3-astra", "stream", "digest or schema")?;
-    profile.digest = verified;
-    profile.refused("different-model", "stream", "binding identity mismatch")?;
     profile.refused(
-        "gpt-6.3-astra",
-        "unary",
-        "required capability is unsupported",
+        &Intent::default(),
+        "registry digest or schema does not match",
     )?;
-    profile.as_of = "2026-12-14T10:00:00Z";
-    profile.refused("gpt-6.3-astra", "stream", "binding not applicable")?;
-    profile.as_of = "2026-12-14T09:00:00Z";
+    profile.digest = verified;
+
+    let unknown = Intent {
+        offering: "openai/absent-model",
+        ..Intent::default()
+    };
+    profile.refused(&unknown, "binding not applicable")?;
+    let unary = Intent {
+        mode: "unary",
+        ..Intent::default()
+    };
+    profile.refused(&unary, "required capability is unsupported")?;
+    let expired = Intent {
+        validity: ("2020-01-01T00:00:00Z", "2020-01-02T00:00:00Z"),
+        ..Intent::default()
+    };
+    profile.refused(&expired, "binding not applicable")?;
+    let unknown_deployment = Intent {
+        deployment: "elsewhere",
+        ..Intent::default()
+    };
+    profile.refused(
+        &unknown_deployment,
+        "provider deployment does not match its grant",
+    )?;
+    let foreign_service = Intent {
+        service: "https://api.openai.com/v2",
+        ..Intent::default()
+    };
+    profile.refused(
+        &foreign_service,
+        "provider deployment does not match its grant",
+    )?;
+    let unsupported_auth = Intent {
+        auth: r#"{ scheme = "query", name = "key" }"#,
+        ..Intent::default()
+    };
+    profile.refused(&unsupported_auth, "unsupported provider authentication")?;
+    let absent_credential = Intent {
+        credential: "ABSENT_API_KEY",
+        ..Intent::default()
+    };
+    profile.refused(&absent_credential, "provider credential unavailable")?;
     assert!(matches!(upstream.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     let provisioned = Command::new(env!("CARGO_BIN_EXE_northd"))
         .env_clear()
@@ -193,7 +263,7 @@ fn locked_registry_controls_real_daemon_before_serving() -> Result<(), Box<dyn E
         .arg(directory.join("north.sqlite"))
         .status()?;
     assert!(provisioned.success());
-    let (mut daemon, first) = profile.start("127.0.0.1:0".parse()?, "gpt-6.3-astra", "stream")?;
+    let (mut daemon, first) = profile.start("127.0.0.1:0".parse()?, &Intent::default())?;
     let address: SocketAddr = first
         .trim()
         .strip_prefix("northd: ready http://")
@@ -204,4 +274,99 @@ fn locked_registry_controls_real_daemon_before_serving() -> Result<(), Box<dyn E
     assert!(daemon.0.try_wait()?.is_none());
     assert!(matches!(upstream.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
     Ok(())
+}
+
+#[test]
+fn one_composition_serves_many_providers_models_wires_and_deployments() -> Result<(), Box<dyn Error>>
+{
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::var_os("HOME").ok_or("private home required")?)?;
+    let directory = temp.path().canonicalize()?;
+    let registry = registry_path()?;
+    let data = Registry::load(&registry)?;
+    let version = RegistrySchemaVersion::new(RegistrySchemaVersion::CURRENT)?;
+    let digest = publication::generate(&data, version, None)?
+        .manifest
+        .dataset_digest;
+    let registry = serde_json::to_string(&registry)?;
+    let digest = serde_json::to_string(&digest)?;
+    let settings = directory.join("many.toml");
+    fs::write(
+        &settings,
+        format!(
+            r#"
+[daemon]
+listen = "127.0.0.1:0"
+principal = "test-owner"
+scope = "test"
+[daemon.text]
+binding = "chat"
+[daemon.text.descriptor]
+id = "north"
+name = "North"
+description = "Single text inference"
+resources = []
+[supervisor]
+parallelism = 1
+recovery_bound = 8
+[provider]
+registry = {{ path = {registry}, digest = {digest} }}
+activation_limit = 8
+[provider.deployments.openai-bearer]
+service = "https://api.openai.com/v1"
+proxy = "http://127.0.0.1:1/v1"
+authority = "lane-a"
+authentication = {{ scheme = "bearer" }}
+credential_env = "OPENAI_API_KEY"
+[provider.deployments.openai-header]
+service = "https://api.openai.com/v1"
+proxy = "http://127.0.0.1:2/v1"
+authority = "lane-b"
+authentication = {{ scheme = "header", name = "x-api-key" }}
+credential_env = "SECOND_API_KEY"
+[provider.deployments.subq]
+service = "https://api.subq.ai/v1"
+proxy = "http://127.0.0.1:3/v1"
+authority = "lane-c"
+authentication = {{ scheme = "bearer" }}
+credential_env = "SUBQ_API_KEY"
+[provider.bindings.chat]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/chat-completions"
+deployment = "openai-bearer"
+[provider.bindings.chat-via-header]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/chat-completions"
+deployment = "openai-header"
+[provider.bindings.chat-on-subq]
+offering = "subq/savant-1.4"
+surface = "subq/chat-completions"
+deployment = "subq"
+[provider.bindings.responses]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/responses"
+deployment = "openai-bearer"
+[provider.bindings.second-model]
+offering = "openai/gpt-6.2-astra"
+surface = "openai/chat-completions"
+deployment = "openai-bearer"
+"#
+        ),
+    )?;
+    let (mut daemon, first) = launch(&settings)?;
+    assert!(first.starts_with("northd: ready http://"), "{first}");
+    assert!(daemon.0.try_wait()?.is_none());
+    let missing = directory.join("missing.toml");
+    fs::write(
+        &missing,
+        fs::read_to_string(&settings)?.replace("binding = \"chat\"", "binding = \"absent\""),
+    )?;
+    let (mut rejected, first) = launch(&missing)?;
+    assert!(
+        first.contains("provider deployment does not match its grant"),
+        "{first}"
+    );
+    rejected.wait_failed()
 }

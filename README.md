@@ -32,10 +32,10 @@ the daemon's origin explicitly to remote CLI commands. This slice does
 not advertise durable RAEP recovery or protected controller responses.
 No package is distributed.
 
-The file must be UTF-8 TOML, at most 64 KiB, with `[daemon]`, `[supervisor]`,
-and `[provider]` settings, including `provider.selection`. The loader rejects
-unknown keys, invalid settings, and legacy JSON. The values
-in this local fixture example are not production defaults.
+The file must be UTF-8 TOML, at most 64 KiB, with `[daemon]` and
+`[supervisor]` settings, an optional `[provider]` composition and an optional
+`[raep]` table. The loader rejects unknown keys, invalid settings, and legacy
+JSON. The values in this local fixture example are not production defaults.
 
 ```toml
 [daemon]
@@ -43,19 +43,34 @@ listen = "127.0.0.1:8080"
 principal = "local-owner"
 scope = "local"
 
+[daemon.text]
+binding = "text"
+[daemon.text.descriptor]
+id = "north"
+name = "North"
+description = "Single text inference"
+resources = []
+
 [supervisor]
 parallelism = 2
 recovery_bound = 16
 
 [provider]
-provider = "fixture"
-model = "demo"
-base_url = "http://127.0.0.1:9000/"
-route = "chat/completions"
-credential_env = "FIXTURE_API_KEY"
+registry = { path = "/absolute/icr/registry", digest = "<64 lowercase hex>" }
+activation_limit = 4
 
-[provider.selection]
-mode = "explicit"
+[provider.deployments.upstream]
+service = "https://api.openai.com/v1"
+proxy = "http://127.0.0.1:9000/v1"
+authority = "local"
+authentication = { scheme = "bearer" }
+credential_env = "OPENAI_API_KEY"
+
+[provider.bindings.text]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/chat-completions"
+deployment = "upstream"
+conditions = { execution = [{ mode = "stream" }] }
 ```
 
 The optional `[raep]` table accepts positive integers `replay_events` (default
@@ -68,9 +83,28 @@ actual protocol server and authenticated carrier; this is not a guarantee
 that a later request will be admitted.
 
 `daemon.listen` must be a loopback socket; the typed principal and scope
-identify the daemon's sole owner. The provider fields select the existing
-native binding. Credentials come from the named environment variable and
-`NORTH_DAEMON_TOKEN`, not the file.
+identify the daemon's sole owner. Credentials come from the named environment
+variable and `NORTH_DAEMON_TOKEN`, not the file.
+
+There is one binding path. `[provider]` names one immutable ICR dataset by
+absolute path and verified digest; each `bindings` entry names an offering, a
+surface and a `deployments` entry. North resolves the contract, reconciles it
+with the operator's commitment and materializes the native Norte SDK types;
+there is no separate explicit mode. Precedence is per property: the service
+base URL is ICR evidence and `deployments.<name>.service` must commit to that
+same service (a trailing slash is not a different service); `proxy` is a
+separate transport relocation for a gateway, private endpoint or witness and
+does not change the evidenced identity; the authentication mechanism and its
+credential reference are operator configuration because ICR carries neither.
+`authentication` accepts `{ scheme = "none" }` (no credential reference),
+`{ scheme = "bearer" }` and `{ scheme = "header", name = "..." }` restricted to
+key/token header slots. `query` and `aws_sig_v4` are rejected explicitly before
+any request exists, as are credential headers outside those slots.
+`activation_limit` bounds how many deployments and bindings one host activates.
+`[daemon.text]` selects the one binding exposed through RAEP and supplies its
+agent descriptor; without it the daemon exposes no inference. A binding that
+does not resolve, an unknown deployment reference, a mismatched service or an
+unavailable credential stops startup before Ready.
 
 Both supervisor fields are required integers. `parallelism` (1–32) sets a
 separate limit for each of inference, behavior, and cancellation. The
@@ -99,9 +133,9 @@ A visible contract is not permission to invoke it.
 ### API key references
 
 Only the trusted daemon owner selects an endpoint and its API key reference in
-the startup configuration. For the bearer-key adapter, set `credential_env` to
-the uppercase provider name followed by `_API_KEY`, for example `SUBQ_API_KEY`
-for `subq`. References begin with an ASCII letter, contain only uppercase ASCII
+the startup configuration. For credential-bearing mechanisms (bearer or key
+header), set `credential_env` to the uppercase provider name followed by
+`_API_KEY`, for example `SUBQ_API_KEY` for `subq`. References begin with an ASCII letter, contain only uppercase ASCII
 letters, digits and underscores, and are limited to 128 bytes including the
 suffix. Protect this file: the owner explicitly grants that exact lookup for
 the configured deployment. SDK provider IDs may contain slashes or hyphens;

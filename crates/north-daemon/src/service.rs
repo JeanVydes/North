@@ -5,7 +5,10 @@ use thiserror::Error;
 use tokio::{net::TcpListener, task, time};
 use tokio_util::sync::CancellationToken;
 
-use crate::{config::Instance, provider::ProviderError};
+use crate::{
+    config::Instance,
+    provider::{ProviderConfig, ProviderError},
+};
 use crate::{
     config::RuntimeSettings,
     wire::{self, Host, Observations, OperationGate},
@@ -109,10 +112,10 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         text,
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
     let text = task::spawn_blocking(move || {
-        let ports = provider.map(|config| config.open()).transpose()?;
+        let ports = provider.map(ProviderConfig::open).transpose()?;
         match (ports, text) {
             (None, None) => Ok(None),
-            (Some(mut ports), Some(text)) if text.descriptor.resources.is_empty() => {
+            (Some(mut ports), Some(text)) => {
                 let (_, model) = ports
                     .find(|(key, _)| key == &text.binding)
                     .ok_or(ProviderError::Deployment)?;

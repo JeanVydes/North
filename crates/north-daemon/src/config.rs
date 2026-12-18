@@ -158,6 +158,11 @@ impl Instance {
             recovery_bound: supervisor.recovery_bound,
         };
         runtime.validate()?;
+        if let Some(text) = &daemon.text
+            && (text.binding.is_empty() || !text.descriptor.resources.is_empty())
+        {
+            return Err(ConfigError::Invalid);
+        }
         Ok(Self {
             runtime,
             protocol,

@@ -1,4 +1,16 @@
 //! Operator-owned egress and credential scope; registry knowledge grants neither.
+//!
+//! Precedence, property by property:
+//! - The service identity (base URL) is ICR evidence. The operator must commit to
+//!   that same service; it is never silently overridden.
+//! - A deliberate transport relocation (gateway, private endpoint, witness) is the
+//!   separate `proxy` grant and keeps the evidenced identity.
+//! - The authentication mechanism is operator configuration: ICR carries no
+//!   credentials and Norte SDK only defines the requirement/scheme contracts.
+//!   This host admits no authentication, Bearer, and key-bearing headers; every
+//!   other native mechanism is rejected before a request exists.
+//! - Credential material comes from one named environment variable and never
+//!   from the registry, the wire name or the provider name.
 use super::{ProviderError, check_endpoint};
 use norte::http::{AuthRequirement, AuthScheme};
 use north_runtime::ScopeId;
@@ -17,14 +29,14 @@ pub(super) struct Deployment {
     #[serde(deserialize_with = "scope")]
     pub(super) authority: ScopeId,
     pub(super) authentication: AuthRequirement,
-    credential_env: CredentialVariable,
+    credential_env: Option<CredentialVariable>,
 }
 
 impl Deployment {
     /// Compare the evidence to the operator's grant before resolving a secret reference.
     pub(super) fn destination(&self, evidenced: &Url) -> Result<&Url, ProviderError> {
         check_endpoint(&self.service)?;
-        if evidenced != &self.service {
+        if !same_service(evidenced, &self.service) {
             return Err(ProviderError::Deployment);
         }
         let destination = self.proxy.as_ref().unwrap_or(&self.service);
@@ -34,25 +46,46 @@ impl Deployment {
     }
 
     fn check_scheme(&self) -> Result<(), ProviderError> {
-        match &self.authentication {
-            AuthRequirement::Bearer => Ok(()),
-            AuthRequirement::Header { name } if credential_header(name.as_str()) => Ok(()),
+        match (&self.authentication, &self.credential_env) {
+            (AuthRequirement::None, None) | (AuthRequirement::Bearer, Some(_)) => Ok(()),
+            (AuthRequirement::Header { name }, Some(_)) if credential_header(name.as_str()) => {
+                Ok(())
+            }
+            (AuthRequirement::Bearer | AuthRequirement::Header { .. }, None)
+            | (AuthRequirement::None, Some(_)) => Err(ProviderError::Configuration),
             _ => Err(ProviderError::Authentication),
         }
     }
 
     pub(super) fn credential(&self) -> Result<AuthScheme, ProviderError> {
         self.check_scheme()?;
-        let key = env::var(&self.credential_env.0).map_err(|_| ProviderError::Credential)?;
-        if key.is_empty() || key.len() > 8192 || !key.bytes().all(|b| b.is_ascii_graphic()) {
-            return Err(ProviderError::Credential);
-        }
         match &self.authentication {
-            AuthRequirement::Bearer => Ok(AuthScheme::bearer(key)),
-            AuthRequirement::Header { name } => Ok(AuthScheme::header(name.as_str(), key)),
+            AuthRequirement::None => Ok(AuthScheme::None),
+            AuthRequirement::Bearer | AuthRequirement::Header { .. } => {
+                let reference = self
+                    .credential_env
+                    .as_ref()
+                    .ok_or(ProviderError::Configuration)?;
+                let key = env::var(&reference.0).map_err(|_| ProviderError::Credential)?;
+                if key.is_empty() || key.len() > 8192 || !key.bytes().all(|b| b.is_ascii_graphic())
+                {
+                    return Err(ProviderError::Credential);
+                }
+                match &self.authentication {
+                    AuthRequirement::Bearer => Ok(AuthScheme::bearer(key)),
+                    AuthRequirement::Header { name } => Ok(AuthScheme::header(name.as_str(), key)),
+                    AuthRequirement::None => Ok(AuthScheme::None),
+                    _ => Err(ProviderError::Authentication),
+                }
+            }
             _ => Err(ProviderError::Authentication),
         }
     }
+}
+
+/// The same service may be written with or without a trailing slash.
+fn same_service(evidenced: &Url, committed: &Url) -> bool {
+    evidenced.as_str().trim_end_matches('/') == committed.as_str().trim_end_matches('/')
 }
 
 /// Restrict this host's credential headers to key/token slots, not routing or framing fields.
@@ -76,15 +109,49 @@ impl TryFrom<String> for CredentialVariable {
     type Error = &'static str;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
-        let slot = name.strip_prefix("NORTH_CREDENTIAL_").unwrap_or_default();
-        if !slot.starts_with(|c: char| c.is_ascii_uppercase())
+        let provider = name.strip_suffix("_API_KEY").unwrap_or_default();
+        if !provider.starts_with(|c: char| c.is_ascii_uppercase())
             || name.len() > 128
-            || !name
+            || !provider
                 .bytes()
                 .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         {
-            return Err("invalid operator credential reference");
+            return Err("invalid provider credential reference");
         }
         Ok(Self(name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credential_references_are_not_arbitrary_environment_access() {
+        for name in [
+            "PATH",
+            "_API_KEY",
+            "1X_API_KEY",
+            "bad_API_KEY",
+            "X_API_KEY\n",
+            "A-B_API_KEY",
+            "É_API_KEY",
+            "NORTH_PROVIDER_KEY",
+        ] {
+            assert!(CredentialVariable::try_from(name.to_owned()).is_err());
+        }
+        for name in [
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "GEMINI_API_KEY",
+            "SUBQ_API_KEY",
+            "OPENROUTER_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "EXAMPLE_9_API_KEY",
+        ] {
+            assert!(CredentialVariable::try_from(name.to_owned()).is_ok());
+        }
+        assert!(CredentialVariable::try_from(format!("{}_API_KEY", "A".repeat(120))).is_ok());
+        assert!(CredentialVariable::try_from(format!("{}_API_KEY", "A".repeat(121))).is_err());
     }
 }

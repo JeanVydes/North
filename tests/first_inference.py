@@ -117,9 +117,11 @@ def await_ready(process, logs):
     raise RuntimeError("daemon readiness deadline")
 
 
-def provider_selection(icr):
-    if not icr:
-        return "fixture", "demo", {"mode": "explicit"}
+MODEL = "gpt-6.3-astra"
+CREDENTIAL_ENV = "OPENAI_API_KEY"
+
+
+def provider_config(port):
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--offline", "--format-version", "1"],
         cwd=ROOT, timeout=15,
@@ -127,11 +129,24 @@ def provider_selection(icr):
     package = next(candidate for candidate in metadata["packages"] if candidate["name"] == "icr")
     registry = Path(package["manifest_path"]).parents[2] / "registry"
     assert registry.is_dir(), "locked ICR dataset missing"
-    return "openai", "gpt-6.3-astra", {
-        "mode": "icr", "registry": str(registry), "digest": ICR_DATASET_DIGEST,
-        "request": {"offering": "openai/gpt-6.3-astra", "surface": "openai/chat-completions",
-                    "operation": "generation", "conditions": {"execution": [{"mode": "stream"}]},
-                    "as_of": "2026-12-14T09:00:00Z"}
+    return {
+        "registry": {"path": str(registry), "digest": ICR_DATASET_DIGEST},
+        "activation_limit": 2,
+        "deployments": {"upstream": {
+            "service": "https://api.openai.com/v1",
+            "proxy": f"http://127.0.0.1:{port}/",
+            "authority": "local-ci",
+            "authentication": {"scheme": "bearer"},
+            "credential_env": CREDENTIAL_ENV,
+        }},
+        "bindings": {"text": {
+            "offering": "openai/gpt-6.3-astra",
+            "surface": "openai/chat-completions",
+            "deployment": "upstream",
+            "conditions": {"execution": [{"mode": "stream"}],
+                           "validity": {"start": "2020-01-01T00:00:00Z",
+                                        "end": "2030-01-01T00:00:00Z"}},
+        }},
     }
 
 
@@ -462,27 +477,26 @@ def immediately_term_ready_daemon(target, root, settings, env):
     print("PASS: immediate SIGTERM after readiness exits cleanly")
 
 
-def verify(target, icr, usage_recovery=False, fault_then_ok=False,
+def verify(target, usage_recovery=False, fault_then_ok=False,
            live_reconnect=False, ready_shutdown=False, memory=False, no_sql=False):
-    provider, model, selection = provider_selection(icr)
-    credential_env = f"{provider.upper()}_API_KEY"
     handler = UsagePeer if usage_recovery else ProviderPeer
     peer = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server = threading.Thread(target=peer.serve_forever, daemon=True)
     server.start()
+    model = MODEL
+    credential_env = CREDENTIAL_ENV
     try:
         with tempfile.TemporaryDirectory(prefix="north-e2e-", dir=Path.home()) as temporary:
             root = Path(temporary)
             settings = root / "config.toml"
             db = root / "north.sqlite"
             config = {
-                "daemon": {"listen": "127.0.0.1:0", "principal": "ci-owner", "scope": "local-ci"},
+                "daemon": {"listen": "127.0.0.1:0", "principal": "ci-owner", "scope": "local-ci",
+                           "text": {"binding": "text", "descriptor": {
+                               "id": "north", "name": "North",
+                               "description": "Single text inference", "resources": []}}},
                 "supervisor": {"parallelism": 2, "recovery_bound": 16},
-                "provider": {"provider": provider, "model": model,
-                             "base_url": f"http://127.0.0.1:{peer.server_port}/",
-                             "route": "chat/completions",
-                             "credential_env": credential_env,
-                             "selection": selection}
+                "provider": provider_config(peer.server_port),
             }
             storage = None if memory else {"backend": "sqlite", "path": str(db)}
             if not memory:
@@ -513,19 +527,20 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
                 immediately_term_ready_daemon(target, root, settings, env)
                 assert handler.calls.empty(), "shutdown dispatched inference"
                 return
-            if icr:
-                invalid = config | {"provider": config["provider"] | {"model": "wrong-model"}}
-                wrong = root / "wrong.toml"
-                write_settings(wrong, invalid, storage)
-                rejected = subprocess.run(
-                    [target / "northd", "--config", wrong], cwd=root, env=env,
-                    capture_output=True, timeout=15,
-                )
-                assert rejected.returncode != 0, "mismatched ICR binding started"
-                assert all(marker.encode() not in rejected.stderr + rejected.stdout
-                           for marker in (TOKEN, KEY, PROVIDER_ERROR))
-                assert b"binding identity mismatch" in rejected.stderr
-                assert b"ready" not in rejected.stderr and handler.calls.empty()
+            invalid = config | {"provider": config["provider"] | {
+                "bindings": {"text": config["provider"]["bindings"]["text"]
+                             | {"offering": "openai/absent-model"}}}}
+            wrong = root / "wrong.toml"
+            write_settings(wrong, invalid, storage)
+            rejected = subprocess.run(
+                [target / "northd", "--config", wrong], cwd=root, env=env,
+                capture_output=True, timeout=15,
+            )
+            assert rejected.returncode != 0, "unresolvable ICR binding started"
+            assert all(marker.encode() not in rejected.stderr + rejected.stdout
+                       for marker in (TOKEN, KEY, PROVIDER_ERROR))
+            assert b"binding not applicable" in rejected.stderr
+            assert b"ready" not in rejected.stderr and handler.calls.empty()
             if live_reconnect:
                 verify_live_reconnect(target, root, settings, db, env, model)
                 return
@@ -599,7 +614,7 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
             daemon_stderr = logs.read_bytes()
             assert all(marker.encode() not in daemon_stderr for marker in (TOKEN, KEY, PROVIDER_ERROR))
             scenario = "one incomplete, one rejected, then one completed" if fault_then_ok else "one streamed request"
-            print(f"PASS ({selection['mode']}): real CLI/daemon/RAEP/Norte SDK, deny before send, "
+            print(f"PASS (icr): real CLI/daemon/RAEP/Norte SDK, deny before send, "
                   f"{scenario}, clean shutdown")
     finally:
         handler.release.set()
@@ -649,7 +664,6 @@ def experimental_http_metrics():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", type=Path, default=Path("target/debug"))
-    parser.add_argument("--icr", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--memory", action="store_true")
     mode.add_argument("--memory-no-sql", action="store_true")
@@ -660,10 +674,8 @@ if __name__ == "__main__":
     mode.add_argument("--ready-shutdown", action="store_true")
     args = parser.parse_args()
     if args.experimental_http_metrics:
-        if args.icr:
-            parser.error("the metrics experiment uses a fixed local binding")
         experimental_http_metrics()
         raise SystemExit(0)
-    verify(args.target.resolve(), args.icr, args.usage_recovery, args.fault_then_ok,
+    verify(args.target.resolve(), args.usage_recovery, args.fault_then_ok,
            args.live_reconnect, args.ready_shutdown, args.memory or args.memory_no_sql,
            args.memory_no_sql)
