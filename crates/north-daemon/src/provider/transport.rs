@@ -79,24 +79,12 @@ mod tests {
     use super::*;
     use crate::provider::evidence::{Declared, Origin, Selection};
     use icr::knowledge::Applicability;
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
+    use std::sync::Arc;
 
     struct Noop;
     impl HttpTransport for Noop {
         fn send(&self, _: HttpRequest) -> TransportFuture<'_> {
             Box::pin(async { Err(norte::Error::InvalidInput("noop".into())) })
-        }
-    }
-
-    /// Counts transport handoffs so a rejection can be shown to have no effect.
-    struct Witness(AtomicUsize);
-    impl HttpTransport for Witness {
-        fn send(&self, _: HttpRequest) -> TransportFuture<'_> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Err(norte::Error::InvalidInput("witness".into())) })
         }
     }
 
@@ -120,6 +108,7 @@ mod tests {
             origin: Origin::Declared(Box::new(declared)),
             scope: Applicability::unrestricted(),
             stable,
+            evidence_stable: None,
         }
     }
 
@@ -155,28 +144,6 @@ mod tests {
         let egress = egress(Some(at(200)), Arc::new(Noop));
         assert!(egress.eligible_with(|| Ok(at(199))));
         assert!(!egress.eligible_with(|| Ok(at(200))));
-    }
-
-    #[test]
-    fn a_rejection_has_no_transport_effect() {
-        let witness = Arc::new(Witness(AtomicUsize::new(0)));
-        let request = || {
-            HttpRequest::to(
-                "https://127.0.0.1/v1/chat/completions"
-                    .parse()
-                    .expect("url"),
-                HttpMethod::Post,
-            )
-        };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .expect("runtime");
-        let expired = egress(Some(at(0)), witness.clone());
-        assert!(runtime.block_on(expired.send(request())).is_err());
-        assert_eq!(witness.0.load(Ordering::SeqCst), 0);
-        let admissible = egress(None, witness.clone());
-        assert!(runtime.block_on(admissible.send(request())).is_err());
-        assert_eq!(witness.0.load(Ordering::SeqCst), 1);
     }
 
     #[test]

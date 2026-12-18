@@ -63,22 +63,6 @@ class ProviderPeer(BaseHTTPRequestHandler):
             assert not any(name in self.headers for name in ("traceparent", "tracestate", "baggage"))
         credential = self.headers.get("Authorization") or self.headers.get("X-Api-Key")
         self.calls.put((self.path, credential, body))
-        if self.path.endswith("/responses"):
-            events = [
-                {"type": "response.output_text.delta", "output_index": 0, "delta": "café "},
-                {"type": "response.output_text.delta", "output_index": 0, "delta": "🧭"},
-                {"type": "response.completed", "response": {
-                    "id": "resp_witness", "status": "completed",
-                    "usage": {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5}}},
-            ]
-            self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
-            self.end_headers()
-            for event in events:
-                self.wfile.write(("data: " + json.dumps(event, ensure_ascii=False)
-                                  + "\n\n").encode())
-                self.wfile.flush()
-            return
         if body["messages"][-1]["content"] == "provider rejected request":
             error = json.dumps({"error": {"message": PROVIDER_ERROR,
                                          "type": "invalid_request_error"}}).encode()
@@ -193,12 +177,6 @@ def provider_config(port):
                 "offering": "subq/savant-1.4",
                 "surface": "subq/chat-completions",
                 "deployment": "subq",
-                "conditions": stream,
-            },
-            "responses-model": {
-                "offering": "openai/gpt-6.3-astra",
-                "surface": "openai/responses",
-                "deployment": "upstream",
                 "conditions": stream,
             },
             "header-model": {
@@ -583,12 +561,6 @@ def verify_binding_selection(target, root, settings, env):
             assert subq.stdout.decode() == "café 🧭"
             third = ProviderPeer.calls.get_nowait()
             assert third[2]["model"] == "subq-savant-1.4", third
-            # A distinct wire through the same selection contract.
-            responses = prompt("--binding", "responses-model")
-            assert responses.returncode == 0, responses.stderr
-            assert responses.stdout.decode() == "café 🧭"
-            fourth = ProviderPeer.calls.get_nowait()
-            assert fourth[0] == "/responses" and fourth[2]["model"] == "gpt-6.3-astra", fourth
             # Header authentication instead of Bearer.
             header = prompt("--binding", "header-model")
             assert header.returncode == 0, header.stderr

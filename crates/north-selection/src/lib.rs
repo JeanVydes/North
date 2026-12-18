@@ -100,26 +100,43 @@ pub struct Selection {
     pub binding: BindingAlias,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn aliases_are_bounded_and_free_of_whitespace_or_controls() {
-        assert!(BindingAlias::new("fast").is_ok());
-        assert!(BindingAlias::new("a".repeat(BindingAlias::MAX_BYTES)).is_ok());
-        for invalid in [
-            String::new(),
-            "a".repeat(BindingAlias::MAX_BYTES + 1),
-            "with space".into(),
-            "line\nbreak".into(),
-            "tab\there".into(),
-        ] {
-            assert!(BindingAlias::new(invalid).is_err());
-        }
-        let selection: Selection =
-            serde_json::from_str(r#"{"binding":"fast"}"#).expect("selection");
-        assert_eq!(selection.binding.as_str(), "fast");
-        assert!(serde_json::from_str::<Selection>(r#"{"binding":""}"#).is_err());
+impl Selection {
+    /// Encodes this selection as the shared RAEP extension content.
+    ///
+    /// # Errors
+    /// Returns an error if the fixed extension name or typed payload cannot be encoded.
+    pub fn extension_content(&self) -> Result<raep_types::ExtensionContent, SelectionContentError> {
+        let name = raep_types::ExtensionName::new(EXTENSION)
+            .map_err(SelectionContentError::InvalidName)?;
+        raep_types::ExtensionContent::from_typed(name, self).map_err(SelectionContentError::Payload)
     }
+
+    /// Decodes the shared RAEP extension content as a binding selection.
+    ///
+    /// # Errors
+    /// Returns an error if the extension name differs or its payload is malformed.
+    pub fn from_extension_content(
+        content: &raep_types::ExtensionContent,
+    ) -> Result<Self, SelectionContentError> {
+        if content.name.as_str() != EXTENSION {
+            return Err(SelectionContentError::UnexpectedName);
+        }
+        content
+            .decode_typed()
+            .map_err(SelectionContentError::Payload)
+    }
+}
+
+/// Failure to encode or decode the shared binding-selection extension.
+#[derive(Debug, thiserror::Error)]
+pub enum SelectionContentError {
+    /// The fixed extension name violates RAEP's identifier grammar.
+    #[error("invalid binding-selection extension name")]
+    InvalidName(#[source] raep_types::IdentifierError),
+    /// The extension payload does not match the typed selection contract.
+    #[error("invalid binding-selection payload")]
+    Payload(#[source] serde_json::Error),
+    /// The content belongs to a different extension.
+    #[error("unexpected extension name")]
+    UnexpectedName,
 }

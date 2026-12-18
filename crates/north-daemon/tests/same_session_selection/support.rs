@@ -14,13 +14,20 @@ use tokio::{
 
 pub(super) type R<T = ()> = Result<T, Box<dyn Error>>;
 
-pub(super) async fn mock_provider() -> R<(SocketAddr, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>)> {
+pub(super) async fn mock_provider() -> R<(
+    SocketAddr,
+    Arc<AtomicUsize>,
+    Arc<Mutex<Vec<String>>>,
+    Arc<Mutex<Vec<serde_json::Value>>>,
+)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let calls = Arc::new(AtomicUsize::new(0));
     let models = Arc::new(Mutex::new(Vec::new()));
+    let requests = Arc::new(Mutex::new(Vec::new()));
     let calls_s = calls.clone();
     let models_s = models.clone();
+    let requests_s = requests.clone();
     tokio::spawn(async move {
         loop {
             let Ok((mut s, _)) = listener.accept().await else {
@@ -28,6 +35,7 @@ pub(super) async fn mock_provider() -> R<(SocketAddr, Arc<AtomicUsize>, Arc<Mute
             };
             let calls = calls_s.clone();
             let models = models_s.clone();
+            let requests = requests_s.clone();
             tokio::spawn(async move {
                 let mut req = Vec::new();
                 let mut buf = [0u8; 4096];
@@ -70,6 +78,7 @@ pub(super) async fn mock_provider() -> R<(SocketAddr, Arc<AtomicUsize>, Arc<Mute
                 let model = body["model"].as_str().unwrap_or("unknown").to_owned();
                 calls.fetch_add(1, Ordering::Relaxed);
                 models.lock().await.push(model.clone());
+                requests.lock().await.push(body);
                 let sse = format!(
                     "data: {{\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"hi {model}\"}}}}]}}\n\n\
                      data: {{\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}}}\n\n\
@@ -83,5 +92,5 @@ pub(super) async fn mock_provider() -> R<(SocketAddr, Arc<AtomicUsize>, Arc<Mute
             });
         }
     });
-    Ok((addr, calls, models))
+    Ok((addr, calls, models, requests))
 }

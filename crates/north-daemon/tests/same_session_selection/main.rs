@@ -19,17 +19,26 @@ use raep_net::Endpoint;
 use raep_types::{
     AttachAccess, AttachRequest, ExecutionOutcome, InvocationId, Request, Response, SessionTarget,
 };
-use std::{net::SocketAddr, process::Command, sync::atomic::Ordering};
+use std::{
+    net::SocketAddr,
+    process::Command,
+    sync::atomic::Ordering,
+    time::{Duration, SystemTime},
+};
 use support::*;
 mod helpers;
 use helpers::*;
 
 #[tokio::test]
 async fn one_session_two_bindings_and_unknown_rejected_before_provider() -> R {
-    let (provider_addr, calls, models) = mock_provider().await?;
+    let (provider_addr, calls, models, requests) = mock_provider().await?;
     let (_tmp, dir) = private_dir()?;
     let (reg, digest) = locked_registry()?;
-    let config = write_config(&dir, &reg, &digest, provider_addr)?;
+    let expiry = SystemTime::now()
+        .checked_add(Duration::from_secs(8))
+        .ok_or("expiry overflow")?;
+    let expiry_text = jiff::Timestamp::try_from(expiry)?.to_string();
+    let config = write_config(&dir, &reg, &digest, provider_addr, &expiry_text)?;
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_northd"));
     cmd.arg("--config")
         .arg(&config)
@@ -88,6 +97,10 @@ async fn one_session_two_bindings_and_unknown_rejected_before_provider() -> R {
         models.lock().await.clone(),
         vec!["gpt-6.3-astra".to_owned(), "gpt-6.2-astra".to_owned()]
     );
+    let requests = requests.lock().await;
+    assert!(requests[0].get("stream_options").is_none());
+    assert_eq!(requests[1]["stream_options"]["include_usage"], true);
+    drop(requests);
     assert_eq!(calls.load(Ordering::Relaxed), 2);
 
     let Err(err) = submit_and_collect(&mut client, &attachment, Some("missing"), "hello").await
@@ -105,6 +118,20 @@ async fn one_session_two_bindings_and_unknown_rejected_before_provider() -> R {
         calls.load(Ordering::Relaxed),
         2,
         "unknown alias must not contact provider"
+    );
+    tokio::time::sleep(
+        expiry.duration_since(SystemTime::now()).unwrap_or_default() + Duration::from_millis(100),
+    )
+    .await;
+    assert!(
+        submit_and_collect(&mut client, &attachment, Some("b"), "hello")
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        2,
+        "expired evidence must not contact provider"
     );
 
     client.shutdown().await?;

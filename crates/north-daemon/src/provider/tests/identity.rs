@@ -3,9 +3,10 @@
 use super::super::{ExecutableIdentity, fingerprint};
 use super::*;
 use norte::{
-    WireFamily,
+    CacheMechanism, WireFamily,
     http::{AuthRequirement, Quirks},
 };
+use std::collections::BTreeSet;
 
 fn id(value: &str) -> ProviderId {
     ProviderId::new(value).expect("provider")
@@ -44,6 +45,7 @@ struct Effective<'a> {
     authentication: &'a AuthRequirement,
     capabilities: &'a GenerationCapabilities,
     quirks: &'a Quirks,
+    cache_grant: &'a BTreeSet<CacheMechanism>,
 }
 
 impl Effective<'_> {
@@ -60,6 +62,7 @@ impl Effective<'_> {
             authentication: self.authentication,
             capabilities: self.capabilities,
             quirks: self.quirks,
+            cache_grant: self.cache_grant,
         })
         .expect("fingerprint")
     }
@@ -68,7 +71,12 @@ impl Effective<'_> {
 #[test]
 fn equivalent_effective_contracts_share_one_fingerprint() {
     let (provider, model, wire, service) = (id("openai"), model_id("gpt-6"), wire(), service());
-    let (auth, caps, quirks) = (AuthRequirement::None, capabilities(1024), Quirks::new());
+    let (auth, caps, quirks, cache_grant) = (
+        AuthRequirement::None,
+        capabilities(1024),
+        Quirks::new(),
+        BTreeSet::new(),
+    );
     let effective = Effective {
         provider: &provider,
         model: &model,
@@ -79,6 +87,7 @@ fn equivalent_effective_contracts_share_one_fingerprint() {
         authentication: &auth,
         capabilities: &caps,
         quirks: &quirks,
+        cache_grant: &cache_grant,
     };
     assert_eq!(effective.stamp(), effective.stamp());
 }
@@ -86,7 +95,12 @@ fn equivalent_effective_contracts_share_one_fingerprint() {
 #[test]
 fn identity_fields_change_the_fingerprint() {
     let (provider, model, wire, service) = (id("openai"), model_id("gpt-6"), wire(), service());
-    let (auth, caps, quirks) = (AuthRequirement::None, capabilities(1024), Quirks::new());
+    let (auth, caps, quirks, cache_grant) = (
+        AuthRequirement::None,
+        capabilities(1024),
+        Quirks::new(),
+        BTreeSet::new(),
+    );
     let base = Effective {
         provider: &provider,
         model: &model,
@@ -97,6 +111,7 @@ fn identity_fields_change_the_fingerprint() {
         authentication: &auth,
         capabilities: &caps,
         quirks: &quirks,
+        cache_grant: &cache_grant,
     };
     let reference = base.stamp();
 
@@ -129,7 +144,12 @@ fn identity_fields_change_the_fingerprint() {
 #[test]
 fn authorization_and_capability_fields_change_the_fingerprint() {
     let (provider, model, wire, service) = (id("openai"), model_id("gpt-6"), wire(), service());
-    let (auth, caps, quirks) = (AuthRequirement::None, capabilities(1024), Quirks::new());
+    let (auth, caps, quirks, cache_grant) = (
+        AuthRequirement::None,
+        capabilities(1024),
+        Quirks::new(),
+        BTreeSet::new(),
+    );
     let base = Effective {
         provider: &provider,
         model: &model,
@@ -140,6 +160,7 @@ fn authorization_and_capability_fields_change_the_fingerprint() {
         authentication: &auth,
         capabilities: &caps,
         quirks: &quirks,
+        cache_grant: &cache_grant,
     };
     let reference = base.stamp();
 
@@ -181,12 +202,13 @@ fn identifiers_with_separators_stay_independent() {
     // as two independent fields rather than through a concatenated string.
     let provider = id("gateway/regional");
     let model = model_id("org/model/v2");
-    let (wire, service, auth, caps, quirks) = (
+    let (wire, service, auth, caps, quirks, cache_grant) = (
         wire(),
         service(),
         AuthRequirement::None,
         capabilities(1024),
         Quirks::new(),
+        BTreeSet::new(),
     );
     let base = Effective {
         provider: &provider,
@@ -198,6 +220,7 @@ fn identifiers_with_separators_stay_independent() {
         authentication: &auth,
         capabilities: &caps,
         quirks: &quirks,
+        cache_grant: &cache_grant,
     };
     let swapped_provider = id("gateway");
     let swapped_model = model_id("regional/org/model/v2");
@@ -215,7 +238,12 @@ fn credentials_are_not_part_of_the_identity() {
     // even representable in the identity, so two deployments differing only
     // in secret share a fingerprint.
     let (provider, model, wire, service) = (id("openai"), model_id("gpt-6"), wire(), service());
-    let (caps, quirks, bearer) = (capabilities(1024), Quirks::new(), AuthRequirement::Bearer);
+    let (caps, quirks, bearer, cache_grant) = (
+        capabilities(1024),
+        Quirks::new(),
+        AuthRequirement::Bearer,
+        BTreeSet::new(),
+    );
     let first = Effective {
         provider: &provider,
         model: &model,
@@ -226,6 +254,7 @@ fn credentials_are_not_part_of_the_identity() {
         authentication: &bearer,
         capabilities: &caps,
         quirks: &quirks,
+        cache_grant: &cache_grant,
     };
     let second = Effective {
         provider: &provider,
@@ -237,6 +266,7 @@ fn credentials_are_not_part_of_the_identity() {
         authentication: &bearer,
         capabilities: &caps,
         quirks: &quirks,
+        cache_grant: &cache_grant,
     };
     assert_eq!(first.stamp(), second.stamp());
 }

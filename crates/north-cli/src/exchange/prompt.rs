@@ -5,8 +5,8 @@ use std::{collections::VecDeque, num::NonZeroUsize};
 use north_selection::BindingAlias;
 use raep_client::{Carrier, MessageAssembler};
 use raep_types::{
-    Attachment, Content, ContentPart, Event, ExecutionId, ExecutionOutcome, ExtensionContent,
-    ExtensionName, Frame, InvocationId, Message, MessageId, Request, SubmitRequest,
+    Attachment, Content, ContentPart, Event, ExecutionId, ExecutionOutcome, Frame, InvocationId,
+    Message, MessageId, Request, SubmitRequest,
 };
 use tokio::io::AsyncWrite;
 
@@ -23,15 +23,12 @@ pub(super) async fn submit<C: Carrier>(
 ) -> Result<(), Error<C::Error>> {
     let mut parts = vec![ContentPart::Text(text)];
     if let Some(alias) = &selected {
-        let encoded = serde_json::to_string(&north_selection::Selection {
+        let selection = north_selection::Selection {
             binding: alias.clone(),
-        })
-        .map_err(|_| Error::Protocol)?;
-        let payload = serde_json::from_str(&encoded).map_err(|_| Error::Protocol)?;
-        parts.push(ContentPart::Extension(ExtensionContent {
-            name: ExtensionName::new(north_selection::EXTENSION).map_err(|_| Error::Protocol)?,
-            payload,
-        }));
+        };
+        parts.push(ContentPart::Extension(
+            selection.extension_content().map_err(|_| Error::Protocol)?,
+        ));
     }
     let assembler = MessageAssembler::new(
         binding,

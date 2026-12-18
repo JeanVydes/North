@@ -18,7 +18,6 @@ use raep_types::{
     AgentDescriptor, AgentId, ContentPart, ExecutionId, InteractionAnswer, InteractionId, Message,
     Principal, ResourceRef, ResourceResult, SessionId, SubjectId,
 };
-use serde::Deserialize as _;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::task::task_tracker::TaskTrackerToken;
 

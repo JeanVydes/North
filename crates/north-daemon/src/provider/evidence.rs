@@ -23,7 +23,10 @@ use norte::{Digest, ExecutionMode, InferenceOperation, OperationTransport};
 use serde::Deserialize;
 
 mod selection;
-pub(super) use selection::{Declared, Origin, PartialCapabilities, Selection};
+pub(super) use selection::{
+    Declared, Origin, PartialCapabilities, PartialGeneration, PartialModalities, PartialQuirks,
+    PartialReasoning, Selection,
+};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use thiserror::Error;
 
@@ -103,6 +106,7 @@ impl Selector {
                 origin: Origin::Declared(Box::new(declared.clone())),
                 scope: self.narrowed(now)?,
                 stable: earliest_validity_bound(std::iter::once(&self.conditions), &now),
+                evidence_stable: None,
             }),
         }
     }
@@ -199,7 +203,8 @@ impl Selector {
         if !contract_record.applicability.is_valid_at(&now) {
             return Err(EvidenceError::NotApplicable);
         }
-        let stable = contract.stable_until(registry, &self.conditions, &now);
+        let stable = earliest_validity_bound(std::iter::once(&self.conditions), &now);
+        let evidence_stable = contract.stable_until(registry, &self.conditions, &now);
         Ok(Selection {
             origin: Origin::Registry {
                 contract,
@@ -208,6 +213,7 @@ impl Selector {
             },
             scope,
             stable,
+            evidence_stable,
         })
     }
 }

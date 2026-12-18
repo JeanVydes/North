@@ -1,87 +1,63 @@
-//! Operation facts and the guarantees the selected adapter actually provides.
+//! Project executable operation facts into partial SDK capability values.
 
 use super::super::super::{
     Adapter, ProviderError,
-    evidence::{EvidenceError, known},
+    evidence::{EvidenceError, PartialCapabilities, known},
 };
 use super::super::Negatives;
-use icr::records::OperationFact;
-use norte::{
-    CacheMechanism, Feature, GenerationCapabilitiesBuilder, GenerationSupportBuilder,
-    SupportedParam,
+use icr::{
+    knowledge::Knowledge,
+    records::{Feature as IcrFeature, OperationFact, Parameter, Strategy},
 };
+use norte::{CacheMechanism, Feature, SupportedParam};
+use std::collections::BTreeMap;
 
-#[allow(
-    clippy::match_same_arms,
-    reason = "accepted continuations and ignored facts are both no-ops but must stay distinct from rejection"
-)]
 pub(super) fn apply_facts(
-    mut caps: GenerationCapabilitiesBuilder,
-    mut params: GenerationSupportBuilder,
-    mut reasoning: norte::ReasoningBuilder,
+    capabilities: &mut PartialCapabilities,
     negatives: &mut Negatives,
-    generation: &icr::records::GenerationContract,
-    facts: &std::collections::BTreeMap<String, icr::knowledge::Knowledge<OperationFact>>,
+    facts: &BTreeMap<String, Knowledge<OperationFact>>,
     adapter: Adapter,
-) -> Result<
-    (
-        GenerationCapabilitiesBuilder,
-        GenerationSupportBuilder,
-        norte::ReasoningBuilder,
-    ),
-    ProviderError,
-> {
-    for assertion in facts.values() {
-        let Some(fact) = known(assertion)? else {
-            continue;
+    overrides: &PartialCapabilities,
+) -> Result<(), ProviderError> {
+    for knowledge in facts.values() {
+        let fact = match known(knowledge) {
+            Ok(Some(fact)) => fact,
+            Ok(None) => continue,
+            Err(EvidenceError::Disputed) if disputed_is_overridden(knowledge, overrides) => {
+                continue;
+            }
+            Err(error) => return Err(error.into()),
         };
-        if apply_feature_fact(fact, &mut caps, &mut params, &mut reasoning, negatives) {
+        if fact_is_overridden(fact, overrides) {
+            continue;
+        }
+        if apply_feature(fact, capabilities, negatives) {
             continue;
         }
         match fact {
             OperationFact::ReasoningEfforts { levels } => {
-                reasoning = reasoning.supported(true).efforts(levels.iter().copied());
-                params = params.supported(SupportedParam::ReasoningEffort);
+                let reasoning = capabilities.reasoning.get_or_insert_default();
+                reasoning.supported = Some(true);
+                reasoning.efforts = Some(levels.iter().copied().collect());
+                parameter(capabilities, SupportedParam::ReasoningEffort);
             }
             OperationFact::MinOutputTokens { min } => {
-                // Materialized in the SDK descriptor, which validates it against
-                // the ceiling and rejects explicit allowances below it. A ceiling
-                // established below the minimum is contradictory evidence.
-                if let Some(limit) = known(&generation.limits.max_output_tokens)?
-                    && limit.get() < min.get()
-                {
-                    return Err(EvidenceError::Disputed.into());
-                }
-                caps = caps.min_output(min.get());
+                capabilities.min_output = Some(min.get());
             }
-            // Ignored deliberately, and nothing is granted by ignoring it, by owner:
-            // - other operations, resources or modalities with their own contracts
-            //   (batch, embeddings, decisions, file services, retention);
-            // - no executable field exists in this SDK revision, so the adapter's
-            //   wire contract remains the enforcement point (default effort,
-            //   thinking threshold, token bounds beyond the context ceiling,
-            //   schema placement, cache key order);
-            // - the remaining feature flags describe request policies (cache keys,
-            //   file downloads, refusal shape) that no capability field owns.
-            // Facts with executable consequences that this composition cannot prove
-            // are rejected when established (not silently ignored).
-            // Incompatible parameters are only accepted when the native contract
-            // makes the combination unrepresentable. Responses continuation is a
-            // typed enum (PreviousResponseId | Conversation), so this pair cannot
-            // be expressed. Other incompatibilities are rejected explicitly.
             OperationFact::Incompatible { left, right }
                 if incompatible_guaranteed(adapter, *left, *right) => {}
-            OperationFact::Continuation { strategy }
-                if continuation_guaranteed(adapter, *strategy) => {}
-            // Remaining executable facts: reject explicitly when this composition
-            // cannot prove semantic compliance (no silent ignore, no universal engine).
             OperationFact::Incompatible { .. }
             | OperationFact::PriorThinking { .. }
             | OperationFact::FunctionRequirement { .. }
-            | OperationFact::Continuation { .. }
             | OperationFact::SignatureReplay { .. } => {
                 return Err(EvidenceError::Unsupported.into());
             }
+            OperationFact::Continuation {
+                strategy:
+                    Strategy::StoredResponseId
+                    | Strategy::StatelessEncryptedItems
+                    | Strategy::LastReasoningBeforeAssistant,
+            } => return Err(EvidenceError::Unsupported.into()),
             OperationFact::BatchOutputTokens { .. }
             | OperationFact::EmbeddingDimensions { .. }
             | OperationFact::EmbeddingInputs { .. }
@@ -102,135 +78,164 @@ pub(super) fn apply_facts(
             | OperationFact::PromptCache { .. }
             | OperationFact::CacheWrites { .. }
             | OperationFact::RetentionDays { .. }
+            | OperationFact::Continuation {
+                strategy: Strategy::FullMessages,
+            }
             | OperationFact::Feature { .. } => {}
         }
     }
-    Ok((caps, params, reasoning))
+    Ok(())
 }
 
-/// Whether the selected adapter makes the pair unrepresentable on its own
-/// contract. Responses models continuation as one typed enum, so the two
-/// variants cannot coexist there; chat has neither parameter.
-fn incompatible_guaranteed(
-    adapter: Adapter,
-    left: icr::records::Parameter,
-    right: icr::records::Parameter,
+fn disputed_is_overridden(
+    knowledge: &Knowledge<OperationFact>,
+    overrides: &PartialCapabilities,
 ) -> bool {
-    use icr::records::Parameter::{Conversation, PreviousResponseId};
-    matches!(adapter, Adapter::Responses)
-        && matches!(
-            (left, right),
-            (PreviousResponseId, Conversation) | (Conversation, PreviousResponseId)
-        )
+    let Some(dispute) = knowledge.as_disputed() else {
+        return false;
+    };
+    dispute
+        .entries()
+        .iter()
+        .all(|claim| fact_is_overridden(claim.value(), overrides))
 }
 
-/// Continuation strategies the executed adapter path can actually uphold.
-///
-/// Both adapters send the full message list on the `stream` path this host
-/// executes, which is the `FullMessages` shape. Responses also expresses prior
-/// turns and encrypted reasoning items as input items; chat has no equivalent
-/// representation. Strategies with no demonstrated executable mechanism are
-/// rejected when a contract requires them, never silently ignored.
-fn continuation_guaranteed(adapter: Adapter, strategy: icr::records::Strategy) -> bool {
-    use icr::records::Strategy;
-    matches!(
-        (adapter, strategy),
-        (_, Strategy::FullMessages)
-            | (
-                Adapter::Responses,
-                Strategy::StoredResponseId | Strategy::StatelessEncryptedItems,
-            )
-    )
+fn fact_is_overridden(fact: &OperationFact, overrides: &PartialCapabilities) -> bool {
+    match fact {
+        OperationFact::ReasoningEfforts { .. } => overrides
+            .reasoning
+            .as_ref()
+            .is_some_and(|value| value.efforts.is_some()),
+        OperationFact::MinOutputTokens { .. } => overrides.min_output.is_some(),
+        OperationFact::DefaultEffort { .. } => overrides
+            .reasoning
+            .as_ref()
+            .is_some_and(|value| value.default_effort.is_some()),
+        OperationFact::Feature {
+            feature: IcrFeature::ReasoningDisabled,
+            ..
+        } => overrides
+            .reasoning
+            .as_ref()
+            .is_some_and(|value| value.can_disable.is_some()),
+        OperationFact::Feature {
+            feature: IcrFeature::ForcedToolChoice,
+            ..
+        } => overrides.features.is_some(),
+        OperationFact::Feature {
+            feature: IcrFeature::ImplicitCache | IcrFeature::ExplicitCache,
+            ..
+        }
+        | OperationFact::PromptCache { .. }
+        | OperationFact::CacheWrites { .. } => overrides.cache.is_some(),
+        _ => false,
+    }
 }
 
-/// false for facts this helper does not own.
-fn apply_feature_fact(
+fn apply_feature(
     fact: &OperationFact,
-    caps: &mut GenerationCapabilitiesBuilder,
-    params: &mut GenerationSupportBuilder,
-    reasoning: &mut norte::ReasoningBuilder,
+    capabilities: &mut PartialCapabilities,
     negatives: &mut Negatives,
 ) -> bool {
     match fact {
         OperationFact::Feature {
-            feature: icr::records::Feature::ReasoningDisabled,
+            feature: IcrFeature::ReasoningDisabled,
             supported,
         } => {
+            capabilities.reasoning.get_or_insert_default().can_disable = Some(*supported);
             if *supported {
-                *reasoning = std::mem::take(reasoning).supported(true).can_disable(true);
-                *params = std::mem::take(params).supported(SupportedParam::Reasoning);
+                capabilities.reasoning.get_or_insert_default().supported = Some(true);
+                parameter(capabilities, SupportedParam::Reasoning);
             } else {
                 negatives.can_disable = true;
             }
-            true
         }
         OperationFact::Feature {
-            feature: icr::records::Feature::ForcedToolChoice,
+            feature: IcrFeature::ForcedToolChoice,
             supported: true,
-        } => {
-            *caps = std::mem::take(caps).feature(Feature::ForcedToolChoice);
-            true
-        }
+        } => feature(capabilities, Feature::ForcedToolChoice),
         OperationFact::Feature {
-            feature: icr::records::Feature::ForcedToolChoice,
+            feature: IcrFeature::ForcedToolChoice,
             supported: false,
         } => {
             negatives.features.insert(Feature::ForcedToolChoice);
-            true
         }
         OperationFact::Feature {
-            feature: icr::records::Feature::ImplicitCache,
-            supported: true,
-        }
-        | OperationFact::PromptCache { .. } => {
-            *caps = std::mem::take(caps).cache_mechanism(CacheMechanism::Automatic);
-            true
-        }
+            feature: IcrFeature::ImplicitCache,
+            supported,
+        } => cache(
+            capabilities,
+            negatives,
+            CacheMechanism::Automatic,
+            *supported,
+        ),
         OperationFact::Feature {
-            feature: icr::records::Feature::ImplicitCache,
-            supported: false,
-        } => {
-            negatives.cache.insert(CacheMechanism::Automatic);
-            true
-        }
-        OperationFact::Feature {
-            feature: icr::records::Feature::ExplicitCache,
-            supported: true,
-        } => {
-            *caps = std::mem::take(caps).cache_mechanism(CacheMechanism::Explicit);
-            true
-        }
-        OperationFact::Feature {
-            feature: icr::records::Feature::ExplicitCache,
-            supported: false,
-        } => {
-            negatives.cache.insert(CacheMechanism::Explicit);
-            true
+            feature: IcrFeature::ExplicitCache,
+            supported,
+        } => cache(
+            capabilities,
+            negatives,
+            CacheMechanism::Explicit,
+            *supported,
+        ),
+        OperationFact::PromptCache { .. } => {
+            cache(capabilities, negatives, CacheMechanism::Automatic, true);
         }
         OperationFact::CacheWrites {
             automatic,
             explicit,
             ..
         } => {
-            if *automatic {
-                *caps = std::mem::take(caps).cache_mechanism(CacheMechanism::Automatic);
-            } else {
-                negatives.cache.insert(CacheMechanism::Automatic);
-            }
-            if *explicit {
-                *caps = std::mem::take(caps).cache_mechanism(CacheMechanism::Explicit);
-            } else {
-                negatives.cache.insert(CacheMechanism::Explicit);
-            }
-            true
+            cache(
+                capabilities,
+                negatives,
+                CacheMechanism::Automatic,
+                *automatic,
+            );
+            cache(capabilities, negatives, CacheMechanism::Explicit, *explicit);
         }
         OperationFact::DefaultEffort { level } => {
-            *reasoning = std::mem::take(reasoning)
-                .supported(true)
-                .default_effort(*level);
-            *params = std::mem::take(params).supported(SupportedParam::ReasoningEffort);
-            true
+            let reasoning = capabilities.reasoning.get_or_insert_default();
+            reasoning.supported = Some(true);
+            reasoning.default_effort = Some(*level);
+            parameter(capabilities, SupportedParam::ReasoningEffort);
         }
-        _ => false,
+        _ => return false,
     }
+    true
+}
+
+fn cache(
+    capabilities: &mut PartialCapabilities,
+    negatives: &mut Negatives,
+    mechanism: CacheMechanism,
+    supported: bool,
+) {
+    if supported {
+        capabilities.cache.get_or_insert_default().insert(mechanism);
+    } else {
+        negatives.cache.insert(mechanism);
+    }
+}
+
+fn feature(capabilities: &mut PartialCapabilities, value: Feature) {
+    capabilities.features.get_or_insert_default().insert(value);
+}
+
+fn parameter(capabilities: &mut PartialCapabilities, value: SupportedParam) {
+    capabilities
+        .generation
+        .get_or_insert_default()
+        .supported
+        .get_or_insert_default()
+        .insert(value);
+}
+
+fn incompatible_guaranteed(adapter: Adapter, left: Parameter, right: Parameter) -> bool {
+    matches!(adapter, Adapter::Responses)
+        && matches!(
+            (left, right),
+            (Parameter::PreviousResponseId, Parameter::Conversation)
+                | (Parameter::Conversation, Parameter::PreviousResponseId)
+        )
 }

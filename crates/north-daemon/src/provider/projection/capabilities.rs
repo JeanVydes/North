@@ -1,47 +1,33 @@
-//! What the resolved evidence declares about a generation surface.
+//! Collect partial capability knowledge before operator reconciliation.
 
 mod declared;
 mod facts;
-#[cfg(test)]
-mod tests;
 
 use super::{Adapter, Negatives, ProviderError};
 use declared::declared;
 use facts::apply_facts;
-use icr::{ResolvedContract, records::OperationFact};
-use norte::{GenerationCapabilities, Reasoning};
+use icr::ResolvedContract;
 
 pub(super) fn capabilities(
-    native: &ResolvedContract,
+    contract: &ResolvedContract,
     adapter: Adapter,
-) -> Result<(GenerationCapabilities, Negatives), ProviderError> {
-    let Some(generation) = native.generation.as_ref() else {
-        return Ok((
-            GenerationCapabilities::builder().build()?,
+    overrides: &super::super::evidence::PartialCapabilities,
+) -> Result<(super::super::evidence::PartialCapabilities, Negatives), ProviderError> {
+    let (mut partial, mut negatives) = match contract.generation.as_ref() {
+        Some(generation) => declared(generation, overrides)?,
+        None => (
+            super::super::evidence::PartialCapabilities::default(),
             Negatives::default(),
-        ));
+        ),
     };
-    let (caps, params, mut negatives) = declared(generation)?;
-    let reasoning = Reasoning::builder();
-    let empty: std::collections::BTreeMap<String, icr::knowledge::Knowledge<OperationFact>> =
-        std::collections::BTreeMap::new();
-    let facts = native
-        .operation_description
-        .as_ref()
-        .map_or(&empty, |info| &info.facts);
-    let (caps, params, reasoning) = apply_facts(
-        caps,
-        params,
-        reasoning,
-        &mut negatives,
-        generation,
-        facts,
-        adapter,
-    )?;
-    Ok((
-        caps.generation(params.build())
-            .reasoning(reasoning.build()?)
-            .build()?,
-        negatives,
-    ))
+    if let Some(operation) = contract.operation_description.as_ref() {
+        apply_facts(
+            &mut partial,
+            &mut negatives,
+            &operation.facts,
+            adapter,
+            overrides,
+        )?;
+    }
+    Ok((partial, negatives))
 }

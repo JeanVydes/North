@@ -106,6 +106,7 @@ fn materialize(
     let adapter = Adapter::for_wire(&wire)?;
     let endpoint = adapter.generation_endpoint();
     let (caps, quirks) = reconcile(&selected, adapter, now)?;
+    let cache_grant = deployment.cache_grant();
     let route = effective_route(&selected)?;
     // Only static service-relative records can be materialized on these wires.
     // Other coordinates are not reinterpreted or normalized into an apparent match.
@@ -116,11 +117,10 @@ fn materialize(
         Origin::Registry {
             contract, declared, ..
         } if selected.registry_identity_applies() => {
-            let evidenced = established(&contract.base_url)?;
-            let service = declared
-                .as_deref()
-                .and_then(Declared::base_url)
-                .unwrap_or(evidenced);
+            let service = match declared.as_deref().and_then(Declared::base_url) {
+                Some(service) => service,
+                None => established(&contract.base_url)?,
+            };
             (service, deployment.destination(service)?)
         }
         Origin::Registry { declared, .. } => {
@@ -157,6 +157,7 @@ fn materialize(
         authentication: &deployment.authentication,
         capabilities: &caps,
         quirks: &quirks,
+        cache_grant: &cache_grant,
     })?;
     let profile = VendorProfile::builder()
         .preset(preset)
@@ -169,11 +170,7 @@ fn materialize(
         .transport(Arc::new(guard))
         .build()?
         .bind_model(model_id)?;
-    let granted = granted::Granted::new(
-        adapter.bind(binding, caps.clone())?,
-        &caps,
-        &deployment.cache_grant(),
-    );
+    let granted = granted::Granted::new(adapter.bind(binding, caps.clone())?, &caps, &cache_grant);
     Ok(BoundModel::new(Arc::new(granted), stamp))
 }
 
@@ -193,6 +190,7 @@ struct ExecutableIdentity<'a> {
     authentication: &'a norte::http::AuthRequirement,
     capabilities: &'a GenerationCapabilities,
     quirks: &'a Quirks,
+    cache_grant: &'a std::collections::BTreeSet<norte::CacheMechanism>,
 }
 
 fn fingerprint(value: &impl Serialize) -> Result<[u8; 32], ProviderError> {

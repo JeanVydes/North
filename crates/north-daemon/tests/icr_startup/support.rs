@@ -72,6 +72,7 @@ pub(crate) fn launch(config: &Path) -> Result<(super::startup::Running, String),
             .env("OPENAI_API_KEY", "local-fixture-only")
             .env("SECOND_API_KEY", "local-fixture-only")
             .env("SUBQ_API_KEY", "local-fixture-only")
+            .env("PRIVATE_API_KEY", "local-fixture-only")
             .env("NO_PROXY", "127.0.0.1")
             .env("no_proxy", "127.0.0.1"),
     )

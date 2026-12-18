@@ -3,8 +3,8 @@ use raep_client::Client;
 use raep_net::{Endpoint, NetworkCarrier};
 use raep_types::{
     AdvertisedCapability, ClientId, Content, ContentPart, Event, ExecutionAccepted,
-    ExecutionLifecycle, ExecutionOutcome, ExtensionContent, ExtensionName, Frame, FrameId,
-    InvocationId, Message, MessageId, Negotiate, Request, Response, SubmitRequest,
+    ExecutionLifecycle, ExecutionOutcome, ExtensionName, Frame, FrameId, InvocationId, Message,
+    MessageId, Negotiate, Request, Response, SubmitRequest,
 };
 use std::{fs, net::SocketAddr, os::unix::fs::PermissionsExt, process::Command};
 pub(super) fn private_dir() -> R<(tempfile::TempDir, std::path::PathBuf)> {
@@ -105,12 +105,8 @@ pub(super) async fn submit_and_collect(
     let mut parts = vec![ContentPart::Text(text.into())];
     if let Some(alias) = binding {
         let alias: north_selection::BindingAlias = alias.parse()?;
-        let encoded = serde_json::to_string(&north_selection::Selection { binding: alias })?;
-        let payload: serde_json::Value = serde_json::from_str(&encoded)?;
-        parts.push(ContentPart::Extension(ExtensionContent {
-            name: ExtensionName::new(north_selection::EXTENSION)?,
-            payload,
-        }));
+        let selection = north_selection::Selection { binding: alias };
+        parts.push(ContentPart::Extension(selection.extension_content()?));
     }
     let req = SubmitRequest {
         attachment: attachment.attachment.clone(),
@@ -167,6 +163,7 @@ pub(super) fn write_config(
     reg: &str,
     digest: &str,
     provider_addr: SocketAddr,
+    expiry: &str,
 ) -> R<std::path::PathBuf> {
     let config = dir.join("config.toml");
     fs::write(
@@ -201,11 +198,15 @@ offering = "openai/gpt-6.3-astra"
 surface = "openai/chat-completions"
 deployment = "upstream"
 conditions = {{ execution = [{{ mode = "stream" }}], validity = {{ start = "2020-01-01T00:00:00Z", end = "2030-01-01T00:00:00Z" }} }}
+[provider.bindings.a.declared.quirks]
+categories = [{{ category = "no_stream_usage", value = "no_stream_usage" }}]
 [provider.bindings.b]
 offering = "openai/gpt-6.2-astra"
 surface = "openai/chat-completions"
 deployment = "upstream"
-conditions = {{ execution = [{{ mode = "stream" }}], validity = {{ start = "2020-01-01T00:00:00Z", end = "2030-01-01T00:00:00Z" }} }}
+conditions = {{ execution = [{{ mode = "stream" }}], validity = {{ start = "2020-01-01T00:00:00Z", end = "{expiry}" }} }}
+[provider.bindings.b.declared.quirks]
+replace = []
 "#
         ),
     )?;

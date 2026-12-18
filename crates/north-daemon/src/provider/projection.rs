@@ -2,20 +2,20 @@
 
 use super::{
     ProviderError,
-    evidence::{EvidenceError, known},
+    evidence::{EvidenceError, PartialCapabilities, PartialQuirks, known},
     wire::Adapter,
 };
 use icr::{
     ResolvedContract,
     knowledge::Applicability,
-    records::{effective_for, quirk_category},
+    records::{QuirkCategory, effective_for_excluding, quirk_category},
 };
 use jiff::Timestamp;
 
 mod capabilities;
 use capabilities::capabilities;
 use norte::{
-    CacheMechanism, Feature, GenerationCapabilities, SupportedParam, ToolKind,
+    CacheMechanism, Feature, SupportedParam, ToolKind,
     http::{Quirk, Quirks},
 };
 
@@ -39,9 +39,26 @@ pub(super) fn project(
     scope: &Applicability,
     adapter: Adapter,
     now: Timestamp,
-) -> Result<(GenerationCapabilities, Quirks, Negatives), ProviderError> {
-    let (caps, negatives) = capabilities(contract, adapter)?;
-    Ok((caps, dialect(contract, scope, now)?, negatives))
+    declared_capabilities: Option<&PartialCapabilities>,
+    declared_quirks: Option<&PartialQuirks>,
+) -> Result<(PartialCapabilities, Quirks, Negatives), ProviderError> {
+    let empty = PartialCapabilities::default();
+    let overrides = declared_capabilities.unwrap_or(&empty);
+    let (caps, negatives) = capabilities(contract, adapter, overrides)?;
+    let quirks = dialect(contract, scope, now, declared_quirks)?;
+    validate_against_facts(&quirks, contract, declared_quirks)?;
+    Ok((caps, quirks, negatives))
+}
+
+fn validate_quirks(quirks: &Quirks) -> Result<(), EvidenceError> {
+    let mut categories = std::collections::BTreeSet::new();
+    for quirk in quirks {
+        let category = quirk_category(quirk).ok_or(EvidenceError::Unsupported)?;
+        if !categories.insert(category) {
+            return Err(EvidenceError::Disputed);
+        }
+    }
+    Ok(())
 }
 
 /// Quirks are asserted deviations, not restatements of normal wire behavior:
@@ -53,8 +70,70 @@ fn dialect(
     native: &ResolvedContract,
     scope: &Applicability,
     now: Timestamp,
+    declared: Option<&PartialQuirks>,
 ) -> Result<Quirks, EvidenceError> {
-    effective_for(&native.quirks, scope, &now).map_err(|_| EvidenceError::Ambiguous)
+    let categories = overridden_categories(declared)?;
+    let effective = match declared.and_then(|value| value.replace.as_ref()) {
+        Some(replacement) => replacement.clone(),
+        None => effective_for_excluding(&native.quirks, scope, &now, &categories)
+            .map_err(|_| EvidenceError::Ambiguous)?,
+    };
+    apply_quirk_overrides(effective, declared)
+}
+
+pub(super) fn custom_quirks(declared: Option<&PartialQuirks>) -> Result<Quirks, EvidenceError> {
+    let base = declared
+        .and_then(|value| value.replace.as_ref())
+        .cloned()
+        .unwrap_or_default();
+    apply_quirk_overrides(base, declared)
+}
+
+fn overridden_categories(
+    declared: Option<&PartialQuirks>,
+) -> Result<std::collections::BTreeSet<QuirkCategory>, EvidenceError> {
+    let mut categories = std::collections::BTreeSet::new();
+    if let Some(declared) = declared {
+        for change in &declared.categories {
+            if !categories.insert(change.category)
+                || change
+                    .value
+                    .as_ref()
+                    .is_some_and(|quirk| quirk_category(quirk) != Some(change.category))
+            {
+                return Err(EvidenceError::Disputed);
+            }
+        }
+    }
+    Ok(categories)
+}
+
+fn apply_quirk_overrides(
+    mut effective: Quirks,
+    declared: Option<&PartialQuirks>,
+) -> Result<Quirks, EvidenceError> {
+    overridden_categories(declared)?;
+    if let Some(declared) = declared {
+        if declared.replace.is_some()
+            && declared.categories.iter().any(|change| {
+                declared.replace.as_ref().is_some_and(|replacement| {
+                    replacement
+                        .iter()
+                        .any(|quirk| quirk_category(quirk) == Some(change.category))
+                })
+            })
+        {
+            return Err(EvidenceError::Disputed);
+        }
+        for change in &declared.categories {
+            effective.retain(|quirk| quirk_category(quirk) != Some(change.category));
+            if let Some(quirk) = &change.value {
+                effective.insert(quirk.clone());
+            }
+        }
+    }
+    validate_quirks(&effective)?;
+    Ok(effective)
 }
 
 /// Every effective quirk must agree with the established generation facts of
@@ -62,52 +141,76 @@ fn dialect(
 pub(super) fn validate_against_facts(
     dialect: &Quirks,
     native: &ResolvedContract,
-    declared: &Quirks,
-    removed: &Quirks,
+    declared: Option<&PartialQuirks>,
 ) -> Result<(), EvidenceError> {
     let Some(generation) = native.generation.as_ref() else {
         return Ok(());
     };
     for fact in [
-        known(&generation.streaming.framing)?
-            .copied()
-            .map(Quirk::StreamFraming),
-        known(&generation.streaming.termination)?
-            .copied()
-            .map(Quirk::StreamTermination),
-        known(&generation.streaming.usage)?
-            .copied()
-            .map(Quirk::StreamUsageMode),
-        known(&generation.reasoning.format)?
-            .cloned()
-            .map(Quirk::ReasoningFormat),
-        known(&generation.reasoning.replay)?
-            .copied()
-            .map(Quirk::ReasoningReplay),
-        known(&generation.reasoning.control)?
-            .cloned()
-            .map(Quirk::ThinkingControl),
-        known(&generation.tools.arguments)?
-            .copied()
-            .map(Quirk::ToolCallArgumentsFormat),
+        fact(
+            QuirkCategory::StreamFraming,
+            &generation.streaming.framing,
+            declared,
+            |value| Quirk::StreamFraming(*value),
+        )?,
+        fact(
+            QuirkCategory::StreamTermination,
+            &generation.streaming.termination,
+            declared,
+            |value| Quirk::StreamTermination(*value),
+        )?,
+        fact(
+            QuirkCategory::StreamUsageMode,
+            &generation.streaming.usage,
+            declared,
+            |value| Quirk::StreamUsageMode(*value),
+        )?,
+        fact(
+            QuirkCategory::ReasoningFormat,
+            &generation.reasoning.format,
+            declared,
+            |value| Quirk::ReasoningFormat(value.clone()),
+        )?,
+        fact(
+            QuirkCategory::ReasoningReplay,
+            &generation.reasoning.replay,
+            declared,
+            |value| Quirk::ReasoningReplay(*value),
+        )?,
+        fact(
+            QuirkCategory::ThinkingControl,
+            &generation.reasoning.control,
+            declared,
+            |value| Quirk::ThinkingControl(value.clone()),
+        )?,
+        fact(
+            QuirkCategory::ToolCallArgumentsFormat,
+            &generation.tools.arguments,
+            declared,
+            |value| Quirk::ToolCallArgumentsFormat(*value),
+        )?,
     ] {
-        let Some(fact) = fact else { continue };
-        let category = quirk_category(&fact).ok_or(EvidenceError::Unsupported)?;
-        if declared
-            .iter()
-            .any(|quirk| quirk_category(quirk) == Some(category))
-        {
-            continue;
-        }
-        if removed
-            .iter()
-            .any(|quirk| quirk_category(quirk) == Some(category))
-        {
-            continue;
-        }
-        cross_check(dialect, Some(fact))?;
+        cross_check(dialect, fact)?;
     }
     Ok(())
+}
+
+fn fact<T>(
+    category: QuirkCategory,
+    knowledge: &icr::knowledge::Knowledge<T>,
+    declared: Option<&PartialQuirks>,
+    map: impl FnOnce(&T) -> Quirk,
+) -> Result<Option<Quirk>, EvidenceError> {
+    if declared.is_some_and(|value| {
+        value.replace.is_some()
+            || value
+                .categories
+                .iter()
+                .any(|change| change.category == category)
+    }) {
+        return Ok(None);
+    }
+    Ok(known(knowledge)?.map(map))
 }
 
 /// An asserted deviation and a resolved generation fact must not disagree.

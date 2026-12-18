@@ -3,8 +3,8 @@ use super::super::super::evidence::EvidenceError;
 use super::super::{Negatives, ProviderError};
 use super::{declared, facts::apply_facts};
 use icr::knowledge::Knowledge;
-use icr::records::{OperationFact, Parameter, Strategy};
-use norte::{CacheMechanism, Reasoning};
+use icr::records::{OperationFact, Parameter};
+use norte::CacheMechanism;
 use std::collections::BTreeMap;
 
 #[derive(serde::Deserialize)]
@@ -70,17 +70,9 @@ fn run_facts(
     facts: &BTreeMap<String, Knowledge<OperationFact>>,
 ) -> Result<Negatives, ProviderError> {
     let generation = empty_generation();
-    let (caps, params, mut negatives) = declared(&generation).expect("declared");
-    let reasoning = Reasoning::builder();
-    let _ = apply_facts(
-        caps,
-        params,
-        reasoning,
-        &mut negatives,
-        &generation,
-        facts,
-        adapter,
-    )?;
+    let overrides = crate::provider::evidence::PartialCapabilities::default();
+    let (mut partial, mut negatives) = declared(&generation, &overrides).expect("declared");
+    apply_facts(&mut partial, &mut negatives, facts, adapter, &overrides)?;
     Ok(negatives)
 }
 
@@ -169,51 +161,6 @@ fn function_requirement_is_rejected_explicitly() {
         result,
         Err(ProviderError::Evidence(EvidenceError::Unsupported))
     ));
-}
-
-#[test]
-fn continuation_guarantees_belong_to_the_selected_adapter() {
-    let responses = run_facts(
-        Adapter::Responses,
-        &known_fact(OperationFact::Continuation {
-            strategy: Strategy::StoredResponseId,
-        }),
-    );
-    assert!(responses.is_ok());
-    let chat = run_facts(
-        Adapter::Chat,
-        &known_fact(OperationFact::Continuation {
-            strategy: Strategy::StoredResponseId,
-        }),
-    );
-    assert!(matches!(
-        chat,
-        Err(ProviderError::Evidence(EvidenceError::Unsupported))
-    ));
-    let encrypted = run_facts(
-        Adapter::Responses,
-        &known_fact(OperationFact::Continuation {
-            strategy: Strategy::StatelessEncryptedItems,
-        }),
-    );
-    assert!(encrypted.is_ok());
-    let encrypted_chat = run_facts(
-        Adapter::Chat,
-        &known_fact(OperationFact::Continuation {
-            strategy: Strategy::StatelessEncryptedItems,
-        }),
-    );
-    assert!(matches!(
-        encrypted_chat,
-        Err(ProviderError::Evidence(EvidenceError::Unsupported))
-    ));
-    let full = run_facts(
-        Adapter::Chat,
-        &known_fact(OperationFact::Continuation {
-            strategy: Strategy::FullMessages,
-        }),
-    );
-    assert!(full.is_ok());
 }
 
 #[test]

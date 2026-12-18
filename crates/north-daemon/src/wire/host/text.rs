@@ -54,7 +54,7 @@ pub(super) fn inference_content(
                 if selected.is_some() {
                     return Err(RuntimeError::Unsupported);
                 }
-                let choice = north_selection::Selection::deserialize(extension.payload.clone())
+                let choice = north_selection::Selection::from_extension_content(extension)
                     .map_err(|_| RuntimeError::Unsupported)?;
                 selected = Some(choice.binding);
             }

@@ -1,8 +1,8 @@
 //! Operator-owned egress and credential scope; registry knowledge grants neither.
 //!
 //! Precedence, property by property:
-//! - The service identity (base URL) is ICR evidence. The operator must commit to
-//!   that same service; it is never silently overridden.
+//! - An explicit operator service base URL takes precedence over ICR evidence;
+//!   the deployment must independently authorize that effective service.
 //! - A deliberate transport relocation (gateway, private endpoint, witness) is the
 //!   separate `proxy` grant and keeps the evidenced identity.
 //! - The authentication mechanism is operator configuration: ICR carries no
@@ -42,7 +42,7 @@ impl Deployment {
         self.cache.iter().copied().collect()
     }
 
-    /// The service identity this grant commits to.
+    /// The service identity this deployment authorizes.
     pub(super) fn service(&self) -> &Url {
         &self.service
     }

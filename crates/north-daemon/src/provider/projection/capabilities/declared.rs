@@ -1,92 +1,168 @@
-//! ICR properties projected before operation facts.
+//! Project ICR declarations without materializing executable SDK descriptors.
 
-use super::super::super::evidence::{EvidenceError, known};
+use super::super::super::evidence::{EvidenceError, PartialCapabilities, PartialModalities};
 use super::super::Negatives;
-use icr::records::OutputSupport;
-use norte::{
-    Feature, GenerationCapabilities, GenerationCapabilitiesBuilder, GenerationSupport,
-    GenerationSupportBuilder, Modality, SupportedParam, ToolKind,
+use icr::{
+    knowledge::Knowledge,
+    records::{GenerationContract, OutputSupport},
 };
+use norte::{Feature, Modality, ModalityLimits, SupportedParam, ToolKind};
+use std::collections::{BTreeMap, BTreeSet};
 
-/// What the resolved evidence declares about this surface, before operation facts.
 pub(super) fn declared(
-    generation: &icr::records::GenerationContract,
-) -> Result<
-    (
-        GenerationCapabilitiesBuilder,
-        GenerationSupportBuilder,
-        Negatives,
-    ),
-    EvidenceError,
-> {
-    let mut caps = GenerationCapabilities::builder();
-    let mut params = GenerationSupport::builder();
+    generation: &GenerationContract,
+    overrides: &PartialCapabilities,
+) -> Result<(PartialCapabilities, Negatives), EvidenceError> {
+    let mut partial = PartialCapabilities::default();
     let mut negatives = Negatives::default();
-    // This composition exposes text I/O only. Other modalities are not negated
-    // facts; they simply are not granted by this host's generation profile.
-    // Established-true declares text, established-false refuses the whole
-    // composition, and unknown or absent stays absent so an authorized
-    // declaration can complete exactly that property.
-    for (side, modalities) in [&generation.input, &generation.output].iter().enumerate() {
-        let present = match modalities.get(&Modality::Text) {
-            Some(entry) => match known(entry)? {
-                Some(&true) => true,
-                Some(&false) => {
-                    if side == 0 {
-                        negatives.text_input = true;
-                    } else {
-                        negatives.text_output = true;
-                    }
-                    false
-                }
-                None => false,
-            },
-            None => false,
-        };
-        if present {
-            caps = if side == 0 {
-                caps.input(Modality::Text)
-            } else {
-                caps.output(Modality::Text)
-            };
+    modalities(generation, overrides, &mut partial, &mut negatives)?;
+    tools(generation, overrides, &mut partial, &mut negatives)?;
+    structured(generation, overrides, &mut partial, &mut negatives)?;
+    limits(generation, overrides, &mut partial)?;
+    Ok((partial, negatives))
+}
+
+fn modalities(
+    generation: &GenerationContract,
+    overrides: &PartialCapabilities,
+    partial: &mut PartialCapabilities,
+    negatives: &mut Negatives,
+) -> Result<(), EvidenceError> {
+    let input = read(
+        generation.input.get(&Modality::Text),
+        overrides
+            .modalities
+            .as_ref()
+            .is_some_and(|value| value.input.is_some()),
+    )?;
+    let input = match input {
+        Some(true) => Some(BTreeMap::from([(
+            Modality::Text,
+            ModalityLimits::default(),
+        )])),
+        Some(false) => {
+            negatives.text_input = true;
+            Some(BTreeMap::new())
         }
+        None => None,
+    };
+    let output = read(
+        generation.output.get(&Modality::Text),
+        overrides
+            .modalities
+            .as_ref()
+            .is_some_and(|value| value.output.is_some()),
+    )?;
+    let output = match output {
+        Some(true) => Some(BTreeSet::from([Modality::Text])),
+        Some(false) => {
+            negatives.text_output = true;
+            Some(BTreeSet::new())
+        }
+        None => None,
+    };
+    if input.is_some() || output.is_some() {
+        partial.modalities = Some(PartialModalities { input, output });
     }
-    match known(&generation.tools.calling)? {
-        Some(&true) => {
-            caps = caps.tool_kind(ToolKind::Function);
-            params = params.supported(SupportedParam::Tools);
-            match known(&generation.tools.parallel_calls)? {
-                Some(&true) => caps = caps.feature(Feature::ParallelToolCalls),
-                Some(&false) => {
+    Ok(())
+}
+
+fn tools(
+    generation: &GenerationContract,
+    overrides: &PartialCapabilities,
+    partial: &mut PartialCapabilities,
+    negatives: &mut Negatives,
+) -> Result<(), EvidenceError> {
+    let calling = read(
+        Some(&generation.tools.calling),
+        overrides.tool_kinds.is_some(),
+    )?;
+    if let Some(calling) = calling {
+        if *calling {
+            partial.tool_kinds = Some(BTreeSet::from([ToolKind::Function]));
+            add_parameter(partial, SupportedParam::Tools);
+            match read(
+                Some(&generation.tools.parallel_calls),
+                overrides.features.is_some(),
+            )? {
+                Some(true) => add_feature(partial, Feature::ParallelToolCalls),
+                Some(false) => {
                     negatives.features.insert(Feature::ParallelToolCalls);
                 }
                 None => {}
             }
-        }
-        Some(&false) => {
+        } else {
             negatives.tool_kinds.insert(ToolKind::Function);
             negatives.params.insert(SupportedParam::Tools);
         }
-        None => {}
     }
-    for (mode, support) in &generation.structured_outputs {
-        match known(support)? {
-            Some(&OutputSupport::Supported) => {
-                caps = caps.structured_output(*mode);
-                params = params.supported(SupportedParam::StructuredOutput);
+    Ok(())
+}
+
+fn structured(
+    generation: &GenerationContract,
+    overrides: &PartialCapabilities,
+    partial: &mut PartialCapabilities,
+    negatives: &mut Negatives,
+) -> Result<(), EvidenceError> {
+    if overrides.structured_output.is_some() {
+        return Ok(());
+    }
+    let mut supported = BTreeSet::new();
+    for (mode, knowledge) in &generation.structured_outputs {
+        match read(Some(knowledge), false)? {
+            Some(OutputSupport::Supported) => {
+                supported.insert(*mode);
+                add_parameter(partial, SupportedParam::StructuredOutput);
             }
-            Some(&OutputSupport::Unsupported) => {
+            Some(OutputSupport::Unsupported) => {
                 negatives.structured.insert(*mode);
             }
-            Some(&OutputSupport::Preview) | None => {}
+            Some(OutputSupport::Preview) | None => {}
         }
     }
-    if let Some(limit) = known(&generation.limits.context_window)? {
-        caps = caps.max_context(limit.get());
+    if !supported.is_empty() {
+        partial.structured_output = Some(supported);
     }
-    if let Some(limit) = known(&generation.limits.max_output_tokens)? {
-        caps = caps.max_output(limit.get());
-        params = params.supported(SupportedParam::MaxOutputTokens);
+    Ok(())
+}
+
+fn limits(
+    generation: &GenerationContract,
+    overrides: &PartialCapabilities,
+    partial: &mut PartialCapabilities,
+) -> Result<(), EvidenceError> {
+    if overrides.max_context.is_none()
+        && let Some(limit) = read(Some(&generation.limits.context_window), false)?.copied()
+    {
+        partial.max_context = Some(limit.get());
     }
-    Ok((caps, params, negatives))
+    if overrides.max_output.is_none()
+        && let Some(limit) = read(Some(&generation.limits.max_output_tokens), false)?.copied()
+    {
+        partial.max_output = Some(limit.get());
+        add_parameter(partial, SupportedParam::MaxOutputTokens);
+    }
+    Ok(())
+}
+
+fn read<T>(value: Option<&Knowledge<T>>, overridden: bool) -> Result<Option<&T>, EvidenceError> {
+    match value {
+        Some(Knowledge::Established(claim)) => Ok(Some(claim.value())),
+        Some(Knowledge::Unknown) | None => Ok(None),
+        Some(Knowledge::Disputed(_)) if overridden => Ok(None),
+        Some(Knowledge::Disputed(_)) => Err(EvidenceError::Disputed),
+    }
+}
+
+fn add_parameter(partial: &mut PartialCapabilities, parameter: SupportedParam) {
+    let generation = partial.generation.get_or_insert_default();
+    generation
+        .supported
+        .get_or_insert_default()
+        .insert(parameter);
+}
+
+fn add_feature(partial: &mut PartialCapabilities, feature: Feature) {
+    partial.features.get_or_insert_default().insert(feature);
 }

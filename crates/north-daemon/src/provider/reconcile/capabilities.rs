@@ -1,250 +1,267 @@
-//! Reconcile partial capability declarations with projected SDK capabilities.
+//! Reconcile partial capability knowledge and materialize the SDK descriptor once.
 
-use super::super::evidence::{EvidenceError, PartialCapabilities};
-use super::super::projection;
-use norte::{
-    CacheMechanism, Feature, GenerationCapabilities, GenerationSupport, Modality, ReasoningEffort,
-    StructuredOutputMode, ToolKind,
+use super::super::{
+    evidence::{EvidenceError, PartialCapabilities, PartialGeneration, PartialModalities},
+    projection::Negatives,
 };
+use norte::{GenerationCapabilities, GenerationSupport, Modality, Reasoning, SupportedParam};
 use std::collections::BTreeSet;
 
 pub(crate) fn merge_caps(
-    projected: &GenerationCapabilities,
-    declared: &PartialCapabilities,
-    negatives: &projection::Negatives,
+    evidence: &PartialCapabilities,
+    declared: Option<&PartialCapabilities>,
+    negatives: &Negatives,
 ) -> Result<GenerationCapabilities, EvidenceError> {
     let mut builder = GenerationCapabilities::builder();
-    merge_modalities(&mut builder, projected, declared);
-    merge_generation(&mut builder, projected, declared);
-    merge_reasoning(&mut builder, projected, declared)?;
-    merge_collections(&mut builder, projected, declared);
-    merge_scalars(&mut builder, projected, declared);
-    merge_scalars(&mut builder, projected, declared);
-    let _ = negatives;
+    modalities(
+        &mut builder,
+        evidence.modalities.as_ref(),
+        declared,
+        negatives,
+    )?;
+    generation(
+        &mut builder,
+        evidence.generation.as_ref(),
+        declared,
+        negatives,
+    )?;
+    reasoning(
+        &mut builder,
+        evidence.reasoning.as_ref(),
+        declared,
+        negatives,
+    )?;
+    collections(&mut builder, evidence, declared, negatives)?;
+    scalars(&mut builder, evidence, declared);
     builder.build().map_err(|_| EvidenceError::Disputed)
 }
 
-fn merge_modalities(
+fn modalities(
     builder: &mut norte::GenerationCapabilitiesBuilder,
-    projected: &GenerationCapabilities,
-    declared: &PartialCapabilities,
-) {
-    let input = declared.modalities.as_ref().and_then(|value| value.input);
-    let input_present =
-        input.unwrap_or_else(|| projected.modalities().input().contains_key(&Modality::Text));
-    if input_present {
-        let limits = declared
-            .modalities
-            .as_ref()
-            .and_then(|value| value.input_limits.as_ref())
-            .cloned()
-            .or_else(|| projected.modalities().input().get(&Modality::Text).cloned());
-        if let Some(limits) = limits {
-            *builder = std::mem::take(builder).input_limits(Modality::Text, limits);
-        } else {
-            *builder = std::mem::take(builder).input(Modality::Text);
-        }
+    evidence: Option<&PartialModalities>,
+    declared: Option<&PartialCapabilities>,
+    negatives: &Negatives,
+) -> Result<(), EvidenceError> {
+    let override_modalities = declared.and_then(|value| value.modalities.as_ref());
+    let input: std::collections::BTreeMap<Modality, norte::ModalityLimits> = override_modalities
+        .and_then(|value| value.input.as_ref())
+        .or_else(|| evidence.and_then(|value| value.input.as_ref()))
+        .cloned()
+        .unwrap_or_default();
+    if override_modalities
+        .and_then(|value| value.input.as_ref())
+        .is_none()
+        && negatives.text_input
+        && input.contains_key(&Modality::Text)
+    {
+        return Err(EvidenceError::Disputed);
     }
-    let output = declared.modalities.as_ref().and_then(|value| value.output);
-    let output_present =
-        output.unwrap_or_else(|| projected.modalities().output().contains(&Modality::Text));
-    if output_present {
+    if input.keys().any(|value| *value != Modality::Text) {
+        return Err(EvidenceError::Unsupported);
+    }
+    if let Some(limits) = input.get(&Modality::Text) {
+        *builder = std::mem::take(builder).input_limits(Modality::Text, limits.clone());
+    }
+    let output: BTreeSet<Modality> = override_modalities
+        .and_then(|value| value.output.as_ref())
+        .or_else(|| evidence.and_then(|value| value.output.as_ref()))
+        .cloned()
+        .unwrap_or_default();
+    if override_modalities
+        .and_then(|value| value.output.as_ref())
+        .is_none()
+        && negatives.text_output
+        && output.contains(&Modality::Text)
+    {
+        return Err(EvidenceError::Disputed);
+    }
+    if output.iter().any(|value| *value != Modality::Text) {
+        return Err(EvidenceError::Unsupported);
+    }
+    if output.contains(&Modality::Text) {
         *builder = std::mem::take(builder).output(Modality::Text);
     }
-}
-
-fn merge_generation(
-    builder: &mut norte::GenerationCapabilitiesBuilder,
-    projected: &GenerationCapabilities,
-    declared: &PartialCapabilities,
-) {
-    let projected_support = projected.generation();
-    let mut support = GenerationSupport::builder();
-    if let Some(partial) = &declared.generation {
-        let supported: BTreeSet<norte::SupportedParam> = partial.supported.as_ref().map_or_else(
-            || projected_support.supported().iter().copied().collect(),
-            |value| value.iter().copied().collect(),
-        );
-        support = support.supported_parameters(supported);
-        support = support.complete(partial.complete.unwrap_or(projected_support.is_complete()));
-    } else {
-        support = support
-            .supported_parameters(projected_support.supported().iter().copied())
-            .complete(projected_support.is_complete());
-    }
-    *builder = std::mem::take(builder).generation(support.build());
-}
-
-fn merge_reasoning(
-    builder: &mut norte::GenerationCapabilitiesBuilder,
-    projected: &GenerationCapabilities,
-    declared: &PartialCapabilities,
-) -> Result<(), EvidenceError> {
-    let projected_reasoning = projected.reasoning();
-    let partial = declared.reasoning.as_ref();
-    let mut reasoning = norte::Reasoning::builder();
-    reasoning = reasoning.supported(
-        partial
-            .and_then(|value| value.supported)
-            .unwrap_or(projected_reasoning.supported()),
-    );
-    reasoning = reasoning.can_disable(
-        partial
-            .and_then(|value| value.can_disable)
-            .unwrap_or(projected_reasoning.can_disable()),
-    );
-    let efforts: BTreeSet<ReasoningEffort> = partial
-        .and_then(|value| value.efforts.as_ref())
-        .map_or_else(
-            || projected_reasoning.efforts().iter().copied().collect(),
-            |value| value.iter().copied().collect(),
-        );
-    reasoning = reasoning.efforts(efforts);
-    if let Some(level) = partial
-        .and_then(|value| value.default_effort)
-        .or(projected_reasoning.default_effort())
-    {
-        reasoning = reasoning.default_effort(level);
-    }
-    reasoning = reasoning.supports_budget(
-        partial
-            .and_then(|value| value.supports_budget)
-            .unwrap_or(projected_reasoning.supports_budget()),
-    );
-    if let Some(budget) = partial
-        .and_then(|value| value.max_budget)
-        .or(projected_reasoning.max_budget())
-    {
-        reasoning = reasoning.max_budget(budget);
-    }
-    *builder =
-        std::mem::take(builder).reasoning(reasoning.build().map_err(|_| EvidenceError::Disputed)?);
     Ok(())
 }
 
-fn merge_collections(
+fn generation(
     builder: &mut norte::GenerationCapabilitiesBuilder,
-    projected: &GenerationCapabilities,
-    declared: &PartialCapabilities,
-) {
-    let kinds: BTreeSet<ToolKind> = declared.tool_kinds.as_ref().map_or_else(
-        || projected.tool_kinds().iter().copied().collect(),
-        |value| value.iter().copied().collect(),
+    evidence: Option<&PartialGeneration>,
+    declared: Option<&PartialCapabilities>,
+    negatives: &Negatives,
+) -> Result<(), EvidenceError> {
+    let override_generation = declared.and_then(|value| value.generation.as_ref());
+    let supported = override_generation
+        .and_then(|value| value.supported.as_ref())
+        .or_else(|| evidence.and_then(|value| value.supported.as_ref()));
+    let supported: BTreeSet<SupportedParam> = supported.cloned().unwrap_or_default();
+    if override_generation
+        .and_then(|value| value.supported.as_ref())
+        .is_none()
+        && supported
+            .iter()
+            .any(|value| negatives.params.contains(value))
+    {
+        return Err(EvidenceError::Disputed);
+    }
+    let complete = override_generation
+        .and_then(|value| value.complete)
+        .or_else(|| evidence.and_then(|value| value.complete))
+        .unwrap_or(false);
+    *builder = std::mem::take(builder).generation(
+        GenerationSupport::builder()
+            .supported_parameters(supported)
+            .complete(complete)
+            .build(),
     );
+    Ok(())
+}
+
+fn reasoning(
+    builder: &mut norte::GenerationCapabilitiesBuilder,
+    evidence: Option<&super::super::evidence::PartialReasoning>,
+    declared: Option<&PartialCapabilities>,
+    negatives: &Negatives,
+) -> Result<(), EvidenceError> {
+    let override_reasoning = declared.and_then(|value| value.reasoning.as_ref());
+    let effective = |select: fn(&super::super::evidence::PartialReasoning) -> Option<bool>,
+                     evidence_value: bool| {
+        override_reasoning
+            .and_then(select)
+            .or_else(|| evidence.and_then(select))
+            .unwrap_or(evidence_value)
+    };
+    let supported = effective(|value| value.supported, false);
+    let can_disable = effective(|value| value.can_disable, false);
+    if can_disable
+        && negatives.can_disable
+        && override_reasoning.and_then(|v| v.can_disable).is_none()
+    {
+        return Err(EvidenceError::Disputed);
+    }
+    let efforts = override_reasoning
+        .and_then(|value| value.efforts.as_ref())
+        .or_else(|| evidence.and_then(|value| value.efforts.as_ref()))
+        .cloned()
+        .unwrap_or_default();
+    let default_effort = override_reasoning
+        .and_then(|value| value.default_effort)
+        .or_else(|| evidence.and_then(|value| value.default_effort));
+    let supports_budget = override_reasoning
+        .and_then(|value| value.supports_budget)
+        .or_else(|| evidence.and_then(|value| value.supports_budget))
+        .unwrap_or(false);
+    let max_budget = override_reasoning
+        .and_then(|value| value.max_budget)
+        .or_else(|| evidence.and_then(|value| value.max_budget));
+    let mut descriptor = Reasoning::builder()
+        .supported(supported)
+        .can_disable(can_disable)
+        .efforts(efforts);
+    if let Some(value) = default_effort {
+        descriptor = descriptor.default_effort(value);
+    }
+    descriptor = descriptor.supports_budget(supports_budget);
+    if let Some(value) = max_budget {
+        descriptor = descriptor.max_budget(value);
+    }
+    *builder =
+        std::mem::take(builder).reasoning(descriptor.build().map_err(|_| EvidenceError::Disputed)?);
+    Ok(())
+}
+
+fn collections(
+    builder: &mut norte::GenerationCapabilitiesBuilder,
+    evidence: &PartialCapabilities,
+    declared: Option<&PartialCapabilities>,
+    negatives: &Negatives,
+) -> Result<(), EvidenceError> {
+    let kinds = declared
+        .and_then(|value| value.tool_kinds.as_ref())
+        .or(evidence.tool_kinds.as_ref())
+        .cloned()
+        .unwrap_or_default();
+    if declared
+        .and_then(|value| value.tool_kinds.as_ref())
+        .is_none()
+        && kinds
+            .iter()
+            .any(|value| negatives.tool_kinds.contains(value))
+    {
+        return Err(EvidenceError::Disputed);
+    }
     *builder = std::mem::take(builder).tool_kinds(kinds);
-    let features: BTreeSet<Feature> = declared.features.as_ref().map_or_else(
-        || projected.features().iter().copied().collect(),
-        |value| value.iter().copied().collect(),
-    );
+    let features = declared
+        .and_then(|value| value.features.as_ref())
+        .or(evidence.features.as_ref())
+        .cloned()
+        .unwrap_or_default();
+    if declared.and_then(|value| value.features.as_ref()).is_none()
+        && features
+            .iter()
+            .any(|value| negatives.features.contains(value))
+    {
+        return Err(EvidenceError::Disputed);
+    }
     *builder = std::mem::take(builder).features(features);
-    let modes: BTreeSet<StructuredOutputMode> = declared.structured_output.as_ref().map_or_else(
-        || projected.structured_output().iter().copied().collect(),
-        |value| value.iter().copied().collect(),
-    );
+    let modes = declared
+        .and_then(|value| value.structured_output.as_ref())
+        .or(evidence.structured_output.as_ref())
+        .cloned()
+        .unwrap_or_default();
+    if declared
+        .and_then(|value| value.structured_output.as_ref())
+        .is_none()
+        && modes
+            .iter()
+            .any(|value| negatives.structured.contains(value))
+    {
+        return Err(EvidenceError::Disputed);
+    }
     for mode in modes {
         *builder = std::mem::take(builder).structured_output(mode);
     }
-    let mechanisms: BTreeSet<CacheMechanism> = declared.cache.as_ref().map_or_else(
-        || projected.cache_mechanisms().iter().copied().collect(),
-        |value| value.iter().copied().collect(),
-    );
-    *builder = std::mem::take(builder).cache_mechanisms(mechanisms);
+    let cache = declared
+        .and_then(|value| value.cache.as_ref())
+        .or(evidence.cache.as_ref())
+        .cloned()
+        .unwrap_or_default();
+    if declared.and_then(|value| value.cache.as_ref()).is_none()
+        && cache.iter().any(|value| negatives.cache.contains(value))
+    {
+        return Err(EvidenceError::Disputed);
+    }
+    *builder = std::mem::take(builder).cache_mechanisms(cache);
+    Ok(())
 }
 
-fn merge_scalars(
+fn scalars(
     builder: &mut norte::GenerationCapabilitiesBuilder,
-    projected: &GenerationCapabilities,
-    declared: &PartialCapabilities,
+    evidence: &PartialCapabilities,
+    declared: Option<&PartialCapabilities>,
 ) {
-    if let Some(value) = declared.streaming.or(projected.streaming()) {
+    if let Some(value) = declared
+        .and_then(|value| value.streaming)
+        .or(evidence.streaming)
+    {
         *builder = std::mem::take(builder).streaming(value);
     }
-    if let Some(value) = declared.max_context.or(projected.max_context()) {
+    if let Some(value) = declared
+        .and_then(|value| value.max_context)
+        .or(evidence.max_context)
+    {
         *builder = std::mem::take(builder).max_context(value);
     }
-    if let Some(value) = declared.max_output.or(projected.max_output()) {
+    if let Some(value) = declared
+        .and_then(|value| value.max_output)
+        .or(evidence.max_output)
+    {
         *builder = std::mem::take(builder).max_output(value);
     }
-    if let Some(value) = declared.min_output.or(projected.min_output()) {
+    if let Some(value) = declared
+        .and_then(|value| value.min_output)
+        .or(evidence.min_output)
+    {
         *builder = std::mem::take(builder).min_output(value);
     }
-}
-
-pub(crate) fn build_partial(
-    declared: &PartialCapabilities,
-) -> Result<GenerationCapabilities, EvidenceError> {
-    let mut builder = GenerationCapabilities::builder();
-    if let Some(modalities) = &declared.modalities {
-        if modalities.input == Some(true) {
-            if let Some(limits) = &modalities.input_limits {
-                builder = builder.input_limits(Modality::Text, limits.clone());
-            } else {
-                builder = builder.input(Modality::Text);
-            }
-        } else if modalities.input_limits.is_some() {
-            return Err(EvidenceError::Unsupported);
-        }
-        if modalities.output == Some(true) {
-            builder = builder.output(Modality::Text);
-        }
-    }
-    if let Some(generation) = &declared.generation {
-        let mut support = GenerationSupport::builder();
-        if let Some(parameters) = &generation.supported {
-            support = support.supported_parameters(parameters.iter().copied());
-        }
-        if let Some(complete) = generation.complete {
-            support = support.complete(complete);
-        }
-        builder = builder.generation(support.build());
-    }
-    if let Some(reasoning) = &declared.reasoning {
-        let mut support = norte::Reasoning::builder();
-        if let Some(value) = reasoning.supported {
-            support = support.supported(value);
-        }
-        if let Some(value) = reasoning.can_disable {
-            support = support.can_disable(value);
-        }
-        if let Some(levels) = &reasoning.efforts {
-            support = support.efforts(levels.iter().copied());
-        }
-        if let Some(level) = reasoning.default_effort {
-            support = support.default_effort(level);
-        }
-        if let Some(value) = reasoning.supports_budget {
-            support = support.supports_budget(value);
-        }
-        if let Some(value) = reasoning.max_budget {
-            support = support.max_budget(value);
-        }
-        builder = builder.reasoning(support.build().map_err(|_| EvidenceError::Disputed)?);
-    }
-    if let Some(kinds) = &declared.tool_kinds {
-        builder = builder.tool_kinds(kinds.iter().copied());
-    }
-    if let Some(features) = &declared.features {
-        builder = builder.features(features.iter().copied());
-    }
-    if let Some(value) = declared.streaming {
-        builder = builder.streaming(value);
-    }
-    if let Some(modes) = &declared.structured_output {
-        for mode in modes {
-            builder = builder.structured_output(*mode);
-        }
-    }
-    if let Some(mechanisms) = &declared.cache {
-        builder = builder.cache_mechanisms(mechanisms.iter().copied());
-    }
-    if let Some(value) = declared.max_context {
-        builder = builder.max_context(value);
-    }
-    if let Some(value) = declared.max_output {
-        builder = builder.max_output(value);
-    }
-    if let Some(value) = declared.min_output {
-        builder = builder.min_output(value);
-    }
-    builder.build().map_err(|_| EvidenceError::Disputed)
 }

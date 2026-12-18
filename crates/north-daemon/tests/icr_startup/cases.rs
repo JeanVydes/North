@@ -46,6 +46,12 @@ proxy = "http://127.0.0.1:3/v1"
 authority = "lane-c"
 authentication = {{ scheme = "bearer" }}
 credential_env = "SUBQ_API_KEY"
+[provider.deployments.custom-service]
+service = "https://api.private.invalid/v1"
+proxy = "http://127.0.0.1:5/v1"
+authority = "lane-e"
+authentication = {{ scheme = "bearer" }}
+credential_env = "PRIVATE_API_KEY"
 [provider.bindings.chat]
 offering = "openai/gpt-6.3-astra"
 surface = "openai/chat-completions"
@@ -58,10 +64,6 @@ deployment = "openai-header"
 offering = "subq/savant-1.4"
 surface = "subq/chat-completions"
 deployment = "subq"
-[provider.bindings.responses]
-offering = "openai/gpt-6.3-astra"
-surface = "openai/responses"
-deployment = "openai-bearer"
 [provider.bindings.second-model]
 offering = "openai/gpt-6.2-astra"
 surface = "openai/chat-completions"
@@ -72,6 +74,14 @@ deployment = "openai-bearer"
 provider = "local"
 wire = "openai.chat"
 model = "private-model"
+route = "chat/completions"
+capabilities = {{ modalities = {{ input = {{ text = {{}} }}, output = ["text"] }} }}
+[provider.bindings.custom-service]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/chat-completions"
+deployment = "custom-service"
+[provider.bindings.custom-service.declared]
+base_url = "https://api.private.invalid/v1"
 route = "chat/completions"
 capabilities = {{ modalities = {{ input = {{ text = {{}} }}, output = ["text"] }} }}
 "#
@@ -85,9 +95,9 @@ capabilities = {{ modalities = {{ input = {{ text = {{}} }}, output = ["text"] }
             "chat",
             "chat-via-header",
             "chat-on-subq",
-            "responses",
             "second-model",
             "declared",
+            "custom-service",
         ],
     )?;
     Ok(())
@@ -153,6 +163,26 @@ deployment = "openai-bearer"
 provider = "local"
 "#,
             "required knowledge is absent",
+        ),
+        (
+            r#"[provider.bindings.foreign-service]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/chat-completions"
+deployment = "openai-bearer"
+[provider.bindings.foreign-service.declared]
+base_url = "https://api.private.invalid/v1"
+route = "chat/completions"
+capabilities = { modalities = { input = { text = {} }, output = ["text"] } }
+"#,
+            "provider deployment does not match its grant",
+        ),
+        (
+            r#"[provider.bindings.responses]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/responses"
+deployment = "openai-bearer"
+"#,
+            "required capability is unsupported",
         ),
         (
             r#"[provider.deployments.absent]
