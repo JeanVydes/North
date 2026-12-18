@@ -179,7 +179,8 @@ fn capabilities(native: &ResolvedContract) -> Result<GenerationCapabilities, Pro
             OperationFact::Feature {
                 feature: icr::records::Feature::ImplicitCache,
                 supported: true,
-            } => {
+            }
+            | OperationFact::PromptCache { .. } => {
                 caps = caps.cache_mechanism(CacheMechanism::Automatic);
             }
             OperationFact::Feature {
@@ -187,9 +188,6 @@ fn capabilities(native: &ResolvedContract) -> Result<GenerationCapabilities, Pro
                 supported: true,
             } => {
                 caps = caps.cache_mechanism(CacheMechanism::Explicit);
-            }
-            OperationFact::PromptCache { .. } => {
-                caps = caps.cache_mechanism(CacheMechanism::Automatic);
             }
             OperationFact::CacheWrites {
                 automatic,
