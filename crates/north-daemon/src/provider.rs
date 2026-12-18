@@ -38,23 +38,24 @@ pub struct ProviderConfig {
 }
 
 impl ProviderConfig {
-    /// Materialize the exact set selected by the trusted host. Uses local evidence and
-    /// the explicitly named credential references, without making any provider requests.
+    /// Materialize only the binding selected by the trusted host. Uses local evidence
+    /// and that deployment's named credential reference, without making any provider
+    /// requests; unselected entries are validated structurally but not resolved.
     ///
     /// # Errors
     /// Rejects unknown references, invalid projections, conflicting knowledge or an
-    /// unavailable credential before yielding any executable port.
-    pub fn open(self) -> Result<impl Iterator<Item = (String, BoundModel)>, ProviderError> {
-        let client: Arc<dyn HttpTransport> =
+    /// unavailable credential before yielding an executable port.
+    pub fn open(self, binding: &str) -> Result<BoundModel, ProviderError> {
+        let transport: Arc<dyn HttpTransport> =
             Arc::new(HttpClient::with_policy(TransportPolicy::without_retries())?);
-        Ok(self.open_with(&client)?.into_iter())
+        self.open_with(binding, &transport)
     }
 
     fn open_with(
         self,
+        binding: &str,
         transport: &Arc<dyn HttpTransport>,
-    ) -> Result<BTreeMap<String, BoundModel>, ProviderError> {
-        let registry = self.registry.open()?;
+    ) -> Result<BoundModel, ProviderError> {
         if self.bindings.is_empty()
             || self.deployments.is_empty()
             || self.bindings.len() > self.activation_limit.get()
@@ -65,35 +66,33 @@ impl ProviderConfig {
         for name in self.deployments.keys().chain(self.bindings.keys()) {
             ScopeId::new(name).map_err(|_| ProviderError::Configuration)?;
         }
-        self.bindings
-            .into_iter()
-            .map(|(name, query)| {
-                let deployment = self
-                    .deployments
-                    .get(&query.deployment)
-                    .ok_or(ProviderError::Deployment)?;
-                let bound =
-                    materialize(registry.clone(), query, deployment, Arc::clone(transport))?;
-                Ok((name, bound))
-            })
-            .collect()
+        let query = self
+            .bindings
+            .get(binding)
+            .cloned()
+            .ok_or(ProviderError::Deployment)?;
+        let deployment = self
+            .deployments
+            .get(&query.deployment)
+            .ok_or(ProviderError::Deployment)?;
+        let registry = self.registry.open()?;
+        materialize(&registry, &query, deployment, Arc::clone(transport))
     }
 }
 
 fn materialize(
-    dataset: Arc<Registry>,
-    query: Selector,
+    dataset: &Registry,
+    query: &Selector,
     deployment: &Deployment,
     transport: Arc<dyn HttpTransport>,
 ) -> Result<BoundModel, ProviderError> {
     let now = current()?;
-    let selected = query.resolve(&dataset, now)?;
+    let selected = query.resolve(dataset, now)?;
     let adapter = Adapter::for_wire(&selected.contract.wire)?;
     let endpoint = adapter.generation_endpoint()?;
     let (caps, quirks) = projection::project(&selected, adapter, now)?;
-    let contract = selected.contract;
-    let base = deployment.destination(established(&contract.base_url)?)?;
-    let route = established(&contract.route)?;
+    let base = deployment.destination(established(&selected.contract.base_url)?)?;
+    let route = established(&selected.contract.route)?;
     // Only static service-relative records can be materialized on these wires.
     // Other coordinates are not reinterpreted or normalized into an apparent match.
     if !is_service_route(route) {
@@ -106,7 +105,7 @@ fn materialize(
     )];
     let preset = WirePreset::new(
         selected.provider.clone(),
-        contract.wire.clone(),
+        selected.contract.wire.clone(),
         base.as_str(),
         &routes,
     )?
@@ -116,12 +115,12 @@ fn materialize(
     let stamp = fingerprint(&(
         "north/executable-generation/v2",
         &selected.provider,
-        &contract.offering,
-        &contract.surface,
-        &contract.contract,
-        &contract.model_id,
-        &contract.wire,
-        contract.operation,
+        &selected.contract.offering,
+        &selected.contract.surface,
+        &selected.contract.contract,
+        &selected.contract.model_id,
+        &selected.contract.wire,
+        selected.contract.operation,
         base,
         route,
         &deployment.authentication,
@@ -136,14 +135,8 @@ fn materialize(
         .auth(deployment.credential()?)
         .build()?;
     let url = profile.endpoint(route)?;
-    let model_id = contract.model_id.clone();
-    let guard = transport::Egress {
-        registry: dataset,
-        selection: query,
-        materialized: contract,
-        url,
-        transport,
-    };
+    let model_id = selected.contract.model_id.clone();
+    let guard = transport::Egress::new(selected, url, transport);
     let binding = ServiceBinding::builder(profile)
         .transport(Arc::new(guard))
         .build()?

@@ -7,13 +7,13 @@ use super::{
 };
 use icr::{
     ResolvedContract,
-    knowledge::{Applicability, Knowledge},
+    knowledge::Applicability,
     records::{OperationFact, OutputSupport, effective_for, quirk_category},
 };
 use jiff::Timestamp;
 use norte::{
-    Feature, GenerationCapabilities, GenerationSupport, Modality, Reasoning, SupportedParam,
-    ToolKind,
+    Feature, GenerationCapabilities, GenerationCapabilitiesBuilder, GenerationSupport,
+    GenerationSupportBuilder, Modality, Reasoning, SupportedParam, ToolKind,
     http::{Quirk, Quirks},
 };
 
@@ -86,15 +86,12 @@ fn cross_check(asserted: &Quirks, fact: Option<Quirk>) -> Result<(), EvidenceErr
     Ok(())
 }
 
-fn capabilities(native: &ResolvedContract) -> Result<GenerationCapabilities, ProviderError> {
-    let generation = native.generation.as_ref().ok_or(EvidenceError::Unknown)?;
-    let info = native
-        .operation_description
-        .as_ref()
-        .ok_or(EvidenceError::Unknown)?;
+/// What the resolved evidence declares about this surface, before operation facts.
+fn declared(
+    generation: &icr::records::GenerationContract,
+) -> Result<(GenerationCapabilitiesBuilder, GenerationSupportBuilder), EvidenceError> {
     let mut caps = GenerationCapabilities::builder();
     let mut params = GenerationSupport::builder();
-    let mut reasoning = Reasoning::builder();
     // This composition exposes text I/O only. Other modalities are not negated
     // facts; they simply are not granted by this host's generation profile.
     for modalities in [&generation.input, &generation.output] {
@@ -103,7 +100,7 @@ fn capabilities(native: &ResolvedContract) -> Result<GenerationCapabilities, Pro
                 .get(&Modality::Text)
                 .ok_or(EvidenceError::Unknown)?,
         )? {
-            return Err(EvidenceError::Unsupported.into());
+            return Err(EvidenceError::Unsupported);
         }
     }
     caps = caps.input(Modality::Text).output(Modality::Text);
@@ -127,6 +124,17 @@ fn capabilities(native: &ResolvedContract) -> Result<GenerationCapabilities, Pro
         caps = caps.max_output(limit.get());
         params = params.supported(SupportedParam::MaxOutputTokens);
     }
+    Ok((caps, params))
+}
+
+fn capabilities(native: &ResolvedContract) -> Result<GenerationCapabilities, ProviderError> {
+    let generation = native.generation.as_ref().ok_or(EvidenceError::Unknown)?;
+    let info = native
+        .operation_description
+        .as_ref()
+        .ok_or(EvidenceError::Unknown)?;
+    let (mut caps, mut params) = declared(generation)?;
+    let mut reasoning = Reasoning::builder();
     for assertion in info.facts.values() {
         let Some(fact) = known(assertion)? else {
             continue;
@@ -151,14 +159,49 @@ fn capabilities(native: &ResolvedContract) -> Result<GenerationCapabilities, Pro
             } => {
                 caps = caps.feature(Feature::ForcedToolChoice);
             }
-            OperationFact::MinOutputTokens { .. } => {
-                // This SDK revision cannot enforce even a minimum of one for an explicitly
-                // supplied cap. Never pass an invalid supplied value on this evidence.
-                if !matches!(generation.limits.max_output_tokens, Knowledge::Unknown) {
-                    return Err(EvidenceError::Unsupported.into());
+            OperationFact::MinOutputTokens { min } => {
+                // The SDK cannot express a minimum, so only contradictory evidence is
+                // rejected: an established ceiling below the required minimum can never
+                // be satisfied. A request below it is the provider's own rejection.
+                if let Some(limit) = known(&generation.limits.max_output_tokens)?
+                    && limit.get() < min.get()
+                {
+                    return Err(EvidenceError::Disputed.into());
                 }
             }
-            _ => {}
+            // Ignored deliberately, and nothing is granted by ignoring it:
+            // - these belong to other operations, resources or modalities with
+            //   their own contracts and owners;
+            // - these have no executable field in this SDK revision, so the
+            //   adapter's own wire contract remains the enforcement point;
+            // - the remaining feature flags describe request policies (cache
+            //   keys, file downloads, refusal shape) that no capability field owns.
+            OperationFact::BatchOutputTokens { .. }
+            | OperationFact::EmbeddingDimensions { .. }
+            | OperationFact::EmbeddingInputs { .. }
+            | OperationFact::DecisionQuestions { .. }
+            | OperationFact::DecisionOptions { .. }
+            | OperationFact::DecisionKinds { .. }
+            | OperationFact::DecisionImages { .. }
+            | OperationFact::FileLimits { .. }
+            | OperationFact::PreviewFileLimits { .. }
+            | OperationFact::InputTokens { .. }
+            | OperationFact::ContextTokens { .. }
+            | OperationFact::SegmentTokens { .. }
+            | OperationFact::DefaultEffort { .. }
+            | OperationFact::ThinkingPolicy { .. }
+            | OperationFact::PriorThinking { .. }
+            | OperationFact::FunctionRequirement { .. }
+            | OperationFact::Incompatible { .. }
+            | OperationFact::Continuation { .. }
+            | OperationFact::SignatureReplay { .. }
+            | OperationFact::StreamUsage { .. }
+            | OperationFact::SchemaPlacement { .. }
+            | OperationFact::PromptCache { .. }
+            | OperationFact::CacheWrites { .. }
+            | OperationFact::CacheKeyOrder { .. }
+            | OperationFact::RetentionDays { .. }
+            | OperationFact::Feature { .. } => {}
         }
     }
     Ok(caps
@@ -186,7 +229,9 @@ mod tests {
         assert!(matches!(
             cross_check(
                 &asserted,
-                Some(Quirk::StreamTermination(StreamTermination::FinishEventRequired))
+                Some(Quirk::StreamTermination(
+                    StreamTermination::FinishEventRequired
+                ))
             ),
             Err(EvidenceError::Disputed)
         ));

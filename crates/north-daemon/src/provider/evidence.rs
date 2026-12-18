@@ -52,7 +52,21 @@ pub(super) struct Selector {
 pub(super) struct Selection {
     pub(super) contract: Box<ResolvedContract>,
     pub(super) provider: ProviderId,
+    /// The operator's conditions, narrowed to the instant of admission, for projection.
     pub(super) scope: Applicability,
+    /// The operator's conditions as requested, for later validity checks.
+    conditions: Applicability,
+    /// The resolved contract record's own applicability.
+    validity: Applicability,
+}
+
+impl Selection {
+    /// Re-checks only the premises that can change after admission. The registry is
+    /// an immutable snapshot and the contract identity is fixed at materialization,
+    /// so a full re-resolution would answer the same question from the same data.
+    pub(super) fn still_valid(&self, now: Timestamp) -> bool {
+        self.conditions.is_valid_at(&now) && self.validity.is_valid_at(&now)
+    }
 }
 
 impl Selector {
@@ -127,10 +141,21 @@ impl Selector {
         if !streaming {
             return Err(EvidenceError::Unknown);
         }
+        let validity = registry
+            .contracts()
+            .get(&contract.contract)
+            .ok_or(EvidenceError::Binding)?
+            .applicability
+            .clone();
+        if !validity.is_valid_at(&now) {
+            return Err(EvidenceError::NotApplicable);
+        }
         Ok(Selection {
             contract,
             provider: offering.provider.clone(),
             scope,
+            conditions: self.conditions.clone(),
+            validity,
         })
     }
 }

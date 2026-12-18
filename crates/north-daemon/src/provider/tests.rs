@@ -119,6 +119,10 @@ fn authentication_mechanisms_are_admitted_or_rejected_explicitly() -> Result<(),
             r#"{"scheme":"header","name":"x-api-key"},"credential_env":"OPENAI_API_KEY""#,
             true,
         ),
+        (
+            r#"{"scheme":"header","name":"Ocp-Apim-Subscription-Key"},"credential_env":"OPENAI_API_KEY""#,
+            true,
+        ),
         (r#"{"scheme":"none"}"#, true),
     ];
     for (auth, accepted) in supported {
@@ -128,7 +132,6 @@ fn authentication_mechanisms_are_admitted_or_rejected_explicitly() -> Result<(),
     let rejected = [
         r#"{"scheme":"query","name":"key"},"credential_env":"OPENAI_API_KEY""#,
         r#"{"scheme":"aws_sig_v4","service":"bedrock","region":"us-east-1"},"credential_env":"OPENAI_API_KEY""#,
-        r#"{"scheme":"header","name":"x-forwarded-host"},"credential_env":"OPENAI_API_KEY""#,
     ];
     for auth in rejected {
         let document = format!("{{{base},\"authentication\":{auth}}}");
@@ -319,5 +322,46 @@ fn service_base_and_route_compose_without_losing_prefixes() -> Result<(), Box<dy
             "{base}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_grant_rejects_uncovered_request_fields_before_transport() -> Result<(), Box<dyn Error>>
+{
+    let captured = Arc::new(Mutex::new(None));
+    let transport = Arc::new(Capture(captured.clone()));
+    let profile = VendorProfile::builder()
+        .preset(presets::chat()?)
+        .base_url("http://127.0.0.1:1/")
+        .auth(AuthScheme::bearer("fixture-only"))
+        .build()?;
+    let binding = ServiceBinding::builder(profile)
+        .transport(transport)
+        .build()?
+        .bind_model("demo")?;
+    let capabilities = GenerationCapabilities::builder()
+        .input(Modality::Text)
+        .output(Modality::Text)
+        .build()?;
+    let model = super::granted::Granted(Arc::new(OpenAiChat::new(binding, capabilities)?));
+    let fresh = |model: &super::granted::Granted| {
+        ModelRequest::new(model.reference().clone(), vec![Message::user("hi")])
+    };
+    let mut cached = fresh(&model);
+    cached.cache_boundaries = vec![1];
+    assert!(model.stream(cached).await.is_err());
+    assert!(captured.lock().expect("capture lock").is_none());
+    let mut extended = fresh(&model);
+    extended.extensions.insert(
+        norte::VendorExtensionKey::new(
+            norte::WireFamily::new(norte::openai::WIRE_CHAT)?,
+            "extra.body",
+        )?,
+        serde_json::from_str(r#"{"x":1}"#)?,
+    );
+    assert!(model.stream(extended).await.is_err());
+    assert!(captured.lock().expect("capture lock").is_none());
+    let _ = model.stream(fresh(&model)).await;
+    assert!(captured.lock().expect("capture lock").is_some());
     Ok(())
 }

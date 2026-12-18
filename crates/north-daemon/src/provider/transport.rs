@@ -1,32 +1,50 @@
 //! Last check before the one authorized transport handoff. Never parse or rebuild a request.
 
-use super::evidence::{Selector, current};
-use icr::{Registry, ResolvedContract};
+use super::evidence::{Selection, current};
 use norte::http::{HttpMethod, HttpRequest, HttpTransport, port::TransportFuture};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use url::Url;
 
 pub(super) struct Egress {
-    pub(super) registry: Arc<Registry>,
-    pub(super) selection: Selector,
-    pub(super) materialized: Box<ResolvedContract>,
-    pub(super) url: Url,
-    pub(super) transport: Arc<dyn HttpTransport>,
+    selection: Selection,
+    url: Url,
+    transport: Arc<dyn HttpTransport>,
+    /// Latest time observed for this binding; a clock that moves backwards fails closed.
+    observed: Mutex<Option<jiff::Timestamp>>,
+}
+
+impl Egress {
+    pub(super) fn new(selection: Selection, url: Url, transport: Arc<dyn HttpTransport>) -> Self {
+        Self {
+            selection,
+            url,
+            transport,
+            observed: Mutex::new(None),
+        }
+    }
+
+    /// Scope, evidence and clock are properties of THIS new effect: not of an
+    /// earlier admission, a receipt lookup, or a stream observation.
+    fn eligible(&self) -> bool {
+        let Ok(now) = current() else {
+            return false;
+        };
+        let Ok(mut observed) = self.observed.lock() else {
+            return false;
+        };
+        if observed.as_ref().is_some_and(|last| now < *last) {
+            return false;
+        }
+        *observed = Some(now);
+        self.selection.still_valid(now)
+    }
 }
 
 impl HttpTransport for Egress {
     fn send(&self, request: HttpRequest) -> TransportFuture<'_> {
         Box::pin(async move {
-            // Scope and time are properties of THIS new effect: not of an
-            // earlier admission, a receipt lookup, or a stream observation.
-            let eligible = request.method == HttpMethod::Post
-                && request.url() == &self.url
-                && current().is_ok_and(|now| {
-                    self.selection
-                        .resolve(&self.registry, now)
-                        .is_ok_and(|current| current.contract == self.materialized)
-                });
-            if !eligible {
+            let addressed = request.method == HttpMethod::Post && request.url() == &self.url;
+            if !addressed || !self.eligible() {
                 return Err(norte::Error::InvalidInput(
                     "runtime deployment is not eligible for this request".into(),
                 ));

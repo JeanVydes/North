@@ -45,12 +45,13 @@ impl Deployment {
         Ok(destination)
     }
 
+    /// The host admits the mechanisms it can materialize and rejects the rest.
+    /// Header names are the service contract's, not a naming convention here:
+    /// Norte validates the name when the request is built.
     fn check_scheme(&self) -> Result<(), ProviderError> {
         match (&self.authentication, &self.credential_env) {
-            (AuthRequirement::None, None) | (AuthRequirement::Bearer, Some(_)) => Ok(()),
-            (AuthRequirement::Header { name }, Some(_)) if credential_header(name.as_str()) => {
-                Ok(())
-            }
+            (AuthRequirement::None, None)
+            | (AuthRequirement::Bearer | AuthRequirement::Header { .. }, Some(_)) => Ok(()),
             (AuthRequirement::Bearer | AuthRequirement::Header { .. }, None)
             | (AuthRequirement::None, Some(_)) => Err(ProviderError::Configuration),
             _ => Err(ProviderError::Authentication),
@@ -86,15 +87,6 @@ impl Deployment {
 /// The same service may be written with or without a trailing slash.
 fn same_service(evidenced: &Url, committed: &Url) -> bool {
     evidenced.as_str().trim_end_matches('/') == committed.as_str().trim_end_matches('/')
-}
-
-/// Restrict this host's credential headers to key/token slots, not routing or framing fields.
-fn credential_header(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    name == "api-key"
-        || (name.starts_with("x-")
-            && !name.starts_with("x-forwarded-")
-            && (name.ends_with("-api-key") || name.ends_with("-auth-token")))
 }
 
 fn scope<'de, D: Deserializer<'de>>(decoder: D) -> Result<ScopeId, D::Error> {

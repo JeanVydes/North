@@ -276,22 +276,43 @@ fn locked_registry_controls_real_daemon_before_serving() -> Result<(), Box<dyn E
     Ok(())
 }
 
-#[test]
-fn one_composition_serves_many_providers_models_wires_and_deployments() -> Result<(), Box<dyn Error>>
-{
+fn private_directory() -> Result<(tempfile::TempDir, PathBuf), Box<dyn Error>> {
     use std::os::unix::fs::PermissionsExt;
     let temp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(std::env::var_os("HOME").ok_or("private home required")?)?;
     let directory = temp.path().canonicalize()?;
+    Ok((temp, directory))
+}
+
+fn locked_dataset() -> Result<(String, String), Box<dyn Error>> {
     let registry = registry_path()?;
     let data = Registry::load(&registry)?;
     let version = RegistrySchemaVersion::new(RegistrySchemaVersion::CURRENT)?;
     let digest = publication::generate(&data, version, None)?
         .manifest
         .dataset_digest;
-    let registry = serde_json::to_string(&registry)?;
-    let digest = serde_json::to_string(&digest)?;
+    Ok((
+        serde_json::to_string(&registry)?,
+        serde_json::to_string(&digest)?,
+    ))
+}
+
+/// Writes the shared document selecting `binding` and returns its path.
+fn select(document: &str, directory: &Path, binding: &str) -> Result<PathBuf, Box<dyn Error>> {
+    let settings = directory.join(format!("{binding}.toml"));
+    fs::write(
+        &settings,
+        document.replace("binding = \"chat\"", &format!("binding = \"{binding}\"")),
+    )?;
+    Ok(settings)
+}
+
+#[test]
+fn one_composition_serves_many_providers_models_wires_and_deployments() -> Result<(), Box<dyn Error>>
+{
+    let (_temp, directory) = private_directory()?;
+    let (registry, digest) = locked_dataset()?;
     let settings = directory.join("many.toml");
     fs::write(
         &settings,
@@ -352,21 +373,43 @@ deployment = "openai-bearer"
 offering = "openai/gpt-6.2-astra"
 surface = "openai/chat-completions"
 deployment = "openai-bearer"
+[provider.deployments.absent]
+service = "https://api.openai.com/v1"
+proxy = "http://127.0.0.1:4/v1"
+authority = "lane-d"
+authentication = {{ scheme = "bearer" }}
+credential_env = "ABSENT_API_KEY"
+[provider.bindings.broken]
+offering = "openai/gpt-6.3-astra"
+surface = "openai/chat-completions"
+deployment = "absent"
 "#
         ),
     )?;
-    let (mut daemon, first) = launch(&settings)?;
-    assert!(first.starts_with("northd: ready http://"), "{first}");
-    assert!(daemon.0.try_wait()?.is_none());
-    let missing = directory.join("missing.toml");
-    fs::write(
-        &missing,
-        fs::read_to_string(&settings)?.replace("binding = \"chat\"", "binding = \"absent\""),
-    )?;
-    let (mut rejected, first) = launch(&missing)?;
-    assert!(
-        first.contains("provider deployment does not match its grant"),
-        "{first}"
-    );
-    rejected.wait_failed()
+    let document = fs::read_to_string(&settings)?;
+    // Each configured alias is a complete composition on its own; an
+    // unselected binding is not resolved.
+    for binding in [
+        "chat",
+        "chat-via-header",
+        "chat-on-subq",
+        "responses",
+        "second-model",
+    ] {
+        let (mut daemon, first) = launch(&select(&document, &directory, binding)?)?;
+        assert!(
+            first.starts_with("northd: ready http://"),
+            "{binding}: {first}"
+        );
+        assert!(daemon.0.try_wait()?.is_none());
+    }
+    for (binding, reason) in [
+        ("broken", "provider credential unavailable"),
+        ("absent", "provider deployment does not match its grant"),
+    ] {
+        let (mut rejected, first) = launch(&select(&document, &directory, binding)?)?;
+        assert!(first.contains(reason), "{binding}: {first}");
+        rejected.wait_failed()?;
+    }
+    Ok(())
 }
