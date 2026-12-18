@@ -154,12 +154,17 @@ fn apply_facts(
             //   wire contract remains the enforcement point (default effort,
             //   thinking threshold, token bounds beyond the context ceiling,
             //   schema placement, cache key order);
-            // - request validation and continuity, owned by the adapter's request
-            //   preparation and continuity adapters (incompatible parameters,
-            //   function requirements, prior thinking, continuation, signature
-            //   replay, stream usage decoding);
             // - the remaining feature flags describe request policies (cache keys,
             //   file downloads, refusal shape) that no capability field owns.
+            // Facts with executable consequences that this composition cannot prove
+            // are rejected when established (not silently ignored).
+            OperationFact::PriorThinking { .. }
+            | OperationFact::FunctionRequirement { .. }
+            | OperationFact::Incompatible { .. }
+            | OperationFact::Continuation { .. }
+            | OperationFact::SignatureReplay { .. } => {
+                return Err(EvidenceError::Unsupported.into());
+            }
             OperationFact::BatchOutputTokens { .. }
             | OperationFact::EmbeddingDimensions { .. }
             | OperationFact::EmbeddingInputs { .. }
@@ -174,11 +179,6 @@ fn apply_facts(
             | OperationFact::SegmentTokens { .. }
             | OperationFact::DefaultEffort { .. }
             | OperationFact::ThinkingPolicy { .. }
-            | OperationFact::PriorThinking { .. }
-            | OperationFact::FunctionRequirement { .. }
-            | OperationFact::Incompatible { .. }
-            | OperationFact::Continuation { .. }
-            | OperationFact::SignatureReplay { .. }
             | OperationFact::StreamUsage { .. }
             | OperationFact::SchemaPlacement { .. }
             | OperationFact::CacheKeyOrder { .. }
