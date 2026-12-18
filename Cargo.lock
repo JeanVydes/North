@@ -1446,7 +1446,6 @@ dependencies = [
  "raep-client",
  "raep-net",
  "raep-types",
- "serde",
  "serde_json",
  "thiserror",
  "tokio",
