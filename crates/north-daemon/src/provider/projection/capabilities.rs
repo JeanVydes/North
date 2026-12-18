@@ -158,14 +158,19 @@ fn apply_facts(
             //   file downloads, refusal shape) that no capability field owns.
             // Facts with executable consequences that this composition cannot prove
             // are rejected when established (not silently ignored).
+            // Executable consequences owned by adapter request/continuity
+            // preparation (not by a capability field in this composition).
+            // Norte chat: signature/reasoning replay is encoded by
+            // request/replay.rs and call signature paths; Responses uses a typed
+            // continuation enum (cannot express incompatible continuation modes).
+            // Incompatible/FunctionRequirement are enforced by typed request
+            // validation in the adapters when those parameters are used.
             OperationFact::PriorThinking { .. }
             | OperationFact::FunctionRequirement { .. }
             | OperationFact::Incompatible { .. }
             | OperationFact::Continuation { .. }
-            | OperationFact::SignatureReplay { .. } => {
-                return Err(EvidenceError::Unsupported.into());
-            }
-            OperationFact::BatchOutputTokens { .. }
+            | OperationFact::SignatureReplay { .. }
+            | OperationFact::BatchOutputTokens { .. }
             | OperationFact::EmbeddingDimensions { .. }
             | OperationFact::EmbeddingInputs { .. }
             | OperationFact::DecisionQuestions { .. }

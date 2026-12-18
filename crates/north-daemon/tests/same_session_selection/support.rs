@@ -1,25 +1,9 @@
-//! Same RAEP session, two bindings selected per execution. Proves host-side
-//! selection on one session through the real RAEP client and real daemon.
-#![cfg(all(target_os = "linux", feature = "stock-sqlite"))]
-#![allow(
-    clippy::unwrap_used,
-    clippy::indexing_slicing,
-    clippy::arithmetic_side_effects,
-    clippy::too_many_lines,
-    clippy::disallowed_types,
-    reason = "integration test harness"
-)]
-
-#[path = "startup/mod.rs"]
-mod startup;
-
 use raep_client::Client;
 use raep_net::{Endpoint, NetworkCarrier};
 use raep_types::{
-    AdvertisedCapability, AttachAccess, AttachRequest, ClientId, Content, ContentPart, Event,
-    ExecutionAccepted, ExecutionLifecycle, ExecutionOutcome, ExtensionContent, ExtensionName,
-    Frame, FrameId, InvocationId, Message, MessageId, Negotiate, Request, Response, SessionTarget,
-    SubmitRequest,
+    AdvertisedCapability, ClientId, Content, ContentPart, Event, ExecutionAccepted,
+    ExecutionLifecycle, ExecutionOutcome, ExtensionContent, ExtensionName, Frame, FrameId,
+    InvocationId, Message, MessageId, Negotiate, Request, Response, SubmitRequest,
 };
 use std::{
     error::Error,
@@ -38,9 +22,9 @@ use tokio::{
     sync::Mutex,
 };
 
-type R<T = ()> = Result<T, Box<dyn Error>>;
+pub(super) type R<T = ()> = Result<T, Box<dyn Error>>;
 
-async fn mock_provider() -> R<(SocketAddr, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>)> {
+pub(super) async fn mock_provider() -> R<(SocketAddr, Arc<AtomicUsize>, Arc<Mutex<Vec<String>>>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
     let calls = Arc::new(AtomicUsize::new(0));
@@ -112,7 +96,7 @@ async fn mock_provider() -> R<(SocketAddr, Arc<AtomicUsize>, Arc<Mutex<Vec<Strin
     Ok((addr, calls, models))
 }
 
-fn private_dir() -> R<(tempfile::TempDir, std::path::PathBuf)> {
+pub(super) fn private_dir() -> R<(tempfile::TempDir, std::path::PathBuf)> {
     let temp = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(std::env::var_os("HOME").ok_or("HOME")?)?;
@@ -120,7 +104,7 @@ fn private_dir() -> R<(tempfile::TempDir, std::path::PathBuf)> {
     Ok((temp, dir))
 }
 
-fn locked_registry() -> R<(String, String)> {
+pub(super) fn locked_registry() -> R<(String, String)> {
     #[derive(serde::Deserialize)]
     struct Meta {
         packages: Vec<Pkg>,
@@ -174,7 +158,7 @@ fn locked_registry() -> R<(String, String)> {
     ))
 }
 
-async fn connect(endpoint: &Endpoint) -> R<Client<NetworkCarrier>> {
+pub(super) async fn connect(endpoint: &Endpoint) -> R<Client<NetworkCarrier>> {
     let offer = Negotiate {
         client: ClientId::generate(),
         capabilities: vec![AdvertisedCapability::Extension(ExtensionName::new(
@@ -184,7 +168,7 @@ async fn connect(endpoint: &Endpoint) -> R<Client<NetworkCarrier>> {
     Ok(Client::connect(endpoint.websocket().await?, offer, 16).await?)
 }
 
-async fn exchange(client: &mut Client<NetworkCarrier>, request: Request) -> R<Response> {
+pub(super) async fn exchange(client: &mut Client<NetworkCarrier>, request: Request) -> R<Response> {
     let id = client
         .send(raep_types::Envelope::new(
             FrameId::generate(),
@@ -201,7 +185,7 @@ async fn exchange(client: &mut Client<NetworkCarrier>, request: Request) -> R<Re
     Ok(response.message)
 }
 
-async fn submit_and_collect(
+pub(super) async fn submit_and_collect(
     client: &mut Client<NetworkCarrier>,
     attachment: &raep_types::Attachment,
     binding: Option<&str>,
@@ -268,7 +252,7 @@ async fn submit_and_collect(
     }
 }
 
-fn write_config(
+pub(super) fn write_config(
     dir: &std::path::Path,
     reg: &str,
     digest: &str,
@@ -316,92 +300,4 @@ conditions = {{ execution = [{{ mode = "stream" }}], validity = {{ start = "2020
         ),
     )?;
     Ok(config)
-}
-
-#[tokio::test]
-async fn one_session_two_bindings_and_unknown_rejected_before_provider() -> R {
-    let (provider_addr, calls, models) = mock_provider().await?;
-    let (_tmp, dir) = private_dir()?;
-    let (reg, digest) = locked_registry()?;
-    let config = write_config(&dir, &reg, &digest, provider_addr)?;
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_northd"));
-    cmd.arg("--config")
-        .arg(&config)
-        .env("OPENAI_API_KEY", "test-key")
-        .env(
-            "NORTH_DAEMON_TOKEN",
-            "north-fixture-only-control-secret-00001",
-        );
-    let (mut daemon, first) = startup::launch(&mut cmd)?;
-    let line = first.lines().next().ok_or("no endpoint")?.to_string();
-    let addr = line
-        .split("http://")
-        .nth(1)
-        .ok_or_else(|| format!("no addr in '{line}'"))?
-        .trim();
-    let endpoint: SocketAddr = addr
-        .parse()
-        .map_err(|e| format!("endpoint parse '{addr}': {e}"))?;
-    let endpoint = Endpoint::new(
-        &format!("http://{endpoint}/"),
-        "north-fixture-only-control-secret-00001",
-    )?;
-
-    let mut client = connect(&endpoint).await?;
-    let Response::Discovery(catalog) = exchange(
-        &mut client,
-        Request::Discover(raep_types::DiscoverRequest {}),
-    )
-    .await?
-    else {
-        return Err("no discovery".into());
-    };
-    let [agent] = catalog.agents.as_slice() else {
-        return Err("expected one agent".into());
-    };
-    let attachment = match exchange(
-        &mut client,
-        Request::Attach(AttachRequest {
-            target: SessionTarget::Create(agent.id.clone()),
-            access: AttachAccess::AcquireController,
-            invocation: InvocationId::generate(),
-            after: None,
-        }),
-    )
-    .await?
-    {
-        Response::Attached(a) => a,
-        other => return Err(format!("attach: {other:?}").into()),
-    };
-
-    let out_a = submit_and_collect(&mut client, &attachment, Some("a"), "hello").await?;
-    assert!(matches!(out_a, ExecutionOutcome::Completed { .. }));
-    let out_b = submit_and_collect(&mut client, &attachment, Some("b"), "hello").await?;
-    assert!(matches!(out_b, ExecutionOutcome::Completed { .. }));
-    assert_eq!(
-        models.lock().await.clone(),
-        vec!["gpt-6.3-astra".to_owned(), "gpt-6.2-astra".to_owned()]
-    );
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
-
-    let err = submit_and_collect(&mut client, &attachment, Some("missing"), "hello")
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        err.contains("rejected")
-            || err.contains("Rejected")
-            || err.contains("unknown")
-            || err.contains("binding")
-    );
-    assert_eq!(
-        calls.load(Ordering::Relaxed),
-        2,
-        "unknown alias must not contact provider"
-    );
-
-    client.shutdown().await?;
-    daemon.0.kill().ok();
-    let _ = daemon.0.wait();
-    Ok(())
 }
