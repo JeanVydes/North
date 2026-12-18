@@ -6,8 +6,9 @@
 )]
 use super::*;
 
-/// Complete the resolved evidence with authorized operator declarations:
-/// absent properties may be filled, a different value is a contradiction.
+/// Resolve the effective configuration from the selected evidence and the
+/// operator declaration: explicit operator properties take precedence, omitted
+/// ones keep ICR knowledge, and both omitted stays unknown.
 pub(super) fn reconcile(
     selected: &Selection,
     adapter: Adapter,
@@ -16,38 +17,51 @@ pub(super) fn reconcile(
     let (caps, quirks) = match &selected.origin {
         Origin::Registry {
             contract, declared, ..
-        } => {
+        } if selected.registry_identity_applies()? => {
             let (caps, quirks, negatives) =
                 projection::project(contract, &selected.scope, adapter, now)?;
             let caps = match declared
-                .as_ref()
+                .as_deref()
                 .and_then(|value| value.capabilities.as_ref())
             {
                 Some(declared_caps) => merge_caps(&caps, declared_caps, &negatives)?,
                 None => caps,
             };
-            let quirks = match declared {
-                Some(declared) => merge_quirks(quirks, &declared.quirks)?,
-                None => quirks,
-            };
+            let empty = Quirks::new();
+            let declared_quirks = declared
+                .as_ref()
+                .map_or(&empty, |declared| &declared.quirks);
+            let quirks = merge_quirks(quirks, declared_quirks)?;
             // Declared quirks join after the facts check inside projection, so
             // re-validate the merged set against established generation facts.
-            projection::validate_against_facts(&quirks, contract)?;
+            projection::validate_against_facts(&quirks, contract, declared_quirks)?;
             (caps, quirks)
         }
-        Origin::Declared(declared) => (
-            declared
-                .capabilities
-                .clone()
-                .ok_or(EvidenceError::Unknown)?,
-            declared.quirks.clone(),
-        ),
+        // The operator replaced the identity the contract described, so its
+        // evidence no longer applies to the effective service.
+        Origin::Registry { declared, .. } => custom_only(declared.as_deref())?,
+        Origin::Declared(declared) => custom_only(Some(declared))?,
     };
     require_text(&caps)?;
     if quirks.iter().any(|value| !adapter.supports(value)) {
         return Err(EvidenceError::Unsupported.into());
     }
     Ok((caps, quirks))
+}
+
+/// A fully custom declaration: no ICR evidence is applicable, so every
+/// required property must come from the operator.
+fn custom_only(
+    declared: Option<&super::evidence::Declared>,
+) -> Result<(GenerationCapabilities, Quirks), EvidenceError> {
+    let declared = declared.ok_or(EvidenceError::Unknown)?;
+    Ok((
+        declared
+            .capabilities
+            .clone()
+            .ok_or(EvidenceError::Unknown)?,
+        declared.quirks.clone(),
+    ))
 }
 
 /// This host's generation profile is text I/O; a composition without established
@@ -210,45 +224,36 @@ fn fill_option<T: PartialEq + Copy>(
     }
 }
 
-/// One quirk per semantic category: an operator may add a category the
-/// evidence does not assert, never a second value for the same one.
-fn merge_quirks(mut asserted: Quirks, declared: &Quirks) -> Result<Quirks, EvidenceError> {
+/// One quirk per semantic category: an explicitly declared quirk replaces the
+/// evidenced one of the same category. Declaring the effective behavior of a
+/// category is how an operator states that a deviation does not apply.
+fn merge_quirks(evidenced: Quirks, declared: &Quirks) -> Result<Quirks, EvidenceError> {
+    let mut effective = evidenced;
     for quirk in declared {
         let category = icr::records::quirk_category(quirk).ok_or(EvidenceError::Unsupported)?;
-        match asserted
-            .iter()
-            .find(|other| icr::records::quirk_category(other) == Some(category))
-        {
-            Some(existing) if existing != quirk => return Err(EvidenceError::Disputed),
-            Some(_) => {}
-            None => {
-                asserted.insert(quirk.clone());
-            }
-        }
+        effective.retain(|other| icr::records::quirk_category(other) != Some(category));
+        effective.insert(quirk.clone());
     }
-    Ok(asserted)
+    Ok(effective)
 }
 
 pub(super) fn effective_route(selected: &Selection) -> Result<String, EvidenceError> {
     match &selected.origin {
         Origin::Registry {
             contract, declared, ..
-        } => match known(&contract.route)? {
-            Some(route) => {
-                if declared
-                    .as_ref()
-                    .and_then(|declared| declared.route.as_ref())
-                    .is_some_and(|declared| declared != route)
-                {
-                    return Err(EvidenceError::Disputed);
-                }
-                Ok(route.clone())
-            }
-            None => declared
-                .as_ref()
+        } => {
+            // An explicit operator route wins even when ICR route knowledge is
+            // disputed; without one, disputed evidence stays an error.
+            if let Some(route) = declared
+                .as_deref()
                 .and_then(|declared| declared.route.clone())
-                .ok_or(EvidenceError::Unknown),
-        },
+            {
+                return Ok(route);
+            }
+            known(&contract.route)?
+                .cloned()
+                .ok_or(EvidenceError::Unknown)
+        }
         Origin::Declared(declared) => declared.route.clone().ok_or(EvidenceError::Unknown),
     }
 }

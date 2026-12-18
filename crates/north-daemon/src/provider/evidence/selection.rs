@@ -7,8 +7,8 @@ use norte::{GenerationCapabilities, ModelId, ProviderId, WireFamily, http::Quirk
 use serde::{Deserialize, Serialize};
 
 /// What the operator states about a service. Each field is a property the
-/// operator can establish; with ICR coordinates present they may only complete
-/// what the registry leaves unknown, never contradict it.
+/// operator can establish explicitly: an explicit value takes precedence over
+/// the corresponding ICR knowledge, and an omitted property uses it.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Declared {
@@ -45,10 +45,10 @@ pub(crate) enum Origin {
     Registry {
         contract: Box<ResolvedContract>,
         provider: ProviderId,
-        /// Operator declarations that may complete properties ICR leaves unknown.
+        /// Operator declarations that may override or complete properties.
         declared: Option<Box<Declared>>,
     },
-    /// The operator declared them for a service absent from the registry.
+    /// The operator declared them without ICR coordinates.
     Declared(Box<Declared>),
 }
 
@@ -68,24 +68,44 @@ impl Selection {
         self.stable.is_none_or(|until| now < until)
     }
 
-    /// Per-property precedence: ICR establishes the value, an operator
-    /// declaration may complete it only when absent, and a different value is
-    /// a contradiction rather than an override.
+    /// Whether the resolved contract still describes the service being executed.
+    ///
+    /// An operator override of provider, wire or model replaces that identity,
+    /// so the contract's capabilities, quirks and base URL stop being evidence
+    /// for the effective service. Equal coordinates do not prove identity, but
+    /// an explicit different value proves it is no longer applicable.
+    pub(crate) fn registry_identity_applies(&self) -> Result<bool, EvidenceError> {
+        let Origin::Registry {
+            contract,
+            provider,
+            declared,
+        } = &self.origin
+        else {
+            return Ok(false);
+        };
+        let declared = declared.as_deref();
+        Ok(declared
+            .and_then(Declared::provider)
+            .is_none_or(|value| value == provider)
+            && declared
+                .and_then(Declared::wire)
+                .is_none_or(|value| value == &contract.wire)
+            && declared
+                .and_then(Declared::model)
+                .is_none_or(|value| value == &contract.model_id))
+    }
+
+    /// Per-property precedence: an explicit operator value wins over ICR; an
+    /// omitted property keeps the ICR knowledge; both omitted stays unknown.
     pub(crate) fn provider(&self) -> Result<&ProviderId, EvidenceError> {
         match &self.origin {
             Origin::Registry {
                 provider, declared, ..
-            } => {
-                if declared
-                    .as_ref()
-                    .and_then(|declared| declared.provider.as_ref())
-                    .is_some_and(|declared| declared != provider)
-                {
-                    return Err(EvidenceError::Disputed);
-                }
-                Ok(provider)
-            }
-            Origin::Declared(declared) => declared.provider.as_ref().ok_or(EvidenceError::Unknown),
+            } => Ok(declared
+                .as_deref()
+                .and_then(Declared::provider)
+                .unwrap_or(provider)),
+            Origin::Declared(declared) => declared.provider().ok_or(EvidenceError::Unknown),
         }
     }
 
@@ -93,17 +113,11 @@ impl Selection {
         match &self.origin {
             Origin::Registry {
                 contract, declared, ..
-            } => {
-                if declared
-                    .as_ref()
-                    .and_then(|declared| declared.wire.as_ref())
-                    .is_some_and(|declared| declared != &contract.wire)
-                {
-                    return Err(EvidenceError::Disputed);
-                }
-                Ok(&contract.wire)
-            }
-            Origin::Declared(declared) => declared.wire.as_ref().ok_or(EvidenceError::Unknown),
+            } => Ok(declared
+                .as_deref()
+                .and_then(Declared::wire)
+                .unwrap_or(&contract.wire)),
+            Origin::Declared(declared) => declared.wire().ok_or(EvidenceError::Unknown),
         }
     }
 
@@ -111,17 +125,11 @@ impl Selection {
         match &self.origin {
             Origin::Registry {
                 contract, declared, ..
-            } => {
-                if declared
-                    .as_ref()
-                    .and_then(|declared| declared.model.as_ref())
-                    .is_some_and(|declared| declared != &contract.model_id)
-                {
-                    return Err(EvidenceError::Disputed);
-                }
-                Ok(&contract.model_id)
-            }
-            Origin::Declared(declared) => declared.model.as_ref().ok_or(EvidenceError::Unknown),
+            } => Ok(declared
+                .as_deref()
+                .and_then(Declared::model)
+                .unwrap_or(&contract.model_id)),
+            Origin::Declared(declared) => declared.model().ok_or(EvidenceError::Unknown),
         }
     }
 }

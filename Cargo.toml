@@ -11,9 +11,9 @@ publish = false
 [workspace.dependencies]
 north-runtime = { path = "crates/north-runtime", version = "=0.1.0" }
 north-selection = { path = "crates/north-selection", version = "=0.1.0" }
-norte = { git = "https://github.com/JeanVydes/Norte", rev = "808f6ce4e3767259b031ca9200b564d20ee5d5bb", version = "=0.1.0", default-features = false, features = ["openai"] }
-norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "808f6ce4e3767259b031ca9200b564d20ee5d5bb", version = "=0.1.0", default-features = false }
-icr = { git = "https://github.com/JeanVydes/ICR", rev = "bb76fbb1994ba5b5e63043b4ae641c0822264c1e", version = "=0.1.0" }
+norte = { git = "https://github.com/JeanVydes/Norte", rev = "4b07d234d659c553d3462dc07d9ea4e8fe7847cf", version = "=0.1.0", default-features = false, features = ["openai"] }
+norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "4b07d234d659c553d3462dc07d9ea4e8fe7847cf", version = "=0.1.0", default-features = false }
+icr = { git = "https://github.com/JeanVydes/ICR", rev = "2025774ddb6324974f915445fddb4c847d7fef48", version = "=0.1.0" }
 raep-client = { git = "https://github.com/JeanVydes/RAEP", rev = "d91a7857bf7b2bbcf31fea8344ac5a474fe4b8c6", version = "=0.2.0" }
 raep-http = { git = "https://github.com/JeanVydes/RAEP", rev = "d91a7857bf7b2bbcf31fea8344ac5a474fe4b8c6", version = "=0.2.0" }
 raep-net = { git = "https://github.com/JeanVydes/RAEP", rev = "d91a7857bf7b2bbcf31fea8344ac5a474fe4b8c6", version = "=0.2.0" }

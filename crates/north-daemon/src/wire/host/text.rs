@@ -10,15 +10,15 @@ use super::*;
 /// rest selectable per execution through the inference selection part.
 pub(crate) struct TextServices {
     pub(crate) descriptor: AgentDescriptor,
-    pub(super) default: String,
-    pub(super) bindings: BTreeMap<String, BoundModel>,
+    pub(super) default: north_selection::BindingAlias,
+    pub(super) bindings: BTreeMap<north_selection::BindingAlias, BoundModel>,
 }
 
 impl TextServices {
     pub(crate) fn new(
         descriptor: AgentDescriptor,
-        default: String,
-        bindings: BTreeMap<String, BoundModel>,
+        default: north_selection::BindingAlias,
+        bindings: BTreeMap<north_selection::BindingAlias, BoundModel>,
     ) -> Self {
         Self {
             descriptor,
@@ -28,7 +28,10 @@ impl TextServices {
     }
 
     /// The installed binding for an explicit selection, or the default one.
-    pub(super) fn model(&self, selected: Option<&str>) -> Result<&BoundModel, RuntimeError> {
+    pub(super) fn model(
+        &self,
+        selected: Option<&north_selection::BindingAlias>,
+    ) -> Result<&BoundModel, RuntimeError> {
         self.bindings
             .get(selected.unwrap_or(&self.default))
             .ok_or(RuntimeError::NotFound)
@@ -39,7 +42,7 @@ impl TextServices {
 /// operation content. Anything else is not a request this host serves.
 pub(super) fn inference_content(
     content: &[ContentPart],
-) -> Result<(String, Option<String>), RuntimeError> {
+) -> Result<(String, Option<north_selection::BindingAlias>), RuntimeError> {
     let mut prompt = None;
     let mut selected = None;
     for part in content {
@@ -53,9 +56,6 @@ pub(super) fn inference_content(
                 }
                 let choice = north_selection::Selection::deserialize(extension.payload.clone())
                     .map_err(|_| RuntimeError::Unsupported)?;
-                if choice.binding.is_empty() {
-                    return Err(RuntimeError::Unsupported);
-                }
                 selected = Some(choice.binding);
             }
             _ => return Err(RuntimeError::Unsupported),

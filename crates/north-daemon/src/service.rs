@@ -112,9 +112,6 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         (None, None) => Ok(None),
         (Some(config), Some(text)) => {
             let bindings = config.open()?;
-            if !bindings.contains_key(&text.binding) {
-                return Err(ProviderError::Deployment);
-            }
             Ok(Some(wire::TextServices::new(
                 text.descriptor,
                 text.binding,

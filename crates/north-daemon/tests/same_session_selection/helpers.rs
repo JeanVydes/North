@@ -104,9 +104,8 @@ pub(super) async fn submit_and_collect(
 ) -> R<ExecutionOutcome> {
     let mut parts = vec![ContentPart::Text(text.into())];
     if let Some(alias) = binding {
-        let encoded = serde_json::to_string(&north_selection::Selection {
-            binding: alias.to_owned(),
-        })?;
+        let alias: north_selection::BindingAlias = alias.parse()?;
+        let encoded = serde_json::to_string(&north_selection::Selection { binding: alias })?;
         let payload: serde_json::Value = serde_json::from_str(&encoded)?;
         parts.push(ContentPart::Extension(ExtensionContent {
             name: ExtensionName::new(north_selection::EXTENSION)?,

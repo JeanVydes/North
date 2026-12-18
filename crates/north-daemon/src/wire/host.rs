@@ -217,7 +217,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
             }
             let text = self.text.as_ref().ok_or(RuntimeError::Unsupported)?;
             let (prompt, selected) = inference_content(message.content.as_slice())?;
-            let model = text.model(selected.as_deref())?;
+            let model = text.model(selected.as_ref())?;
             let (key, fingerprint) = identity(ctx, &model.deployment())?;
             let proposal = Submission::new(
                 Some(session_id(session)?),

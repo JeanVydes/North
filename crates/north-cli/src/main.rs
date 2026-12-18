@@ -1,6 +1,7 @@
 //! North's headless client and foreground service launcher.
 mod exchange;
 
+use north_selection::BindingAlias;
 use raep_net::{Endpoint, NetworkError};
 use std::{
     env,
@@ -39,7 +40,7 @@ enum CommandKind {
     Discover,
     Prompt {
         text: String,
-        binding: Option<String>,
+        binding: Option<BindingAlias>,
     },
     Invoke(Box<raep_types::OperationContractId>, String),
 }
@@ -72,15 +73,14 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Error> {
                     binding: None,
                 },
                 [flag, alias, input] if verb == "prompt" && flag == "--binding" => {
+                    let alias = alias
+                        .to_str()
+                        .ok_or(Error::Prompt)?
+                        .parse::<BindingAlias>()
+                        .map_err(|_| Error::Prompt)?;
                     CommandKind::Prompt {
                         text: prompt_text(input)?,
-                        binding: Some(
-                            alias
-                                .to_str()
-                                .filter(|s| !s.is_empty() && s.len() <= 256)
-                                .ok_or(Error::Prompt)?
-                                .to_owned(),
-                        ),
+                        binding: Some(alias),
                     }
                 }
                 [name, version, input] if verb == "invoke" => {

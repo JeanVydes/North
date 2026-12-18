@@ -2,6 +2,7 @@
 
 use std::{collections::VecDeque, num::NonZeroUsize};
 
+use north_selection::BindingAlias;
 use raep_client::{Carrier, MessageAssembler};
 use raep_types::{
     Attachment, Content, ContentPart, Event, ExecutionId, ExecutionOutcome, ExtensionContent,
@@ -17,7 +18,7 @@ pub(super) async fn submit<C: Carrier>(
     client: &mut Client<C>,
     binding: &Attachment,
     text: String,
-    selected: Option<String>,
+    selected: Option<BindingAlias>,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<C::Error>> {
     let mut parts = vec![ContentPart::Text(text)];

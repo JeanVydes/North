@@ -26,3 +26,4 @@ fn deployment(document: &str) -> Result<Deployment, serde_json::Error> {
 mod authority;
 mod composition;
 mod grant;
+mod identity;

@@ -14,13 +14,15 @@ use authority::Deployment;
 use evidence::{EvidenceError, Origin, Selection, Selector, Source, current, established, known};
 use icr::Registry;
 use norte::{
-    GenerationCapabilities, GenerationSupport, InferenceOperation, Modality,
+    GenerationCapabilities, GenerationSupport, InferenceOperation, Modality, ModelId, ProviderId,
+    WireFamily,
     http::{
         HttpClient, HttpTransport, Quirks, ServiceBinding, TransportPolicy, VendorProfile,
         vendor::{PresetRoute, WirePreset},
     },
 };
 use north_runtime::{ScopeId, supervisor::BoundModel};
+use north_selection::BindingAlias;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::{collections::BTreeMap, fmt, sync::Arc};
@@ -36,7 +38,7 @@ pub struct ProviderConfig {
     registry: Source,
     activation_limit: std::num::NonZeroUsize,
     deployments: BTreeMap<String, Deployment>,
-    bindings: BTreeMap<String, Selector>,
+    bindings: BTreeMap<BindingAlias, Selector>,
 }
 
 impl ProviderConfig {
@@ -47,16 +49,21 @@ impl ProviderConfig {
     /// # Errors
     /// Rejects unknown references, invalid projections, conflicting knowledge or an
     /// unavailable credential before yielding any executable port.
-    pub fn open(self) -> Result<BTreeMap<String, BoundModel>, ProviderError> {
+    pub fn open(self) -> Result<BTreeMap<BindingAlias, BoundModel>, ProviderError> {
         let transport: Arc<dyn HttpTransport> =
             Arc::new(HttpClient::with_policy(TransportPolicy::without_retries())?);
         self.open_with(&transport)
     }
 
+    /// Whether this composition installs the given local alias.
+    pub(crate) fn installs(&self, alias: &BindingAlias) -> bool {
+        self.bindings.contains_key(alias)
+    }
+
     fn open_with(
         self,
         transport: &Arc<dyn HttpTransport>,
-    ) -> Result<BTreeMap<String, BoundModel>, ProviderError> {
+    ) -> Result<BTreeMap<BindingAlias, BoundModel>, ProviderError> {
         if self.bindings.is_empty()
             || self.deployments.is_empty()
             || self.bindings.len() > self.activation_limit.get()
@@ -64,8 +71,10 @@ impl ProviderConfig {
         {
             return Err(ProviderError::Configuration);
         }
-        for name in self.deployments.keys().chain(self.bindings.keys()) {
-            ScopeId::new(name).map_err(|_| ProviderError::Configuration)?;
+        // A deployment name is an operator-owned authority label, not a
+        // binding alias; binding aliases are already validated by their type.
+        for name in self.deployments.keys() {
+            ScopeId::new(name.clone()).map_err(|_| ProviderError::Configuration)?;
         }
         let registry = self.registry.open()?;
         self.bindings
@@ -90,7 +99,10 @@ fn materialize(
 ) -> Result<BoundModel, ProviderError> {
     let now = current()?;
     let selected = query.resolve(dataset, now)?;
-    let adapter = Adapter::for_wire(selected.wire()?)?;
+    let provider = selected.provider()?.clone();
+    let wire = selected.wire()?.clone();
+    let model_id = selected.model()?.clone();
+    let adapter = Adapter::for_wire(&wire)?;
     let endpoint = adapter.generation_endpoint();
     let (caps, quirks) = reconcile(&selected, adapter, now)?;
     let route = effective_route(&selected)?;
@@ -100,43 +112,39 @@ fn materialize(
         return Err(EvidenceError::Unsupported.into());
     }
     let base = match &selected.origin {
-        Origin::Registry { contract, .. } => {
+        Origin::Registry { contract, .. } if selected.registry_identity_applies()? => {
             deployment.destination(established(&contract.base_url)?)?
         }
-        Origin::Declared(_) => deployment.destination(deployment.service())?,
+        _ => deployment.destination(deployment.service())?,
     };
     let routes = [PresetRoute::new(
         endpoint,
         &route,
         Some(InferenceOperation::Generation),
     )];
-    let preset = WirePreset::new(
-        selected.provider()?.clone(),
-        selected.wire()?.clone(),
-        base.as_str(),
-        &routes,
-    )?
-    .with_auth_requirement(deployment.authentication.clone());
-    // Include the effective executable semantics, not evidence timestamps/paths,
-    // credential values or the aliases used to locate them.
-    let stamp = fingerprint(&(
-        "north/executable-generation/v2",
-        &selected.origin,
-        base,
-        &route,
-        &deployment.authentication,
-        deployment.authority.as_str(),
-        &query.conditions,
-        &caps,
-        &quirks,
-    ))?;
+    let preset = WirePreset::new(provider.clone(), wire.clone(), base.as_str(), &routes)?
+        .with_auth_requirement(deployment.authentication.clone());
+    // Commit the effective executable identity: what a later execution must
+    // share. Evidence provenance, validity windows, local aliases and
+    // credential values are deliberately outside this commitment.
+    let stamp = fingerprint(&ExecutableIdentity {
+        version: "north/executable-generation/v2",
+        provider: &provider,
+        wire: &wire,
+        model: &model_id,
+        service: base,
+        route: &route,
+        authority: deployment.authority.as_str(),
+        authentication: &deployment.authentication,
+        capabilities: &caps,
+        quirks: &quirks,
+    })?;
     let profile = VendorProfile::builder()
         .preset(preset)
         .quirks(quirks)
         .auth(deployment.credential()?)
         .build()?;
     let url = profile.endpoint(&route)?;
-    let model_id = selected.model()?.clone();
     let guard = transport::Egress::new(selected, now, url, transport);
     let binding = ServiceBinding::builder(profile)
         .transport(Arc::new(guard))
@@ -148,6 +156,23 @@ fn materialize(
         &deployment.cache_grant(),
     );
     Ok(BoundModel::new(Arc::new(granted), stamp))
+}
+
+/// The effective identity of one executable binding, committed by its
+/// fingerprint. Two executions are continuity-compatible only when every
+/// field here matches; provenance is kept outside it.
+#[derive(Serialize)]
+struct ExecutableIdentity<'a> {
+    version: &'static str,
+    provider: &'a ProviderId,
+    wire: &'a WireFamily,
+    model: &'a ModelId,
+    service: &'a Url,
+    route: &'a str,
+    authority: &'a str,
+    authentication: &'a norte::http::AuthRequirement,
+    capabilities: &'a GenerationCapabilities,
+    quirks: &'a Quirks,
 }
 
 fn fingerprint(value: &impl Serialize) -> Result<[u8; 32], ProviderError> {

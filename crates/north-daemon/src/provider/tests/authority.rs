@@ -160,8 +160,8 @@ fn credential_references_are_mandatory_only_for_credentialed_schemes() -> Result
 }
 
 #[test]
-fn declared_only_rejects_a_service_known_by_registry() -> Result<(), Box<dyn Error>> {
-    use super::super::evidence::{EvidenceError, Selector};
+fn declared_only_is_admitted_for_known_and_unknown_services() -> Result<(), Box<dyn Error>> {
+    use super::super::evidence::{Origin, Selector};
     let host = String::from_utf8(
         std::process::Command::new("rustc")
             .arg("-vV")
@@ -206,20 +206,20 @@ fn declared_only_rejects_a_service_known_by_registry() -> Result<(), Box<dyn Err
         .join("registry");
     let registry = icr::Registry::load(&path)?;
 
-    let selector: Selector = serde_json::from_value(serde_json::json!({
+    // Equal coordinates to a registry offering do not prove deployment
+    // identity: a complete custom declaration is admitted on its own.
+    let known: Selector = serde_json::from_value(serde_json::json!({
         "deployment": "upstream",
         "declared": {
             "provider": "openai",
             "wire": "openai.chat",
             "model": "gpt-6.3-astra",
+            "route": "chat/completions",
             "capabilities": {"modalities":{"input":{"text":{}},"output":["text"]}}
         }
     }))?;
-    let err = match selector.resolve(&registry, "2026-06-01T00:00:00Z".parse()?) {
-        Ok(_) => return Err("known declared service must be rejected".into()),
-        Err(err) => err,
-    };
-    assert!(matches!(err, EvidenceError::Disputed));
+    let selection = known.resolve(&registry, "2026-06-01T00:00:00Z".parse()?)?;
+    assert!(matches!(selection.origin, Origin::Declared(_)));
 
     let unknown: Selector = serde_json::from_value(serde_json::json!({
         "deployment": "upstream",
@@ -227,13 +227,11 @@ fn declared_only_rejects_a_service_known_by_registry() -> Result<(), Box<dyn Err
             "provider": "local",
             "wire": "openai.chat",
             "model": "private-model",
+            "route": "chat/completions",
             "capabilities": {"modalities":{"input":{"text":{}},"output":["text"]}}
         }
     }))?;
     let selection = unknown.resolve(&registry, "2026-06-01T00:00:00Z".parse()?)?;
-    assert!(matches!(
-        selection.origin,
-        super::super::evidence::Origin::Declared(_)
-    ));
+    assert!(matches!(selection.origin, Origin::Declared(_)));
     Ok(())
 }

@@ -8,15 +8,14 @@ use super::{
 use icr::{
     ResolvedContract,
     knowledge::Applicability,
-    records::{OperationFact, OutputSupport, effective_for, quirk_category},
+    records::{effective_for, quirk_category},
 };
 use jiff::Timestamp;
 
 mod capabilities;
 use capabilities::capabilities;
 use norte::{
-    CacheMechanism, Feature, GenerationCapabilities, GenerationCapabilitiesBuilder,
-    GenerationSupport, GenerationSupportBuilder, Modality, Reasoning, SupportedParam, ToolKind,
+    CacheMechanism, Feature, GenerationCapabilities, SupportedParam, ToolKind,
     http::{Quirk, Quirks},
 };
 
@@ -39,34 +38,29 @@ pub(super) fn project(
     adapter: Adapter,
     now: Timestamp,
 ) -> Result<(GenerationCapabilities, Quirks, Negatives), ProviderError> {
-    let (caps, negatives) = capabilities(contract)?;
-    Ok((caps, dialect(contract, scope, adapter, now)?, negatives))
+    let (caps, negatives) = capabilities(contract, adapter)?;
+    Ok((caps, dialect(contract, scope, now)?, negatives))
 }
 
 /// Quirks are asserted deviations, not restatements of normal wire behavior:
 /// the reference preset already implements the protocol, so only evidence that
-/// claims a deviation enters the profile. Generation facts are used to detect a
-/// contradiction with an asserted deviation, never to invent one.
+/// claims a deviation enters the profile. Selection keeps ICR evidence
+/// semantics; reconciliation with the operator and validation against facts
+/// and the adapter happen once, after the effective set is known.
 fn dialect(
     native: &ResolvedContract,
     scope: &Applicability,
-    adapter: Adapter,
     now: Timestamp,
 ) -> Result<Quirks, EvidenceError> {
-    let dialect =
-        effective_for(&native.quirks, scope, &now).map_err(|_| EvidenceError::Ambiguous)?;
-    validate_against_facts(&dialect, native)?;
-    if dialect.iter().any(|value| !adapter.supports(value)) {
-        return Err(EvidenceError::Unsupported);
-    }
-    Ok(dialect)
+    effective_for(&native.quirks, scope, &now).map_err(|_| EvidenceError::Ambiguous)
 }
 
-/// Every asserted quirk must agree with the established generation facts
-/// of the same category; agreement with the adapter is not enough.
+/// Every effective quirk must agree with the established generation facts of
+/// the same category, unless the operator explicitly replaced that category.
 pub(super) fn validate_against_facts(
     dialect: &Quirks,
     native: &ResolvedContract,
+    declared: &Quirks,
 ) -> Result<(), EvidenceError> {
     let Some(generation) = native.generation.as_ref() else {
         return Ok(());
@@ -94,7 +88,18 @@ pub(super) fn validate_against_facts(
             .copied()
             .map(Quirk::ToolCallArgumentsFormat),
     ] {
-        cross_check(dialect, fact)?;
+        let fact = match fact {
+            Some(fact) => fact,
+            None => continue,
+        };
+        let category = quirk_category(&fact).ok_or(EvidenceError::Unsupported)?;
+        if declared
+            .iter()
+            .any(|quirk| quirk_category(quirk) == Some(category))
+        {
+            continue;
+        }
+        cross_check(dialect, Some(fact))?;
     }
     Ok(())
 }

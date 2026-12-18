@@ -67,6 +67,17 @@ pub(super) struct Selector {
     declared: Option<Declared>,
 }
 
+/// The valid admission shapes: complete ICR coordinates with an optional
+/// partial operator declaration, or a complete custom declaration alone.
+enum Request<'a> {
+    Registry {
+        offering: &'a OfferingId,
+        surface: &'a SurfaceId,
+        declared: Option<&'a Declared>,
+    },
+    Custom(&'a Declared),
+}
+
 impl Selector {
     pub(super) fn resolve(
         &self,
@@ -82,26 +93,31 @@ impl Selector {
         ) {
             return Err(EvidenceError::Unsupported);
         }
-        match (&self.offering, &self.surface) {
-            (Some(offering), Some(surface)) => self.resolve_registry(
-                registry,
-                now,
+        match self.request()? {
+            Request::Registry {
                 offering,
                 surface,
-                self.declared.clone().map(Box::new),
-            ),
-            (None, None) => match &self.declared {
-                Some(declared) => {
-                    Self::reject_known_declared(registry, declared)?;
-                    Ok(Selection {
-                        origin: Origin::Declared(Box::new(declared.clone())),
-                        scope: self.narrowed(now)?,
-                        stable: earliest_validity_bound(std::iter::once(&self.conditions), &now),
-                    })
-                }
-                None => Err(EvidenceError::NotApplicable),
-            },
-            // Half an ICR request is not something the registry can answer.
+                declared,
+            } => self.resolve_registry(registry, now, offering, surface, declared),
+            Request::Custom(declared) => Ok(Selection {
+                origin: Origin::Declared(Box::new(declared.clone())),
+                scope: self.narrowed(now)?,
+                stable: earliest_validity_bound(std::iter::once(&self.conditions), &now),
+            }),
+        }
+    }
+
+    /// The two valid admission shapes, with half an ICR request rejected
+    /// rather than reinterpreted as a custom declaration.
+    fn request(&self) -> Result<Request<'_>, EvidenceError> {
+        match (&self.offering, &self.surface, &self.declared) {
+            (Some(offering), Some(surface), declared) => Ok(Request::Registry {
+                offering,
+                surface,
+                declared: declared.as_ref(),
+            }),
+            (None, None, Some(declared)) => Ok(Request::Custom(declared)),
+            (None, None, None) => Err(EvidenceError::NotApplicable),
             _ => Err(EvidenceError::Ambiguous),
         }
     }
@@ -119,40 +135,13 @@ impl Selector {
         Ok(scope)
     }
 
-    /// Declared-only is for services absent from the registry. Omitting ICR
-    /// coordinates must not bypass established registry precedence.
-    fn reject_known_declared(
-        registry: &Registry,
-        declared: &Declared,
-    ) -> Result<(), EvidenceError> {
-        let (Some(provider), Some(wire), Some(model)) =
-            (declared.provider(), declared.wire(), declared.model())
-        else {
-            return Ok(());
-        };
-        let known = registry.offerings().values().any(|offering| {
-            offering.provider == *provider
-                && offering.bindings.iter().any(|binding| {
-                    binding.model_id == *model
-                        && registry
-                            .contracts()
-                            .get(&binding.contract)
-                            .is_some_and(|contract| contract.wire.family == *wire)
-                })
-        });
-        if known {
-            return Err(EvidenceError::Disputed);
-        }
-        Ok(())
-    }
-
     fn resolve_registry(
         &self,
         registry: &Registry,
         now: Timestamp,
         offering: &OfferingId,
         surface: &SurfaceId,
-        declared: Option<Box<Declared>>,
+        declared: Option<&Declared>,
     ) -> Result<Selection, EvidenceError> {
         let scope = self.narrowed(now)?;
         let query = ResolutionRequest {
@@ -215,7 +204,7 @@ impl Selector {
             origin: Origin::Registry {
                 contract,
                 provider: record.provider.clone(),
-                declared,
+                declared: declared.cloned().map(Box::new),
             },
             scope,
             stable,

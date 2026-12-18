@@ -9,7 +9,8 @@ The embeddable generation supervisor lives in `north-runtime`. It accepts
 native Norte SDK requests and uses the same execution path with Memory and
 with the optional SQLite adapter. The daemon and the sole CLI communicate
 over the official RAEP WebSocket carrier. This slice exposes a text
-projection and one configured model binding, not every native SDK output.
+projection and the operator-installed model bindings, not every native SDK
+output.
 
 See the [architecture](ARCHITECTURE.md), [acceptance gates](docs/acceptance.md),
 and [traceability](docs/traceability.md). The three [historical source
@@ -91,12 +92,17 @@ absolute path and verified digest; each `bindings` entry names an offering, a
 surface and a `deployments` entry. North resolves the contract, reconciles it
 with the operator's commitment and materializes the native Norte SDK types;
 there is no separate explicit mode. A binding may instead declare `provider`,
-`wire`, `model`, `route` and `capabilities` (plus `quirks`) for a service the
-registry does not describe. With ICR coordinates present, a declaration fills
-only properties the registry leaves unknown, and a different value is rejected
-as a contradiction rather than accepted as an override. Precedence is per
-property: the service
-base URL is ICR evidence and `deployments.<name>.service` must commit to that
+`wire`, `model`, `route` and `capabilities` (plus `quirks`) without ICR
+coordinates, for a service the registry describes or does not: equal
+coordinates never prove deployment identity, so a complete operator
+declaration is admitted on its own. When ICR coordinates are present, an
+explicitly declared property takes precedence over the corresponding ICR
+knowledge, an omitted property uses it, and a property both omit stays
+unknown; a property required to execute fails with a typed error instead. An
+identity override means the resolved contract's capabilities, quirks and base
+URL no longer describe the effective service, so they are not carried over.
+Precedence is per property: the service base URL is ICR evidence while its
+contract still applies and `deployments.<name>.service` must commit to that
 same service (a trailing slash is not a different service); `proxy` is a
 separate transport relocation for a gateway, private endpoint or witness and
 does not change the evidenced identity; the authentication mechanism and its
@@ -111,7 +117,8 @@ the explicit mechanism, and neither fact alone grants it.
 `[daemon.text]` names the default binding and supplies its agent descriptor;
 without it the daemon exposes no inference. Any installed binding may be
 selected per execution (`north prompt --binding <alias>`); the selection
-grants nothing and the effective binding is authorized before admission. A
+grants nothing and the effective binding is authorized before admission. It
+chooses a binding for one execution and is not conversational continuity. A
 binding that does not resolve, an unknown deployment reference, a mismatched
 service or an unavailable credential stops startup before Ready.
 

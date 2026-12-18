@@ -7,6 +7,7 @@ use thiserror::Error;
 use {
     crate::provider::ProviderConfig,
     north_runtime::{PrincipalId, ScopeId},
+    north_selection::BindingAlias,
     serde::Deserialize,
     std::{
         fs::File,
@@ -61,7 +62,7 @@ struct DaemonSettings {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TextService {
-    pub(crate) binding: String,
+    pub(crate) binding: BindingAlias,
     pub(crate) descriptor: raep_types::AgentDescriptor,
 }
 
@@ -158,10 +159,17 @@ impl Instance {
             recovery_bound: supervisor.recovery_bound,
         };
         runtime.validate()?;
-        if let Some(text) = &daemon.text
-            && (text.binding.is_empty() || !text.descriptor.resources.is_empty())
-        {
-            return Err(ConfigError::Invalid);
+        if let Some(text) = &daemon.text {
+            if !text.descriptor.resources.is_empty() {
+                return Err(ConfigError::Invalid);
+            }
+            // The configured default is an installed alias; the host never
+            // silently falls back to another binding.
+            if let Some(provider) = &provider
+                && !provider.installs(&text.binding)
+            {
+                return Err(ConfigError::Invalid);
+            }
         }
         Ok(Self {
             runtime,

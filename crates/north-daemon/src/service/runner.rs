@@ -41,9 +41,9 @@ where
                 description: Some("Single text inference".to_owned()),
                 resources: vec![],
             },
-            "text".to_owned(),
+            north_selection::BindingAlias::new("text")?,
             std::collections::BTreeMap::from([(
-                "text".to_owned(),
+                north_selection::BindingAlias::new("text")?,
                 BoundModel::new(Arc::new(provider), binding_fingerprint),
             )]),
         )),
