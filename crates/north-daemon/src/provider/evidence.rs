@@ -20,7 +20,7 @@ use icr::{
 };
 use jiff::Timestamp;
 use norte::{Digest, ExecutionMode, InferenceOperation, OperationTransport};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
 mod selection;
 pub(super) use selection::{Declared, Origin, Selection};
