@@ -12,17 +12,14 @@
 
 use super::ProviderError;
 use icr::{
-    Registry, ResolutionOutcome, ResolutionRequest, ResolvedContract,
+    Registry, ResolutionOutcome, ResolutionRequest,
     identity::{OfferingId, SurfaceId},
     knowledge::{Applicability, Knowledge, ValidityInterval, earliest_validity_bound},
     ledger::RegistrySchemaVersion,
     publication,
 };
 use jiff::Timestamp;
-use norte::{
-    Digest, ExecutionMode, GenerationCapabilities, InferenceOperation, ModelId, OperationTransport,
-    ProviderId, WireFamily, http::Quirks,
-};
+use norte::{Digest, ExecutionMode, InferenceOperation, OperationTransport};
 use serde::{Deserialize, Serialize};
 
 mod selection;
