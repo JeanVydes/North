@@ -5,6 +5,7 @@
 //!   rejected with the SDK's typed capability error before the adapter runs.
 //! - Prompt-cache boundaries are granted exactly when the resolved model
 //!   declares a cache mechanism; an undeclared mechanism is not assumed.
+//!
 //! An unknown field and an unauthorized one are the same case because the
 //! grant is the only source of permission. Continuity is not a request field:
 //! it is forwarded from the bound adapter, which owns it.

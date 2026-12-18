@@ -349,7 +349,7 @@ impl Model for Recording {
 }
 
 fn recording(
-    capabilities: GenerationCapabilities,
+    capabilities: &GenerationCapabilities,
 ) -> (super::granted::Granted, Arc<Mutex<Option<ModelRequest>>>) {
     let seen = Arc::new(Mutex::new(None));
     let model = super::granted::Granted::new(
@@ -361,7 +361,7 @@ fn recording(
             capabilities: capabilities.clone(),
             seen: seen.clone(),
         }),
-        &capabilities,
+        capabilities,
     );
     (model, seen)
 }
@@ -373,7 +373,7 @@ async fn the_grant_admits_only_fields_covered_by_the_binding() {
         .output(Modality::Text)
         .build()
         .expect("capabilities");
-    let (model, seen) = recording(plain);
+    let (model, seen) = recording(&plain);
     let fresh = || ModelRequest::new(model.reference().clone(), vec![Message::user("hi")]);
     let mut cached = fresh();
     cached.cache_boundaries = vec![1];
@@ -399,7 +399,7 @@ async fn the_grant_admits_only_fields_covered_by_the_binding() {
         .cache_mechanism(CacheMechanism::Explicit)
         .build()
         .expect("caching capabilities");
-    let (model, seen) = recording(caching);
+    let (model, seen) = recording(&caching);
     let mut cached = ModelRequest::new(model.reference().clone(), vec![Message::user("hi")]);
     cached.cache_boundaries = vec![1];
     assert!(model.stream(cached).await.is_ok());
