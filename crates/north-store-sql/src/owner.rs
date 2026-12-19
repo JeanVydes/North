@@ -1,4 +1,4 @@
-//! Remote write epoch, separate from carrier authority and SQLite file ownership.
+//! Remote write epoch, separate from carrier authority and `SQLite` file ownership.
 
 use north_runtime::StoreError;
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseTransaction};

@@ -46,7 +46,7 @@ The phase 1 review covers less than the candidate. The integration PR records th
 | Partial gates | Observed scenario | Reproduction |
 |---|---|---|
 | W04, W05, W20 | Linux workspace verification checks the declared compiler floor and stable. Resolved metadata enforces dependency boundaries and a single exact Norte Git source; the verifier also runs Rustdoc and strict Clippy. This check does not install the binaries. | `sh scripts/verify.sh` in a clean checkout. |
-| W06, W07, W08, W15 | With real processes in explicit mode and known ICR mode, a prompt crosses RAEP WebSocket and the SDK, emits UTF-8 before the terminal outcome, and is not resubmitted. Invalid bearer and mismatched ICR binding are rejected. | `python3 tests/first_inference.py` and `python3 tests/first_inference.py --icr`; deterministic local SSE provider, not live. |
+| W06, W07, W08, W15 | With real processes in explicit mode and known ICR mode, a prompt crosses RAEP WebSocket and the SDK, emits UTF-8 before the terminal outcome, and is not resubmitted. Invalid bearer and mismatched ICR binding are rejected. | `python3 tests/first_inference.py` and `python3 tests/first_inference.py --binding-selection`; deterministic local SSE provider, not live. |
 | W09, W11, W14 | Shared storage and lifecycle checks: CAS, failure before effect, receipts under saturation, bounded orphan handling and observations, startup and shutdown, and late or partial usage. | `cargo test --workspace --locked`. Reopening actual store rows does not establish RAEP journal survival across processes. |
 | W13 | The official client receives 8 positions, applies 6, and sends ACK 6; the gap makes loss explicit and reconnection requests position 6 without resubmission. | `cargo test --locked -p north-cli --test ack_boundary`; typed test carrier, not post-restart bootstrap. |
 | W13 | After one processed event and one unconfirmed event, a new official WebSocket client resumes from the confirmed cursor on the original session and stream. After a clean disconnect, the retained decoded event envelope matches and the same execution settles; the SSE peer receives one request. | `python3 tests/first_inference.py --live-reconnect`; real daemon and SQLite, one live process, held local SSE peer. A third client requesting the ACK-reclaimed origin receives a scoped ReplayUnavailable response without attachment or resubmission. The daemon does not negotiate durable recovery. |
@@ -61,8 +61,11 @@ after failed Start or shutdown before Start. Missing, duplicate, or invalid
 Finish sequences cannot turn into a successful execution. Memory makes
 no restart promise.
 
-`python3 tests/first_inference.py` and `--icr` drive the same supervisor
-inside the daemon with SQLite and the real Norte SDK against an SSE fixture.
+`python3 tests/first_inference.py` drives the ICR-backed supervisor inside
+the daemon with SQLite and the real Norte SDK against an SSE fixture.
+`python3 tests/first_inference.py --binding-selection` exercises per-execution
+binding selection through the real CLI and daemon using Memory; it does not
+establish restart behavior.
 `--usage-recovery` holds the stream open after Finish and a committed rich
 usage report, kills the daemon, and reopens the same SQLite file. The native
 report survives unchanged, the original execution is indeterminate, and
@@ -119,55 +122,39 @@ change the pin or extend the wire to unblock this evidence.
 
 ## W19 review and integration
 
-Apply permanent mandate §§19, 21 and 27 and annex N, P, Q and T. Jean's
-15 December 2026 directives (UTC−05:00) assign global acceptance to both
-reviewers at 09:00 and delegate merge decisions to both at 09:02. The latter
-supersedes **only** the personal review and approval requirement at steps
-8–9 of §21 (including N05 and Q). The original sequence remains mandatory.
-Neither delegation authorizes publication, releases, tags, history rewrites,
-deletion or other irreversible actions outside the approved merge. Those
-require Jean's explicit authorization. Never bypass repository protections,
-push directly to main, or infer permission from silence, ambiguous replies,
-permission to start, urgency, small scope, documentation changes or green CI.
+W19 requires substantive code review, verified acceptance criteria, dependency
+graph validation and passing CI tied to the exact candidate SHA. External
+technical review is permitted, but no particular model, reviewer handle,
+number of reviewers, formal GitHub review record or multi-agent approval is
+required. Record review findings and their resolution accurately; never invent
+an approval. Jean authorizes integration of the current five-repository
+cohort, in dependency order and using merge commits. This authorization does
+not permit bypassing repository protections, required checks or merge queues,
+rewriting history, pushing directly to main, or claiming unverified results.
 
 ### Required sequence
 
 1. Investigate existing implementations under the [reuse policy](../AGENTS.md#reuse-existing-implementations).
    Audit main, relevant branches and PRs, shared contracts and real consumers.
-2. Settle the design before implementation. A GPT-6.3 Astra decision-maker
-   determines ownership, contracts, alternatives and invariants. A separate
-   GPT-6.3 Astra lead auditor independently challenges those decisions.
-   Resolve disagreements with evidence before proceeding.
-3. A different GPT-6.3 Astra specialist implements. Manager coordinates and
-   does not implement. Neither reviewer may be an implementer.
-4. Obtain independent technical review from both reviewers for every exact
-   commit introduced by the PR and separately for the complete final PR
-   head against its effective base. Verify actual composition, including
-   dependent changes; isolated checks do not prove integration.
-5. Correct findings and repeat the affected steps until both reviewers
-   explicitly approve each commit and the final composition. Record separate
-   verdicts with reviewer, scope, evidence and full SHA. Changed commits need
-   fresh approvals; unchanged ancestors retain theirs. A changed head or
-   effective base invalidates composition approvals, CI evidence and merge votes.
-6. Manager audits the corrected candidate, integrated behavior, dependencies
-   and outstanding findings. Return defects to the responsible specialist.
-7. Require passing CI for the exact final head and verify the tested
-   composition against the current base. Never weaken checks.
-8. Present the PR for review with the exact head and base, approvals, CI,
-   evidence and limitations. Under the delegation, submit this packet to
-   both reviewers instead of waiting for Jean's personal review.
-9. Obtain two independent explicit **merge** votes for the same PR, exact
-   head and reviewed base in place of Jean's former individual approval.
-   Technical approval is not a merge vote. If either reviewer is unavailable
-   or withholds approval, report and block this integration. Neither Manager,
-   another model, the author nor CI may supply a missing decision.
-10. Manager executes the approved merge only after rechecking both votes,
-    exact revisions, CI and repository controls. Stop on drift.
-11. Verify CI on the exact resulting main SHA and verify the integrated
-    guarantees through their consumers. Investigate regressions before closure.
-12. Update the inventory with evidence and account for residual work. Clean
-    up only authorized, verified North artifacts. Preserve branches, worktrees
-    and unique evidence unless preservation is proven and removal authorized.
+2. Verify the implementation against its documented ownership, contracts,
+   invariants and acceptance criteria. Review the code and complete
+   composition, including dependent changes; isolated checks do not prove
+   integration. Resolve concrete findings before merging.
+3. Verify exact dependency revisions, the resolved dependency graph and
+   repository-specific gates. Do not weaken checks or claim unsupported
+   behavior.
+4. Require passing CI for the exact final head and confirm the tested
+   composition against the current base. A changed head or base invalidates
+   that evidence and requires the affected checks to run again.
+5. Before each authorized merge, recheck the exact head, base, CI, merge
+   method and repository controls. Merge the cohort in dependency order with
+   merge commits. Stop on drift or a protection/queue requirement; never
+   bypass it.
+6. Verify CI on each resulting main SHA and verify integrated guarantees
+   through their consumers. Investigate regressions before closure.
+7. Update the inventory with evidence and account for residual work. Clean up
+   only authorized, verified artifacts. Preserve branches, worktrees and
+   unique evidence unless preservation is proven and removal authorized.
 
 ### Cumulative audit and closure
 
@@ -185,11 +172,10 @@ responsible agent, implementation or decision, verifiable evidence, findings,
 acceptance criteria, applicable exact SHA, independent reviews and outstanding
 authorization. Add IDs without repurposing old ones. Prove equivalence for
 duplicates, cite revocations, justify exclusions and demonstrate blockers.
-Keep independent work moving during reviews, reporting and local blocks.
-Recover interrupted assignments and reassign available specialists to real
-independent work; distinguish assigned from running. Do not manufacture work.
-Both reviewers must independently assess every ID and explicitly approve
-global completion. Neither a PR approval nor Manager can close the mandate.
+Keep useful work moving during reviews, reporting and local blocks. Recover
+interrupted work and distinguish assigned from running; do not manufacture
+work. Close obligations only with the evidence and acceptance criteria recorded
+for their exact scope and SHA.
 
 Report functional parity (excluding the TUI), architecture maturity, code
 quality, security, performance, integration and guarantee coverage separately.

@@ -1,4 +1,4 @@
-//! Verify the file and engine before permitting typed SQLite effects.
+//! Verify the file and engine before permitting typed `SQLite` effects.
 
 use std::{
     fs::File,

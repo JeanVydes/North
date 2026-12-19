@@ -19,12 +19,7 @@ use tokio::sync::Semaphore;
 type Check<T = ()> = Result<T, Box<dyn Error>>;
 const TOKEN: &str = "north-fixture-only-protocol-bearer-00001";
 
-fn configure(
-    path: &Path,
-    listen: SocketAddr,
-    upstream: SocketAddr,
-    limits: &str,
-) -> io::Result<()> {
+fn configure(path: &Path, listen: SocketAddr, limits: &str) -> io::Result<()> {
     fs::write(
         path,
         format!(
@@ -37,16 +32,6 @@ scope = "local"
 [supervisor]
 parallelism = 1
 recovery_bound = 1
-
-[provider]
-provider = "fixture"
-model = "demo"
-base_url = "http://{upstream}/"
-route = "chat/completions"
-credential_env = "FIXTURE_API_KEY"
-
-[provider.selection]
-mode = "explicit"
 
 [raep]
 {limits}
@@ -81,12 +66,7 @@ async fn memory_daemon_applies_protocol_limits_before_ready() -> Check {
         ("replay_events = 0".into(), "bounded typed configuration"),
         ("unknown_limit = 1".into(), "bounded typed configuration"),
     ] {
-        configure(
-            &config,
-            occupied.local_addr()?,
-            upstream.local_addr()?,
-            &limits,
-        )?;
+        configure(&config, occupied.local_addr()?, &limits)?;
         let (mut child, first) = startup::launch(&mut daemon(&config))?;
         assert!(
             first.contains(expected) && !first.contains("ready"),
@@ -100,11 +80,9 @@ async fn memory_daemon_applies_protocol_limits_before_ready() -> Check {
     configure(
         &config,
         "127.0.0.1:0".parse()?,
-        upstream.local_addr()?,
         "effect_tasks = 3\nreplay_events = 19",
     )?;
-    let (_child, ready) =
-        startup::launch(daemon(&config).env("FIXTURE_API_KEY", "local-fixture-only"))?;
+    let (_child, ready) = startup::launch(&mut daemon(&config))?;
     let origin = ready
         .trim()
         .strip_prefix("northd: ready ")

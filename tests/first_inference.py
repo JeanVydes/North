@@ -42,6 +42,7 @@ EXPECTED_USAGE = {
 class ProviderPeer(BaseHTTPRequestHandler):
     calls: queue.Queue = queue.Queue()
     release = threading.Event()
+    responses_release = threading.Event()
     hold_after_usage = False
 
     def log_message(self, *_):
@@ -61,8 +62,11 @@ class ProviderPeer(BaseHTTPRequestHandler):
         body = json.loads(wire)
         if getattr(self.server, "check_propagation", False):
             assert not any(name in self.headers for name in ("traceparent", "tracestate", "baggage"))
-        self.calls.put((self.path, self.headers.get("Authorization"), body))
-        if body["messages"][-1]["content"] == "provider rejected request":
+        credential = self.headers.get("Authorization") or self.headers.get("X-Api-Key")
+        self.calls.put((self.path, credential, body))
+        responses = self.path == "/responses"
+        prompt = json.dumps(body["input"]) if responses else body["messages"][-1]["content"]
+        if prompt == "provider rejected request":
             error = json.dumps({"error": {"message": PROVIDER_ERROR,
                                          "type": "invalid_request_error"}}).encode()
             self.send_response(400)
@@ -70,6 +74,29 @@ class ProviderPeer(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(error)))
             self.end_headers()
             self.wfile.write(error)
+            return
+        if responses:
+            events = [
+                {"type": "response.created", "response": {
+                    "id": "responses-witness", "status": "in_progress", "model": body["model"],
+                }},
+                {"type": "response.output_text.delta", "output_index": 0, "delta": "café "},
+                {"type": "response.output_text.delta", "output_index": 0, "delta": "🧭"},
+                {"type": "response.completed", "response": {
+                    "id": "responses-witness", "status": "completed", "model": body["model"],
+                    "usage": {"input_tokens": 3, "output_tokens": 2},
+                }},
+            ]
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for index, event in enumerate(events):
+                self.wfile.write(("data: " + json.dumps(event, ensure_ascii=False) + "\n\n").encode())
+                self.wfile.flush()
+                if index == 1:
+                    assert self.responses_release.wait(8), "CLI did not receive Responses text before completion"
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
             return
         truncated = body["messages"][-1]["content"] == "truncate before Finish"
         base = {"id": "provider-witness", "object": "chat.completion.chunk",
@@ -117,9 +144,11 @@ def await_ready(process, logs):
     raise RuntimeError("daemon readiness deadline")
 
 
-def provider_selection(icr):
-    if not icr:
-        return "fixture", "demo", {"mode": "explicit"}
+MODEL = "gpt-6.3-astra"
+CREDENTIAL_ENV = "OPENAI_API_KEY"
+
+
+def provider_config(port):
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--offline", "--format-version", "1"],
         cwd=ROOT, timeout=15,
@@ -127,11 +156,107 @@ def provider_selection(icr):
     package = next(candidate for candidate in metadata["packages"] if candidate["name"] == "icr")
     registry = Path(package["manifest_path"]).parents[2] / "registry"
     assert registry.is_dir(), "locked ICR dataset missing"
-    return "openai", "gpt-6.3-astra", {
-        "mode": "icr", "registry": str(registry), "digest": ICR_DATASET_DIGEST,
-        "request": {"offering": "openai/gpt-6.3-astra", "surface": "openai/chat-completions",
-                    "operation": "generation", "conditions": {"execution": [{"mode": "stream"}]},
-                    "as_of": "2026-12-14T09:00:00Z"}
+    stream = {"execution": [{"mode": "stream"}],
+              "validity": {"start": "2020-01-01T00:00:00Z", "end": "2030-01-01T00:00:00Z"}}
+    return {
+        "registry": {"path": str(registry), "digest": ICR_DATASET_DIGEST},
+        "activation_limit": 12,
+        "deployments": {
+            "upstream": {
+                "service": "https://api.openai.com/v1",
+                "proxy": f"http://127.0.0.1:{port}/",
+                "authority": "local-ci",
+                "authentication": {"scheme": "bearer"},
+                "credential_env": CREDENTIAL_ENV,
+            },
+            "subq": {
+                "service": "https://api.subq.ai/v1",
+                "proxy": f"http://127.0.0.1:{port}/",
+                "authority": "local-ci-subq",
+                "authentication": {"scheme": "bearer"},
+                "credential_env": CREDENTIAL_ENV,
+            },
+            "header": {
+                "service": "https://api.openai.com/v1",
+                "proxy": f"http://127.0.0.1:{port}/",
+                "authority": "local-ci-header",
+                "authentication": {"scheme": "header", "name": "x-api-key"},
+                "credential_env": "SECOND_API_KEY",
+            },
+        },
+        "bindings": {
+            "text": {
+                "offering": "openai/gpt-6.3-astra",
+                "surface": "openai/chat-completions",
+                "deployment": "upstream",
+                "conditions": {"execution": [{"mode": "stream"}],
+                               "validity": {"start": "2020-01-01T00:00:00Z",
+                                            "end": "2030-01-01T00:00:00Z"}},
+            },
+            "second-model": {
+                "offering": "openai/gpt-6.2-astra",
+                "surface": "openai/chat-completions",
+                "deployment": "upstream",
+                "conditions": stream,
+            },
+            "subq-model": {
+                "offering": "subq/savant-1.4",
+                "surface": "subq/chat-completions",
+                "deployment": "subq",
+                "conditions": stream,
+            },
+            "header-model": {
+                "offering": "openai/gpt-6.2-astra",
+                "surface": "openai/chat-completions",
+                "deployment": "header",
+                "conditions": stream,
+            },
+            "declared-only": {
+                "deployment": "upstream",
+                "conditions": stream,
+                "declared": {
+                    "provider": "local",
+                    "wire": "openai.chat",
+                    "model": "private-model",
+                    "route": "chat/completions",
+                    "capabilities": {"modalities": {"input": {"text": {}},
+                                                     "output": ["text"]}},
+                },
+            },
+            "responses-declared": {
+                "deployment": "upstream",
+                "conditions": stream,
+                "declared": {
+                    "provider": "openai",
+                    "wire": "openai.responses",
+                    "model": "private-responses",
+                    "route": "responses",
+                    "capabilities": {"modalities": {"input": {"text": {}},
+                                                     "output": ["text"]}},
+                },
+            },
+            "max-output-override": {
+                "offering": "openai/gpt-6.3-astra",
+                "surface": "openai/chat-completions",
+                "deployment": "upstream",
+                "conditions": stream,
+                "declared": {"capabilities": {"max_output": 4096}},
+            },
+            "structured-output-override": {
+                "offering": "openai/gpt-6.3-astra",
+                "surface": "openai/chat-completions",
+                "deployment": "upstream",
+                "conditions": stream,
+                "declared": {"capabilities": {"structured_output": ["strict_schema"]}},
+            },
+            "structured-output-empty": {
+                "offering": "openai/gpt-6.3-astra",
+                "surface": "openai/chat-completions",
+                "deployment": "upstream",
+                "conditions": stream,
+                "declared": {"capabilities": {"structured_output": []}},
+            },
+        },
     }
 
 
@@ -462,33 +587,123 @@ def immediately_term_ready_daemon(target, root, settings, env):
     print("PASS: immediate SIGTERM after readiness exits cleanly")
 
 
-def verify(target, icr, usage_recovery=False, fault_then_ok=False,
-           live_reconnect=False, ready_shutdown=False, memory=False, no_sql=False):
-    provider, model, selection = provider_selection(icr)
-    credential_env = f"{provider.upper()}_API_KEY"
+def verify_binding_selection(target, root, settings, env):
+    logs = root / "stderr-selection"
+    with logs.open("w") as log:
+        process = subprocess.Popen(
+            [target / "north", "service", "run", "--config", settings],
+            cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=log,
+        )
+        try:
+            origin = await_ready(process, logs)
+            ProviderPeer.release.set()
+
+            def prompt(*extra):
+                return subprocess.run(
+                    [target / "north", "prompt", "--endpoint", origin,
+                     "--token-env", "NORTH_DAEMON_TOKEN", *extra, "orientation"],
+                    cwd=root, env=env, capture_output=True, timeout=15)
+
+            default = prompt()
+            assert default.returncode == 0, default.stderr
+            assert default.stdout.decode() == "café 🧭"
+            first = ProviderPeer.calls.get_nowait()
+            assert first[2]["model"] == "gpt-6.3-astra", first
+            selected = prompt("--binding", "second-model")
+            assert selected.returncode == 0, selected.stderr
+            assert selected.stdout.decode() == "café 🧭"
+            second = ProviderPeer.calls.get_nowait()
+            assert second[2]["model"] == "gpt-6.2-astra", second
+            # A second service speaking the same wire, selected per execution.
+            subq = prompt("--binding", "subq-model")
+            assert subq.returncode == 0, subq.stderr
+            assert subq.stdout.decode() == "café 🧭"
+            third = ProviderPeer.calls.get_nowait()
+            assert third[2]["model"] == "subq-savant-1.4", third
+            # Header authentication instead of Bearer.
+            header = prompt("--binding", "header-model")
+            assert header.returncode == 0, header.stderr
+            fifth = ProviderPeer.calls.get_nowait()
+            assert fifth[1] == KEY and fifth[2]["model"] == "gpt-6.2-astra", fifth
+            # An operator-declared service absent from the registry, same path.
+            declared = prompt("--binding", "declared-only")
+            assert declared.returncode == 0, declared.stderr
+            sixth = ProviderPeer.calls.get_nowait()
+            assert sixth[2]["model"] == "private-model", sixth
+            for alias in ("max-output-override", "structured-output-override",
+                          "structured-output-empty"):
+                overridden = prompt("--binding", alias)
+                assert overridden.returncode == 0, overridden.stderr
+                call = ProviderPeer.calls.get_nowait()
+                assert (call[0], call[1], call[2]["model"]) == (
+                    "/chat/completions", f"Bearer {KEY}", "gpt-6.3-astra",
+                ), call
+            ProviderPeer.responses_release.clear()
+            response_args = [
+                target / "north", "prompt", "--endpoint", origin,
+                "--token-env", "NORTH_DAEMON_TOKEN", "--binding",
+                "responses-declared", "orientation",
+            ]
+            with subprocess.Popen(response_args, cwd=root, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as responses:
+                try:
+                    first = wait_for_text(responses.stdout, "café ".encode())
+                finally:
+                    ProviderPeer.responses_release.set()
+                output, error = responses.communicate(timeout=15)
+                assert responses.returncode == 0, error
+                assert first + output == "café 🧭".encode()
+            path, auth, request = ProviderPeer.calls.get_nowait()
+            assert (path, auth, request["model"]) == (
+                "/responses", f"Bearer {KEY}", "private-responses",
+            ), (path, auth, request)
+            assert request["stream"] is True
+            assert "orientation" in json.dumps(request["input"])
+            assert "previous_response_id" not in request and "conversation" not in request
+            rejected = prompt("--binding", "absent")
+            assert rejected.returncode != 0, "unknown binding alias was admitted"
+            assert ProviderPeer.calls.empty(), "rejected selection reached inference"
+        finally:
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                    raise
+        assert process.returncode == 0, "daemon did not shut down cleanly"
+    print("PASS: per-execution binding selection through the real CLI and daemon")
+
+
+def verify(target, usage_recovery=False, fault_then_ok=False,
+           live_reconnect=False, ready_shutdown=False, memory=False, no_sql=False,
+           binding_selection=False):
     handler = UsagePeer if usage_recovery else ProviderPeer
     peer = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     server = threading.Thread(target=peer.serve_forever, daemon=True)
     server.start()
+    model = MODEL
+    credential_env = CREDENTIAL_ENV
     try:
         with tempfile.TemporaryDirectory(prefix="north-e2e-", dir=Path.home()) as temporary:
             root = Path(temporary)
             settings = root / "config.toml"
             db = root / "north.sqlite"
             config = {
-                "daemon": {"listen": "127.0.0.1:0", "principal": "ci-owner", "scope": "local-ci"},
+                "daemon": {"listen": "127.0.0.1:0", "principal": "ci-owner", "scope": "local-ci",
+                           "text": {"binding": "text", "descriptor": {
+                               "id": "north", "name": "North",
+                               "description": "Single text inference", "resources": []}}},
                 "supervisor": {"parallelism": 2, "recovery_bound": 16},
-                "provider": {"provider": provider, "model": model,
-                             "base_url": f"http://127.0.0.1:{peer.server_port}/",
-                             "route": "chat/completions",
-                             "credential_env": credential_env,
-                             "selection": selection}
+                "provider": provider_config(peer.server_port),
             }
             storage = None if memory else {"backend": "sqlite", "path": str(db)}
             if not memory:
                 provision_fresh(target, root, db)
             write_settings(settings, config, storage)
-            env = os.environ | {"NORTH_DAEMON_TOKEN": TOKEN, credential_env: KEY}
+            env = os.environ | {"NORTH_DAEMON_TOKEN": TOKEN, credential_env: KEY,
+                                "SECOND_API_KEY": KEY}
             if memory:
                 for invalid_db in (None, "", str(db)):
                     invalid = root / "must-not-start.toml"
@@ -513,19 +728,23 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
                 immediately_term_ready_daemon(target, root, settings, env)
                 assert handler.calls.empty(), "shutdown dispatched inference"
                 return
-            if icr:
-                invalid = config | {"provider": config["provider"] | {"model": "wrong-model"}}
-                wrong = root / "wrong.toml"
-                write_settings(wrong, invalid, storage)
-                rejected = subprocess.run(
-                    [target / "northd", "--config", wrong], cwd=root, env=env,
-                    capture_output=True, timeout=15,
-                )
-                assert rejected.returncode != 0, "mismatched ICR binding started"
-                assert all(marker.encode() not in rejected.stderr + rejected.stdout
-                           for marker in (TOKEN, KEY, PROVIDER_ERROR))
-                assert b"binding identity mismatch" in rejected.stderr
-                assert b"ready" not in rejected.stderr and handler.calls.empty()
+            if binding_selection:
+                verify_binding_selection(target, root, settings, env)
+                return
+            invalid = config | {"provider": config["provider"] | {
+                "bindings": {"text": config["provider"]["bindings"]["text"]
+                             | {"offering": "openai/absent-model"}}}}
+            wrong = root / "wrong.toml"
+            write_settings(wrong, invalid, storage)
+            rejected = subprocess.run(
+                [target / "northd", "--config", wrong], cwd=root, env=env,
+                capture_output=True, timeout=15,
+            )
+            assert rejected.returncode != 0, "unresolvable ICR binding started"
+            assert all(marker.encode() not in rejected.stderr + rejected.stdout
+                       for marker in (TOKEN, KEY, PROVIDER_ERROR))
+            assert b"binding not applicable" in rejected.stderr
+            assert b"ready" not in rejected.stderr and handler.calls.empty()
             if live_reconnect:
                 verify_live_reconnect(target, root, settings, db, env, model)
                 return
@@ -599,10 +818,11 @@ def verify(target, icr, usage_recovery=False, fault_then_ok=False,
             daemon_stderr = logs.read_bytes()
             assert all(marker.encode() not in daemon_stderr for marker in (TOKEN, KEY, PROVIDER_ERROR))
             scenario = "one incomplete, one rejected, then one completed" if fault_then_ok else "one streamed request"
-            print(f"PASS ({selection['mode']}): real CLI/daemon/RAEP/Norte SDK, deny before send, "
+            print(f"PASS (icr): real CLI/daemon/RAEP/Norte SDK, deny before send, "
                   f"{scenario}, clean shutdown")
     finally:
         handler.release.set()
+        handler.responses_release.set()
         peer.shutdown()
         peer.server_close()
         server.join(timeout=5)
@@ -616,12 +836,14 @@ def experimental_http_metrics():
     metrics_key = "north-ci-provider-fixture-only"
     build = subprocess.run(
         ["cargo", "test", "--offline", "--locked", "-p", "north-daemon",
-         "--lib", "--no-run", "--message-format=json-render-diagnostics"],
+         "--test", "experimental_http_metrics", "--no-run",
+         "--message-format=json-render-diagnostics"],
         cwd=ROOT, check=True, stdout=subprocess.PIPE, timeout=600,
     )
     binary, = (record["executable"] for record in map(json.loads, build.stdout.splitlines())
                if record["reason"] == "compiler-artifact" and record.get("executable")
-               and record["profile"]["test"] and record["target"]["name"] == "north_daemon")
+               and record["profile"]["test"]
+               and record["target"]["name"] == "experimental_http_metrics")
     with ThreadingHTTPServer(("127.0.0.1", 0), ProviderPeer) as peer:
         peer.check_propagation = True
         ProviderPeer.release.set()
@@ -629,8 +851,7 @@ def experimental_http_metrics():
         serving.start()
         try:
             subprocess.run(
-                [binary, "--ignored", "--exact",
-                 "provider::experimental_http_metrics::same_binding_without_export"],
+                [binary, "--ignored", "--exact", "same_binding_without_export"],
                 check=True, timeout=30,
                 env={"FIXTURE_API_KEY": metrics_key, "NO_PROXY": "*",
                      "NORTH_WITNESS_PORT": str(peer.server_port),
@@ -649,7 +870,6 @@ def experimental_http_metrics():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--target", type=Path, default=Path("target/debug"))
-    parser.add_argument("--icr", action="store_true")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--memory", action="store_true")
     mode.add_argument("--memory-no-sql", action="store_true")
@@ -658,12 +878,12 @@ if __name__ == "__main__":
     mode.add_argument("--fault-then-ok", action="store_true")
     mode.add_argument("--live-reconnect", action="store_true")
     mode.add_argument("--ready-shutdown", action="store_true")
+    mode.add_argument("--binding-selection", action="store_true")
     args = parser.parse_args()
     if args.experimental_http_metrics:
-        if args.icr:
-            parser.error("the metrics experiment uses a fixed local binding")
         experimental_http_metrics()
         raise SystemExit(0)
-    verify(args.target.resolve(), args.icr, args.usage_recovery, args.fault_then_ok,
-           args.live_reconnect, args.ready_shutdown, args.memory or args.memory_no_sql,
-           args.memory_no_sql)
+    verify(args.target.resolve(), args.usage_recovery, args.fault_then_ok,
+           args.live_reconnect, args.ready_shutdown,
+           args.memory or args.memory_no_sql or args.binding_selection,
+           args.memory_no_sql, args.binding_selection)

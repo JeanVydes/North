@@ -8,14 +8,14 @@ import tomllib
 
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 NORTE_VERSION = "0.1.0"
-NORTE_REV = "b3925067a3ae16b0e4f19a089e034791dc056025"
+NORTE_REV = "d2ea0d69f9abbdfb4ed8183cd0234768788d16f6"
 NORTE_SOURCE = f"git+https://github.com/JeanVydes/Norte?rev={NORTE_REV}#{NORTE_REV}"
 REQUIRED_SDK = {"norte", "norte-core", "norte-http", "norte-macros", "norte-openai", "norte-otel", "norte-types"}
-RAEP_REV = "37feed294983c21a8016e57a2e70ed1fd37ae5d6"
-ICR_REV = "8cdd13e46de3ace90b58523d8ba2c24201390a56"
+RAEP_REV = "a8e55c4eb88d4c15e19de8feb146e97ecdf7d97a"
+ICR_REV = "df522839cd6709ad081986bb62cd38fb2140c144"
 RAEP_SOURCE = f"git+https://github.com/JeanVydes/RAEP?rev={RAEP_REV}#{RAEP_REV}"
 ICR_SOURCE = f"git+https://github.com/JeanVydes/ICR?rev={ICR_REV}#{ICR_REV}"
-REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon", "north-store-memory", "north-store-sql"}
+REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon", "north-store-memory", "north-store-sql", "north-selection"}
 LINUX = 'cfg(target_os = "linux")'
 
 
@@ -47,9 +47,9 @@ def check(graph, stock_sqlite=True):
     # The source checks below must not pass vacuously when a dependency is
     # removed, moved to tests or builds, or hidden behind a target selector.
     for member, required in {
-        "north-cli": {"raep-client", "raep-net"},
+        "north-cli": {"raep-client", "raep-net", "north-selection"},
         "north-runtime": {"norte-core"},
-        "north-daemon": {"icr", "norte", "raep-http", "raep-server"},
+        "north-daemon": {"icr", "norte", "raep-http", "raep-server", "north-selection"},
     }.items():
         node = nodes.get(members.get(member), {})
         linked = {

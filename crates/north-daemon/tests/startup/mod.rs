@@ -18,6 +18,7 @@ impl Drop for Running {
 }
 
 impl Running {
+    #[allow(dead_code, reason = "shared startup helper used by some test binaries")]
     pub(super) fn wait_failed(&mut self) -> Result<(), Box<dyn Error>> {
         let deadline = Instant::now()
             .checked_add(Duration::from_secs(5))

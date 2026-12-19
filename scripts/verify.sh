@@ -52,8 +52,8 @@ if [ "$(uname -s)" = Linux ]; then
     python3 tests/first_inference.py --memory-no-sql
     cargo build --workspace --features north-daemon/stock-sqlite --locked
     python3 tests/first_inference.py --memory
+    python3 tests/first_inference.py --binding-selection
     python3 tests/first_inference.py
-    python3 tests/first_inference.py --icr
     python3 tests/first_inference.py --live-reconnect
     python3 tests/first_inference.py --ready-shutdown
     python3 tests/first_inference.py --usage-recovery

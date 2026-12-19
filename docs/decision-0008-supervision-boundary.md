@@ -67,9 +67,10 @@ and method growth, not reproduce it under a different name.
    persistence invariants with admission and close.
 2. Run the same generation request, events, and failure schedule against
    Memory and SQLite as additional evidence. Preserve the binary/SSE tests,
-   including the opt-in ICR path (`python3 tests/first_inference.py --icr`). Cover no
-   dispatch before durable admission, scoped replay, cancellation, and
-   correct settlement when observers are saturated.
+   including the configured ICR-backed path
+   (`python3 tests/first_inference.py`). Cover no dispatch before durable
+   admission, scoped replay, cancellation, and correct settlement when
+   observers are saturated.
 3. Test exclusive recovery against a competing start and keep lease and
    task ownership through drain. A crash-window fixture is not evidence
    that a production adapter has exclusive recovery authority.

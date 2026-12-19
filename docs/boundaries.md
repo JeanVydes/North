@@ -43,7 +43,7 @@ The core does not require a conversation, a RAEP session, or a persistent agent.
 | Agent hierarchy | Out of scope. Ownership does not imply a parent relationship. |
 | Background work | Supervised execution whose ownership is independent of the connection, not a separate class of work. |
 | Attachment | A RAEP protocol primitive. It is not a North scope or authority by itself. |
-| Model selection | The host establishes an explicit or ICR-assisted binding. The SDK validates it; autonomous strategy is out of scope. |
+| Model selection | The host establishes one evidence-reconciled binding from ICR plus its own authority. The SDK validates it; autonomous strategy is out of scope. |
 | Retry | One initial attempt. Waits and retries require an explicit SDK policy. No automatic resubmission or general retry policy in this effort. |
 | Recovery | The core owns state recovery; the protocol adapter owns replay. The consumer decides whether to continue. |
 | Approval | A future use of interactions and grants under host authority, not a hard-coded policy or operation. |

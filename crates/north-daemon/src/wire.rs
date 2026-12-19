@@ -14,7 +14,7 @@ use axum::{
     response::Response,
 };
 pub(crate) use gate::OperationGate;
-pub(crate) use host::Host;
+pub(crate) use host::{Host, TextServices};
 use north_runtime::Store;
 pub(crate) use observe::Observations;
 use raep_server::{OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig};
@@ -79,7 +79,7 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
     let host = Arc::new(host);
     let access = Access::new(
         bearer,
-        host.agent.clone(),
+        host.text.as_ref().map(|text| text.descriptor.id.clone()),
         host.principal.clone(),
         host.gate.clone(),
         permits,
@@ -96,6 +96,13 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
         host.clone(),
         operations,
     );
+    let runtime = if host.text.is_some() {
+        let name = raep_types::ExtensionName::new(north_selection::EXTENSION)
+            .map_err(|_| WireError::Adapter("invalid extension name"))?;
+        runtime.with_extension_offer(name)
+    } else {
+        runtime
+    };
     let server = ProtocolServer::with_runtime(config, runtime)?;
     let state =
         raep_http::shared_state(server, access.clone(), access, 8).map_err(WireError::Adapter)?;

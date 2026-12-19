@@ -11,6 +11,7 @@ from check_cargo_graph import ICR_SOURCE, NORTE_REV, NORTE_SOURCE, RAEP_SOURCE, 
 def graph():
     references = {
         "north-cli": None, "north-runtime": None, "north-daemon": None,
+        "north-selection": None,
         **dict.fromkeys(sorted(REQUIRED_SDK), NORTE_SOURCE),
         "raep-client": RAEP_SOURCE, "raep-net": RAEP_SOURCE,
         "raep-http": RAEP_SOURCE, "raep-server": RAEP_SOURCE,
@@ -18,8 +19,8 @@ def graph():
         "icr": ICR_SOURCE,
         "codec-check": REGISTRY,
     }
-    edges = {"north-cli": ["raep-client", "raep-net", "codec-check"],
-             "north-daemon": ["north-runtime", "norte", "icr", "raep-http", "raep-server"],
+    edges = {"north-cli": ["raep-client", "raep-net", "north-selection", "codec-check"],
+             "north-daemon": ["north-runtime", "norte", "icr", "raep-http", "raep-server", "north-selection"],
              "icr": ["norte-types"], "north-runtime": ["norte-core"]}
     nodes = [{"id": key, "deps": [
         {"pkg": dep, "name": f"alias-{dep}", "dep_kinds": [{"kind": None, "target": None}]}

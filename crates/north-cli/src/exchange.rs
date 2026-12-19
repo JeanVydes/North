@@ -2,24 +2,23 @@
 mod cleanup;
 mod invoke;
 mod output;
+mod prompt;
 
 use super::CommandKind;
 pub(super) use cleanup::Cleanup;
 use cleanup::OwnedSession;
 use output::Output;
 use raep_client::{
-    AssemblyError, Carrier, Client, ClientError, ConnectError, Correlated, Delivery,
-    MessageAssembler, NextError, Processed, SendError,
+    AssemblyError, Carrier, Client, ClientError, ConnectError, Correlated, Delivery, NextError,
+    Processed, SendError,
 };
 use raep_types::{
-    AttachAccess, AttachMode, AttachRequest, Attachment, ClientId, Content, ContentPart, Control,
-    DiscoverRequest, Envelope, ErrorCode, Event, ExecutionId, ExecutionOutcome, Frame, FrameId,
-    InvocationId, Message, MessageId, Negotiate, Request, Response, SessionTarget,
-    StandardErrorCode, SubmitRequest,
+    AdvertisedCapability, AttachAccess, AttachMode, AttachRequest, Attachment, ClientId, Control,
+    DiscoverRequest, Envelope, ErrorCode, ExecutionId, ExtensionName, Frame, FrameId, InvocationId,
+    Negotiate, Request, Response, SessionTarget, StandardErrorCode,
 };
 use std::{
     collections::VecDeque,
-    num::NonZeroUsize,
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::io::AsyncWrite;
@@ -96,9 +95,19 @@ pub(super) async fn execute<C: Carrier>(
     command: CommandKind,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<Exchange<C>, Error<C::Error>> {
+    let capabilities = match &command {
+        CommandKind::Prompt {
+            binding: Some(_), ..
+        } => vec![AdvertisedCapability::Extension(
+            ExtensionName::new(north_selection::EXTENSION).map_err(|_| Error::Protocol)?,
+        )],
+        CommandKind::Prompt { binding: None, .. }
+        | CommandKind::Discover
+        | CommandKind::Invoke(..) => Vec::new(),
+    };
     let offer = Negotiate {
         client: ClientId::generate(),
-        capabilities: Vec::new(),
+        capabilities,
     };
     let mut client = Client::connect(carrier, offer, WINDOW).await?;
     let mut owned = None;
@@ -222,78 +231,13 @@ async fn run<C: Carrier>(
     let Response::Discovery(catalog) = reply(next(client).await?, &discovery)? else {
         return Err(Error::Protocol);
     };
-    let text = match command {
+    let (text, selected) = match command {
         CommandKind::Discover => return output::catalog(&catalog, output).await,
         CommandKind::Invoke(id, input) => {
             return invoke::call(client, &catalog, owned, *id, &input, output).await;
         }
-        CommandKind::Prompt(text) => text,
+        CommandKind::Prompt { text, binding } => (text, binding),
     };
     let binding = create(client, &catalog, owned).await?;
-    submit(client, &binding, text, output).await
-}
-
-async fn submit<C: Carrier>(
-    client: &mut Client<C>,
-    binding: &Attachment,
-    text: String,
-    output: &mut (impl AsyncWrite + Unpin),
-) -> Result<(), Error<C::Error>> {
-    let assembler = MessageAssembler::new(
-        binding,
-        None,
-        NonZeroUsize::MIN,
-        NonZeroUsize::new(MAX_OUTPUT_BYTES).ok_or(Error::Limit)?,
-    );
-    let request = SubmitRequest {
-        attachment: binding.attachment.clone(),
-        invocation: InvocationId::generate(),
-        message: Message {
-            id: MessageId::generate(),
-            content: Content::new(vec![ContentPart::Text(text)]).map_err(|_| Error::Limit)?,
-        },
-    };
-    let submit = send(client, Request::Submit(request)).await?;
-    let mut early = VecDeque::new();
-    let execution = admission(client, &submit, &mut early).await?;
-    consume(client, &execution, early, assembler, output).await
-}
-
-async fn consume<C: Carrier>(
-    client: &mut Client<C>,
-    execution: &ExecutionId,
-    mut early: VecDeque<Processed>,
-    mut assembler: MessageAssembler,
-    output: &mut (impl AsyncWrite + Unpin),
-) -> Result<(), Error<C::Error>> {
-    let mut message = Output::Absent;
-    for _ in 0..MAX_EVENTS {
-        let item = match early.pop_front() {
-            Some(item) => item,
-            None => next(client).await?,
-        };
-        let Frame::Event(frame) = &item.frame else {
-            return Err(Error::Protocol);
-        };
-        if frame.message.execution() != Some(execution) {
-            return Err(Error::Protocol);
-        }
-        if assembler.apply(&item)?.is_some() {
-            message = Output::Applied;
-        } else if matches!(frame.message, Event::Message(_)) {
-            message = Output::Streaming;
-        }
-        if let Some(result) = output::present(&frame.message, output).await? {
-            if !early.is_empty()
-                || (matches!(result, ExecutionOutcome::Completed { .. })
-                    && matches!(message, Output::Streaming))
-            {
-                return Err(Error::Protocol);
-            }
-            client.confirm_processed(&item)?;
-            return output::status(result);
-        }
-        client.confirm_processed(&item)?;
-    }
-    Err(Error::Limit)
+    prompt::submit(client, &binding, text, selected, output).await
 }

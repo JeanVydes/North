@@ -64,7 +64,10 @@ impl BoundModel {
         ))
     }
 
-    pub(super) const fn deployment(&self) -> [u8; 32] {
+    /// Non-secret commitment supplied by the host for this effective deployment.
+    /// It is not an execution grant or evidence that an arbitrary native token originated here.
+    #[must_use]
+    pub const fn deployment(&self) -> [u8; 32] {
         self.deployment
     }
 
@@ -112,7 +115,7 @@ fn deployment_allows_replay(same: bool, sdk: impl FnOnce() -> ReplayDecision) ->
 #[test]
 fn exact_sdk_scope_does_not_authorize_a_deployment_change() -> Result<(), norte_core::Error> {
     use norte_core::{ContinuityScope, ContinuityToken, WireFamily};
-    let reference: ModelRef = "same/identity".parse()?;
+    let reference = ModelRef::new("same".parse()?, "identity".parse()?);
     let token = ContinuityToken::new(
         WireFamily::new("fixture")?,
         ContinuityScope::Exact(reference.clone()),

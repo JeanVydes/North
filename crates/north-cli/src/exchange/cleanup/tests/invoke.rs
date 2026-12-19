@@ -1,4 +1,8 @@
 //! A delivered immediate result is never replayed when Close fails.
+#[allow(
+    clippy::wildcard_imports,
+    reason = "test module uses the fixture prelude"
+)]
 use super::*;
 
 #[tokio::test]

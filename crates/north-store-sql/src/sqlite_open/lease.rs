@@ -20,7 +20,7 @@ pub(super) enum Denied {
 pub(super) const MAX_DB: u64 = 256 * 1024 * 1024;
 
 /// Requires a local Linux filesystem and a dedicated, trusted service UID.
-/// Protects the private file and cooperative lease, not SQLite's own open.
+/// Protects the private file and cooperative lease, not `SQLite`'s own open.
 pub(super) struct Lease(File);
 const FORMAT_XATTR: &str = "user.north_sql_format";
 const FORMAT: &[u8] =
