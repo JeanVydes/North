@@ -11,15 +11,15 @@ publish = false
 [workspace.dependencies]
 north-runtime = { path = "crates/north-runtime", version = "=0.1.0" }
 north-selection = { path = "crates/north-selection", version = "=0.1.0" }
-norte = { git = "https://github.com/JeanVydes/Norte", rev = "d2ea0d69f9abbdfb4ed8183cd0234768788d16f6", version = "=0.1.0", default-features = false, features = ["openai"] }
-norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "d2ea0d69f9abbdfb4ed8183cd0234768788d16f6", version = "=0.1.0", default-features = false }
-icr = { git = "https://github.com/JeanVydes/ICR", rev = "df522839cd6709ad081986bb62cd38fb2140c144", version = "=0.1.0" }
-raep-client = { git = "https://github.com/JeanVydes/RAEP", rev = "a8e55c4eb88d4c15e19de8feb146e97ecdf7d97a", version = "=0.2.0" }
-raep-http = { git = "https://github.com/JeanVydes/RAEP", rev = "a8e55c4eb88d4c15e19de8feb146e97ecdf7d97a", version = "=0.2.0" }
-raep-net = { git = "https://github.com/JeanVydes/RAEP", rev = "a8e55c4eb88d4c15e19de8feb146e97ecdf7d97a", version = "=0.2.0" }
-raep-ports = { git = "https://github.com/JeanVydes/RAEP", rev = "a8e55c4eb88d4c15e19de8feb146e97ecdf7d97a", version = "=0.2.0" }
-raep-server = { git = "https://github.com/JeanVydes/RAEP", rev = "a8e55c4eb88d4c15e19de8feb146e97ecdf7d97a", version = "=0.2.0" }
-raep-types = { git = "https://github.com/JeanVydes/RAEP", rev = "a8e55c4eb88d4c15e19de8feb146e97ecdf7d97a", version = "=0.2.0" }
+norte = { git = "https://github.com/JeanVydes/Norte", rev = "e9a9aebf177cfa7b9b7362bec2ae09851ef3a54d", version = "=0.1.0", default-features = false, features = ["openai"] }
+norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "e9a9aebf177cfa7b9b7362bec2ae09851ef3a54d", version = "=0.1.0", default-features = false }
+icr = { git = "https://github.com/JeanVydes/ICR", rev = "50eb304147ee9cbc47db578ea43c54fbcdc3d8dc", version = "=0.1.0" }
+raep-client = { git = "https://github.com/JeanVydes/RAEP", rev = "5c42b87a85cf28968bc4d3cbe611d9690a373d70", version = "=0.2.0" }
+raep-http = { git = "https://github.com/JeanVydes/RAEP", rev = "5c42b87a85cf28968bc4d3cbe611d9690a373d70", version = "=0.2.0" }
+raep-net = { git = "https://github.com/JeanVydes/RAEP", rev = "5c42b87a85cf28968bc4d3cbe611d9690a373d70", version = "=0.2.0" }
+raep-ports = { git = "https://github.com/JeanVydes/RAEP", rev = "5c42b87a85cf28968bc4d3cbe611d9690a373d70", version = "=0.2.0" }
+raep-server = { git = "https://github.com/JeanVydes/RAEP", rev = "5c42b87a85cf28968bc4d3cbe611d9690a373d70", version = "=0.2.0" }
+raep-types = { git = "https://github.com/JeanVydes/RAEP", rev = "5c42b87a85cf28968bc4d3cbe611d9690a373d70", version = "=0.2.0" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
