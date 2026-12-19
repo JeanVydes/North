@@ -1,6 +1,6 @@
 //! Tie the native SDK port to the host's deployment commitment.
 use crate::{Fingerprint, InvalidInput, Submission};
-use norte_core::{Digest, Model, ModelRef, ModelRequest, Part, ReplayDecision};
+use norte_core::{ContinuityAdapter, Digest, Model, ModelRef, ModelRequest, Part, ReplayDecision};
 use std::sync::Arc;
 
 /// Resolved SDK port and its non-secret deployment identity. Not a grant.
@@ -31,6 +31,15 @@ impl BoundModel {
     #[must_use]
     pub const fn reference(&self) -> &ModelRef {
         &self.reference
+    }
+
+    /// Continuity adapter contained in the authorized model binding.
+    ///
+    /// This accessor exposes only replay policy. It does not expose the model
+    /// port and cannot be used to issue inference requests.
+    #[must_use]
+    pub fn continuity(&self) -> &dyn ContinuityAdapter {
+        self.port.continuity()
     }
 
     /// Reproduce the persisted receipt for reconciliation only. Submit
