@@ -122,55 +122,39 @@ change the pin or extend the wire to unblock this evidence.
 
 ## W19 review and integration
 
-Apply permanent mandate §§19, 21 and 27 and annex N, P, Q and T. Jean's
-15 December 2026 directives (UTC−05:00) assign global acceptance to both
-reviewers at 09:00 and delegate merge decisions to both at 09:02. The latter
-supersedes **only** the personal review and approval requirement at steps
-8–9 of §21 (including N05 and Q). The original sequence remains mandatory.
-Neither delegation authorizes publication, releases, tags, history rewrites,
-deletion or other irreversible actions outside the approved merge. Those
-require Jean's explicit authorization. Never bypass repository protections,
-push directly to main, or infer permission from silence, ambiguous replies,
-permission to start, urgency, small scope, documentation changes or green CI.
+W19 requires substantive code review, verified acceptance criteria, dependency
+graph validation and passing CI tied to the exact candidate SHA. External
+technical review is permitted, but no particular model, reviewer handle,
+number of reviewers, formal GitHub review record or multi-agent approval is
+required. Record review findings and their resolution accurately; never invent
+an approval. Jean authorizes integration of the current five-repository
+cohort, in dependency order and using merge commits. This authorization does
+not permit bypassing repository protections, required checks or merge queues,
+rewriting history, pushing directly to main, or claiming unverified results.
 
 ### Required sequence
 
 1. Investigate existing implementations under the [reuse policy](../AGENTS.md#reuse-existing-implementations).
    Audit main, relevant branches and PRs, shared contracts and real consumers.
-2. Settle the design before implementation. A designated decision-maker
-   determines ownership, contracts, alternatives and invariants. A separate
-   lead auditor independently challenges those decisions. Resolve
-   disagreements with evidence before proceeding.
-3. A specialist distinct from both reviewers implements. Manager coordinates
-   and does not implement. Neither reviewer may be an implementer.
-4. Obtain independent technical review from both reviewers for every exact
-   commit introduced by the PR and separately for the complete final PR
-   head against its effective base. Verify actual composition, including
-   dependent changes; isolated checks do not prove integration.
-5. Correct findings and repeat the affected steps until both reviewers
-   explicitly approve each commit and the final composition. Record separate
-   verdicts with reviewer, scope, evidence and full SHA. Changed commits need
-   fresh approvals; unchanged ancestors retain theirs. A changed head or
-   effective base invalidates composition approvals, CI evidence and merge votes.
-6. Manager audits the corrected candidate, integrated behavior, dependencies
-   and outstanding findings. Return defects to the responsible specialist.
-7. Require passing CI for the exact final head and verify the tested
-   composition against the current base. Never weaken checks.
-8. Present the PR for review with the exact head and base, approvals, CI,
-   evidence and limitations. Under the delegation, submit this packet to
-   both reviewers instead of waiting for Jean's personal review.
-9. Obtain two independent explicit **merge** votes for the same PR, exact
-   head and reviewed base in place of Jean's former individual approval.
-   Technical approval is not a merge vote. If either reviewer is unavailable
-   or withholds approval, report and block this integration. Neither Manager,
-   another model, the author nor CI may supply a missing decision.
-10. Manager executes the approved merge only after rechecking both votes,
-    exact revisions, CI and repository controls. Stop on drift.
-11. Verify CI on the exact resulting main SHA and verify the integrated
-    guarantees through their consumers. Investigate regressions before closure.
-12. Update the inventory with evidence and account for residual work. Clean
-    up only authorized, verified North artifacts. Preserve branches, worktrees
-    and unique evidence unless preservation is proven and removal authorized.
+2. Verify the implementation against its documented ownership, contracts,
+   invariants and acceptance criteria. Review the code and complete
+   composition, including dependent changes; isolated checks do not prove
+   integration. Resolve concrete findings before merging.
+3. Verify exact dependency revisions, the resolved dependency graph and
+   repository-specific gates. Do not weaken checks or claim unsupported
+   behavior.
+4. Require passing CI for the exact final head and confirm the tested
+   composition against the current base. A changed head or base invalidates
+   that evidence and requires the affected checks to run again.
+5. Before each authorized merge, recheck the exact head, base, CI, merge
+   method and repository controls. Merge the cohort in dependency order with
+   merge commits. Stop on drift or a protection/queue requirement; never
+   bypass it.
+6. Verify CI on each resulting main SHA and verify integrated guarantees
+   through their consumers. Investigate regressions before closure.
+7. Update the inventory with evidence and account for residual work. Clean up
+   only authorized, verified artifacts. Preserve branches, worktrees and
+   unique evidence unless preservation is proven and removal authorized.
 
 ### Cumulative audit and closure
 
@@ -188,11 +172,10 @@ responsible agent, implementation or decision, verifiable evidence, findings,
 acceptance criteria, applicable exact SHA, independent reviews and outstanding
 authorization. Add IDs without repurposing old ones. Prove equivalence for
 duplicates, cite revocations, justify exclusions and demonstrate blockers.
-Keep independent work moving during reviews, reporting and local blocks.
-Recover interrupted assignments and reassign available specialists to real
-independent work; distinguish assigned from running. Do not manufacture work.
-Both reviewers must independently assess every ID and explicitly approve
-global completion. Neither a PR approval nor Manager can close the mandate.
+Keep useful work moving during reviews, reporting and local blocks. Recover
+interrupted work and distinguish assigned from running; do not manufacture
+work. Close obligations only with the evidence and acceptance criteria recorded
+for their exact scope and SHA.
 
 Report functional parity (excluding the TUI), architecture maturity, code
 quality, security, performance, integration and guarantee coverage separately.
