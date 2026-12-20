@@ -10,13 +10,25 @@ mod config_cases;
 mod end_to_end;
 #[path = "eh/graph_cases.rs"]
 mod graph_cases;
+#[path = "eh/lock_cases.rs"]
+mod lock_cases;
 #[path = "eh/process.rs"]
 mod process;
+#[path = "eh/profile_cases.rs"]
+mod profile_cases;
+#[path = "eh/publication_cases.rs"]
+mod publication_cases;
 #[path = "eh/registry_cases.rs"]
 mod registry_cases;
 #[path = "eh/registry_extras.rs"]
 mod registry_extras;
+#[path = "eh/registry_lifecycle.rs"]
+mod registry_lifecycle;
 #[path = "eh/registry_types.rs"]
 mod registry_types;
+#[path = "eh/report_cases.rs"]
+mod report_cases;
+#[path = "eh/source_cases.rs"]
+mod source_cases;
 #[path = "eh/support.rs"]
 mod support;

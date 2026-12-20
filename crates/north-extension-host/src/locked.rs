@@ -2,17 +2,83 @@
 
 use north_extension_api::{Cardinality, ExtensionAlias, ExtensionId, ServiceId};
 use semver::Version;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
+use std::fmt;
 
 use crate::source::ResolvedGitOrigin;
+
+fn valid_digest_hex(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+macro_rules! digest_type {
+    ($name:ident, $message:literal) => {
+        #[doc = concat!("Validated ", stringify!($name), " identity.")]
+        #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub struct $name(String);
+
+        impl $name {
+            /// Validates a lowercase hex digest at a serialization boundary.
+            ///
+            /// # Errors
+            /// Returns a lockfile format error when the digest is malformed.
+            pub fn parse_hex(value: impl Into<String>) -> Result<Self, crate::error::LockError> {
+                let value = value.into();
+                if valid_digest_hex(&value) {
+                    Ok(Self(value))
+                } else {
+                    Err(crate::error::LockError::InvalidDigest)
+                }
+            }
+
+            /// Wraps output of the internal SHA-256 hex helper.
+            pub(crate) fn from_digest_hex(value: String) -> Self {
+                Self(value)
+            }
+
+            /// Borrows the validated digest text.
+            #[must_use]
+            pub fn as_str(&self) -> &str {
+                &self.0
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&self.0)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let value = String::deserialize(deserializer)?;
+                Self::parse_hex(value).map_err(de::Error::custom)
+            }
+        }
+    };
+}
+
+digest_type!(ArtifactDigest, "invalid artifact digest");
+digest_type!(CargoLockDigest, "invalid cargo lock digest");
+digest_type!(ManifestDigest, "invalid manifest digest");
+digest_type!(CompositionDigest, "invalid composition digest");
+digest_type!(DeclarationDigest, "invalid declaration digest");
 
 /// The published composed-host artifact record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LockedArtifact {
-    digest: String,
-    cargo_lock_digest: String,
-    path: String,
+    digest: ArtifactDigest,
+    cargo_lock_digest: CargoLockDigest,
     target: String,
     compiler: String,
 }
@@ -21,16 +87,14 @@ impl LockedArtifact {
     /// Constructs an artifact record.
     #[must_use]
     pub fn new(
-        digest: String,
-        cargo_lock_digest: String,
-        path: String,
+        digest: ArtifactDigest,
+        cargo_lock_digest: CargoLockDigest,
         target: String,
         compiler: String,
     ) -> Self {
         Self {
             digest,
             cargo_lock_digest,
-            path,
             target,
             compiler,
         }
@@ -38,14 +102,14 @@ impl LockedArtifact {
 
     /// The artifact SHA-256 digest.
     #[must_use]
-    pub fn digest(&self) -> &str {
+    pub fn digest(&self) -> &ArtifactDigest {
         &self.digest
     }
 
-    /// The artifact path relative to the instance root.
+    /// The generated Cargo.lock digest.
     #[must_use]
-    pub fn path(&self) -> &str {
-        &self.path
+    pub fn cargo_lock_digest(&self) -> &CargoLockDigest {
+        &self.cargo_lock_digest
     }
 }
 
@@ -57,7 +121,7 @@ pub struct LockedExtension {
     identity: ExtensionId,
     version: Version,
     origin: ResolvedGitOrigin,
-    manifest_digest: String,
+    manifest_digest: ManifestDigest,
     #[serde(default)]
     provides: Vec<LockedService>,
     #[serde(default)]
@@ -72,7 +136,7 @@ impl LockedExtension {
         identity: ExtensionId,
         version: Version,
         origin: ResolvedGitOrigin,
-        manifest_digest: String,
+        manifest_digest: ManifestDigest,
         provides: Vec<LockedService>,
         requires: Vec<LockedRequirement>,
     ) -> Self {
@@ -107,7 +171,7 @@ impl LockedExtension {
 
     /// The manifest digest.
     #[must_use]
-    pub fn manifest_digest(&self) -> &str {
+    pub fn manifest_digest(&self) -> &ManifestDigest {
         &self.manifest_digest
     }
 

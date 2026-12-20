@@ -3,65 +3,13 @@
 use super::registry_extras::{
     failing_factory, greedy_factory, mismatch_factory, multi_factory, rogue_factory, silent_factory,
 };
-use super::registry_types::{alpha_factory, consumer_factory, observer_factory, zeta_factory};
-use super::support::{R, private_tempdir, read, write};
-use north_extension_api::{
-    ApiCompatibility, Cardinality, Extension, ExtensionId, ExtensionIdentity, ExtensionManifest,
-    ExtensionName, ProvidedService, RequiredService, ServiceId,
+use super::registry_types::{
+    alpha_factory, consumer_factory, manifest, observer_factory, provider_manifest, registration,
+    root_for, zeta_factory,
 };
-use north_extension_host::layout::InstanceRoot;
-use north_extension_host::registry::Registration;
-use semver::{Version, VersionReq};
-use std::collections::BTreeMap;
+use super::support::{R, private_tempdir, read, write};
+use north_extension_api::{Cardinality, ExtensionId};
 use std::str::FromStr;
-
-fn manifest(
-    id: &str,
-    provides: &[(&str, &str)],
-    requires: &[(&str, &str, Cardinality)],
-) -> R<ExtensionManifest> {
-    let mut provided_map = BTreeMap::new();
-    for (service, version) in provides {
-        provided_map.insert(
-            ServiceId::from_str(service)?,
-            ProvidedService::new(Version::parse(version)?),
-        );
-    }
-    let mut required_map = BTreeMap::new();
-    for (service, version, cardinality) in requires {
-        required_map.insert(
-            ServiceId::from_str(service)?,
-            RequiredService::new(VersionReq::parse(version)?, *cardinality),
-        );
-    }
-    Ok(ExtensionManifest::new(
-        ExtensionIdentity::new(
-            ExtensionId::from_str(id)?,
-            ExtensionName::from_str("Test")?,
-            Version::new(0, 1, 0),
-            None,
-            None,
-            None,
-        ),
-        ApiCompatibility::new(Version::new(0, 1, 0)),
-        provided_map,
-        required_map,
-    ))
-}
-
-fn provider_manifest(id: &str) -> R<ExtensionManifest> {
-    manifest(id, &[("test.service", "0.1.0")], &[])
-}
-
-fn registration(manifest: ExtensionManifest, factory: fn() -> Box<dyn Extension>) -> Registration {
-    Registration::new(manifest, None, String::new(), factory)
-}
-
-fn root_for(dir: &std::path::Path) -> R<InstanceRoot> {
-    let root = InstanceRoot::for_config(&dir.join("north.toml"))?;
-    root.ensure_layout()?;
-    Ok(root)
-}
 
 #[tokio::test]
 async fn eh11_eh16_same_instance_order_and_reverse_shutdown() -> R {
@@ -69,7 +17,7 @@ async fn eh11_eh16_same_instance_order_and_reverse_shutdown() -> R {
     write(&dir.join("north.toml"), super::support::minimal_config())?;
     let root = root_for(&dir)?;
     let registrations = vec![
-        registration(provider_manifest("test.alpha")?, alpha_factory),
+        registration(provider_manifest("test.alpha")?, alpha_factory)?,
         registration(
             manifest(
                 "test.consumer",
@@ -77,7 +25,7 @@ async fn eh11_eh16_same_instance_order_and_reverse_shutdown() -> R {
                 &[("test.service", "0.1.0", Cardinality::ExactlyOne)],
             )?,
             consumer_factory,
-        ),
+        )?,
         registration(
             manifest(
                 "test.observer",
@@ -85,7 +33,7 @@ async fn eh11_eh16_same_instance_order_and_reverse_shutdown() -> R {
                 &[("test.service", "0.1.0", Cardinality::ZeroOrOne)],
             )?,
             observer_factory,
-        ),
+        )?,
     ];
     let running = north_extension_host::initialize_all(registrations, &root).await?;
     assert_eq!(
@@ -130,8 +78,8 @@ async fn eh10_multi_provider_order_is_deterministic() -> R {
     write(&dir.join("north.toml"), super::support::minimal_config())?;
     let root = root_for(&dir)?;
     let registrations = vec![
-        registration(provider_manifest("test.zeta")?, zeta_factory),
-        registration(provider_manifest("test.alpha")?, alpha_factory),
+        registration(provider_manifest("test.zeta")?, zeta_factory)?,
+        registration(provider_manifest("test.alpha")?, alpha_factory)?,
         registration(
             manifest(
                 "test.multi",
@@ -139,7 +87,7 @@ async fn eh10_multi_provider_order_is_deterministic() -> R {
                 &[("test.service", "0.1.0", Cardinality::OneOrMore)],
             )?,
             multi_factory,
-        ),
+        )?,
     ];
     let running = north_extension_host::initialize_all(registrations, &root).await?;
     assert_eq!(
@@ -160,7 +108,7 @@ async fn eh12_contract_type_mismatch_is_rejected() -> R {
     write(&dir.join("north.toml"), super::support::minimal_config())?;
     let root = root_for(&dir)?;
     let registrations = vec![
-        registration(provider_manifest("test.alpha")?, alpha_factory),
+        registration(provider_manifest("test.alpha")?, alpha_factory)?,
         registration(
             manifest(
                 "test.consumer",
@@ -168,7 +116,7 @@ async fn eh12_contract_type_mismatch_is_rejected() -> R {
                 &[("test.service", "0.1.0", Cardinality::ExactlyOne)],
             )?,
             mismatch_factory,
-        ),
+        )?,
     ];
     let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
         return Err("mismatch must fail".into());
@@ -188,7 +136,7 @@ async fn eh13_undeclared_publication_is_rejected() -> R {
     let registrations = vec![registration(
         manifest("test.rogue", &[], &[])?,
         rogue_factory,
-    )];
+    )?];
     let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
         return Err("undeclared publication must fail".into());
     };
@@ -207,7 +155,7 @@ async fn eh14_missing_publication_is_rejected() -> R {
     let registrations = vec![registration(
         provider_manifest("test.silent")?,
         silent_factory,
-    )];
+    )?];
     let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
         return Err("missing publication must fail".into());
     };
@@ -229,7 +177,7 @@ async fn eh15_initialization_failure_cleans_up_in_order() -> R {
     write(&dir.join("north.toml"), super::support::minimal_config())?;
     let root = root_for(&dir)?;
     let registrations = vec![
-        registration(provider_manifest("test.alpha")?, alpha_factory),
+        registration(provider_manifest("test.alpha")?, alpha_factory)?,
         registration(
             manifest(
                 "test.failing",
@@ -237,7 +185,7 @@ async fn eh15_initialization_failure_cleans_up_in_order() -> R {
                 &[("test.service", "0.1.0", Cardinality::ExactlyOne)],
             )?,
             failing_factory,
-        ),
+        )?,
     ];
     let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
         return Err("failure must abort composition".into());
@@ -280,8 +228,8 @@ async fn eh13_undeclared_dependency_is_rejected() -> R {
     write(&dir.join("north.toml"), super::support::minimal_config())?;
     let root = root_for(&dir)?;
     let registrations = vec![
-        registration(provider_manifest("test.alpha")?, alpha_factory),
-        registration(manifest("test.greedy", &[], &[])?, greedy_factory),
+        registration(provider_manifest("test.alpha")?, alpha_factory)?,
+        registration(manifest("test.greedy", &[], &[])?, greedy_factory)?,
     ];
     let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
         return Err("undeclared dependency must fail".into());

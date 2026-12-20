@@ -2,7 +2,7 @@
 
 use crate::commands::CANONICAL_NORTH_SOURCE;
 use crate::config::Activation;
-use crate::error::HostError;
+use crate::error::{ArtifactError, HostError};
 use crate::layout::InstanceRoot;
 use crate::lockfile;
 use crate::source::RepositoryUrl;
@@ -12,6 +12,17 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::str::FromStr;
 
+/// Synchronization state of one listed declaration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListState {
+    /// The declaration matches a synchronized locked origin.
+    Resolved,
+    /// No locked origin matches this declaration.
+    Unresolved,
+    /// The declaration is disabled in the active configuration.
+    Disabled,
+}
+
 /// One configured extension as reported by `list`.
 #[derive(Clone, Debug)]
 pub struct ListEntry {
@@ -19,9 +30,11 @@ pub struct ListEntry {
     pub alias: north_extension_api::ExtensionAlias,
     /// Activation state.
     pub activation: Activation,
-    /// Canonical identity when synchronization resolved it.
+    /// Synchronization state of this declaration.
+    pub state: ListState,
+    /// Canonical identity when a locked origin matches this declaration.
     pub identity: Option<ExtensionId>,
-    /// Resolved revision text when synchronization resolved it.
+    /// Resolved revision text when a locked origin matches.
     pub revision: Option<String>,
     /// Declared source description.
     pub source: String,
@@ -37,11 +50,25 @@ pub fn list(config_path: &Path) -> Result<Vec<ListEntry>, HostError> {
     let lock = lockfile::load_optional(&root.lockfile())?;
     let mut entries = Vec::with_capacity(config.declarations().len());
     for declaration in config.declarations() {
+        // Locked identity follows the canonical origin, never the alias:
+        // renaming an alias keeps its identity, while changing repository,
+        // revision or package loses unrelated locked metadata.
         let locked = lock.as_ref().and_then(|lock| {
-            lock.extensions()
-                .iter()
-                .find(|item| item.alias() == declaration.alias())
+            declaration.git().and_then(|git| {
+                lock.extensions().iter().find(|item| {
+                    item.origin().repository() == git.repository()
+                        && item.origin().revision() == git.revision()
+                        && item.origin().package() == git.package()
+                })
+            })
         });
+        let state = if declaration.activation() == Activation::Disabled {
+            ListState::Disabled
+        } else if locked.is_some() {
+            ListState::Resolved
+        } else {
+            ListState::Unresolved
+        };
         let source = match declaration.source() {
             crate::config::ExtensionSource::Git(git) => format!(
                 "git {}@{} package {}",
@@ -56,6 +83,7 @@ pub fn list(config_path: &Path) -> Result<Vec<ListEntry>, HostError> {
         entries.push(ListEntry {
             alias: declaration.alias().clone(),
             activation: declaration.activation(),
+            state,
             identity: locked.map(|item| item.identity().clone()),
             revision: locked.map(|item| item.origin().revision().as_str().to_owned()),
             source,
@@ -73,6 +101,11 @@ pub fn render_list(entries: &[ListEntry]) -> String {
             Activation::Enabled => "enabled",
             Activation::Disabled => "disabled",
         };
+        let state = match entry.state {
+            ListState::Resolved => "resolved",
+            ListState::Unresolved => "unresolved",
+            ListState::Disabled => "disabled",
+        };
         let identity = entry
             .identity
             .as_ref()
@@ -80,7 +113,7 @@ pub fn render_list(entries: &[ListEntry]) -> String {
         let revision = entry.revision.as_deref().unwrap_or("-");
         let _ = writeln!(
             out,
-            "{}\t{activation}\t{identity}\t{revision}\t{}",
+            "{}\t{activation}\t{state}\t{identity}\t{revision}\t{}",
             entry.alias, entry.source
         );
     }
@@ -105,10 +138,17 @@ pub struct GraphEdge {
 /// # Errors
 /// Returns an error when the documented preconditions are not met.
 pub fn graph(config_path: &Path) -> Result<Vec<GraphEdge>, HostError> {
+    let config = crate::config::load(config_path)?;
+    if !config.any_enabled() {
+        return Ok(Vec::new());
+    }
     let root = InstanceRoot::for_config(config_path)?;
     let lock = lockfile::load_optional(&root.lockfile())?.ok_or(crate::error::HostError::Lock(
         crate::error::LockError::Missing,
     ))?;
+    if lock.declaration_digest() != &lockfile::declaration_digest(&config) {
+        return Err(HostError::Artifact(ArtifactError::StaleDeclarations));
+    }
     let mut edges = Vec::new();
     for consumer in lock.extensions() {
         for required in consumer.requires() {

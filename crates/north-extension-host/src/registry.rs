@@ -17,7 +17,7 @@ use crate::source::ResolvedGitOrigin;
 pub struct Registration {
     manifest: ExtensionManifest,
     origin: Option<ResolvedGitOrigin>,
-    manifest_digest: String,
+    manifest_digest: crate::locked::ManifestDigest,
     factory: fn() -> Box<dyn Extension>,
 }
 
@@ -26,7 +26,7 @@ impl Registration {
     pub fn new(
         manifest: ExtensionManifest,
         origin: Option<ResolvedGitOrigin>,
-        manifest_digest: String,
+        manifest_digest: crate::locked::ManifestDigest,
         factory: fn() -> Box<dyn Extension>,
     ) -> Self {
         Self {
@@ -51,14 +51,20 @@ impl Registration {
 
     /// The manifest digest committed into the composition.
     #[must_use]
-    pub fn manifest_digest(&self) -> &str {
+    pub fn manifest_digest(&self) -> &crate::locked::ManifestDigest {
         &self.manifest_digest
     }
 }
 
-/// Running extension instances in initialization order.
+/// Running extension instances and their published services.
+///
+/// The registry keeps published services alive for the whole composition:
+/// consumers hold typed handles to the same instances, and registry-owned
+/// references are released only at each provider's shutdown boundary, after
+/// every dependent consumer has already shut down.
 pub struct RunningExtensions {
     instances: Vec<(ExtensionId, Box<dyn Extension>)>,
+    services: BTreeMap<ServiceId, Vec<ErasedService>>,
 }
 
 impl RunningExtensions {
@@ -70,6 +76,10 @@ impl RunningExtensions {
 
     /// Shuts instances down in reverse initialization order.
     ///
+    /// A provider's published services stay available while its consumers
+    /// shut down and are released right after the provider itself stops.
+    /// One failed shutdown never prevents the remaining shutdowns.
+    ///
     /// # Errors
     /// Returns a typed host error when an extension fails to shut down.
     pub async fn shutdown(mut self) -> Result<(), HostError> {
@@ -79,10 +89,14 @@ impl RunningExtensions {
                 && failure.is_none()
             {
                 failure = Some(HostError::Shutdown {
-                    extension: id,
+                    extension: id.clone(),
                     message: bounded_message(&error),
                 });
             }
+            self.services.retain(|_, entries| {
+                entries.retain(|entry| entry.provider != id);
+                !entries.is_empty()
+            });
         }
         match failure {
             Some(error) => Err(error),
@@ -100,12 +114,138 @@ fn bounded_message(error: &ExtensionError) -> String {
     }
 }
 
+async fn rollback(
+    instances: &mut Vec<(ExtensionId, Box<dyn Extension>)>,
+    failing: Option<Box<dyn Extension>>,
+    failing_id: &ExtensionId,
+) -> Vec<String> {
+    let mut diagnostics = Vec::new();
+    if let Some(mut instance) = failing
+        && let Err(error) = instance.shutdown().await
+    {
+        diagnostics.push(format!("{failing_id}: {}", bounded_message(&error)));
+    }
+    while let Some((id, mut instance)) = instances.pop() {
+        if let Err(error) = instance.shutdown().await {
+            diagnostics.push(format!("{id}: {}", bounded_message(&error)));
+        }
+    }
+    diagnostics
+}
+
+fn with_diagnostics(
+    original: HostError,
+    extension: &ExtensionId,
+    diagnostics: &[String],
+) -> HostError {
+    if diagnostics.is_empty() {
+        return original;
+    }
+    let joined = diagnostics.join("; ");
+    let detail = format!("cleanup failures: {joined}");
+    match original {
+        HostError::Initialization {
+            extension: owner,
+            message,
+        } => {
+            let combined = format!("{message}; {detail}");
+            HostError::Initialization {
+                extension: owner,
+                message: if combined.len() <= 512 {
+                    combined
+                } else {
+                    format!("{message} (cleanup failures: {})", diagnostics.len())
+                },
+            }
+        }
+        other => {
+            let text = other.to_string();
+            let combined = format!("{text}; {detail}");
+            HostError::Initialization {
+                extension: extension.clone(),
+                message: if combined.len() <= 512 {
+                    combined
+                } else {
+                    format!("{text} (cleanup failures: {})", diagnostics.len())
+                },
+            }
+        }
+    }
+}
+
+type InitOutcome = Result<
+    (Box<dyn Extension>, Vec<(ServiceId, ErasedService)>),
+    (HostError, Option<Box<dyn Extension>>),
+>;
+
+async fn initialize_one(
+    registration: &Registration,
+    root: &InstanceRoot,
+    visible: &BTreeMap<ServiceId, Vec<ErasedService>>,
+    id: &ExtensionId,
+) -> InitOutcome {
+    let dir = root.ensure_extension_dir(id).map_err(|_| {
+        (
+            HostError::Initialization {
+                extension: id.clone(),
+                message: "extension directory preparation failed".to_owned(),
+            },
+            None,
+        )
+    })?;
+    let directory = ExtensionDirectory::new(dir).map_err(|_| {
+        (
+            HostError::Initialization {
+                extension: id.clone(),
+                message: "extension directory validation failed".to_owned(),
+            },
+            None,
+        )
+    })?;
+    let mut instance = (registration.factory)();
+    let mut access = InitAccess {
+        manifest: registration.manifest(),
+        visible,
+        staged: Vec::new(),
+    };
+    let init_result = {
+        let mut context = ExtensionContext::new(directory, &mut access);
+        instance.initialize(&mut context).await
+    };
+    if let Err(error) = init_result {
+        return Err((
+            HostError::Initialization {
+                extension: id.clone(),
+                message: bounded_message(&error),
+            },
+            Some(instance),
+        ));
+    }
+    let staged = std::mem::take(&mut access.staged);
+    let declared: BTreeSet<&ServiceId> = registration.manifest().provides().keys().collect();
+    let published: BTreeSet<&ServiceId> = staged.iter().map(|(sid, _)| sid).collect();
+    if published != declared {
+        let missing = declared
+            .difference(&published)
+            .next()
+            .map(|sid| (*sid).clone());
+        let error = match missing {
+            Some(service) => HostError::Composition(CompositionError::MissingPublication(service)),
+            None => HostError::Io,
+        };
+        return Err((error, Some(instance)));
+    }
+    Ok((instance, staged))
+}
+
 /// Initializes registrations in validated dependency order.
 ///
 /// Graph validation completes before any factory runs. A provider becomes
-/// visible only after its full declared publication validates; on failure
-/// the failing instance and every previously initialized instance are shut
-/// down in reverse order.
+/// visible only after its full declared publication validates. Every
+/// failure after initialization has begun follows one rollback path: the
+/// failing instance (when entered) and every previously initialized
+/// instance receive shutdown exactly once, in reverse order, and the
+/// original failure is preserved with bounded cleanup diagnostics.
 ///
 /// # Errors
 /// Returns a typed host error when validation or any extension initialization fails; started instances are stopped in reverse order.
@@ -123,63 +263,28 @@ pub async fn initialize_all(
     let mut visible: BTreeMap<ServiceId, Vec<ErasedService>> = BTreeMap::new();
     let mut running = RunningExtensions {
         instances: Vec::new(),
+        services: BTreeMap::new(),
     };
 
     for id in &order {
         let registration = by_id
             .get(id)
             .ok_or_else(|| HostError::Graph(crate::error::GraphError::Cycle(id.clone())))?;
-        let dir = root.ensure_extension_dir(id)?;
-        let directory = ExtensionDirectory::new(dir).map_err(|_| HostError::Io)?;
-        let mut instance = (registration.factory)();
-        let mut access = InitAccess {
-            manifest: registration.manifest(),
-            visible: &visible,
-            staged: Vec::new(),
-        };
-        let init_result = {
-            let mut context = ExtensionContext::new(directory, &mut access);
-            instance.initialize(&mut context).await
-        };
-        if let Err(error) = init_result {
-            let _ = instance.shutdown().await;
-            let _ = RunningExtensions {
-                instances: std::mem::take(&mut running.instances),
-            }
-            .shutdown()
-            .await;
-            return Err(HostError::Initialization {
-                extension: id.clone(),
-                message: bounded_message(&error),
-            });
-        }
-        let staged = std::mem::take(&mut access.staged);
-        let declared: BTreeSet<&ServiceId> = registration.manifest().provides().keys().collect();
-        let published: BTreeSet<&ServiceId> = staged.iter().map(|(sid, _)| sid).collect();
-        if published != declared {
-            let missing = declared
-                .difference(&published)
-                .next()
-                .map(|sid| (*sid).clone());
-            let _ = instance.shutdown().await;
-            let _ = RunningExtensions {
-                instances: std::mem::take(&mut running.instances),
-            }
-            .shutdown()
-            .await;
-            return Err(match missing {
-                Some(service) => {
-                    HostError::Composition(CompositionError::MissingPublication(service))
+        match initialize_one(registration, root, &visible, id).await {
+            Ok((instance, staged)) => {
+                for (service, erased) in staged {
+                    visible.entry(service).or_default().push(erased);
                 }
-                // Undeclared publications are rejected during publish, so a
-                // set mismatch without a missing service cannot arise here.
-                None => HostError::Io,
-            });
+                running.instances.push((id.clone(), instance));
+            }
+            Err((original, failing)) => {
+                let mut instances = std::mem::take(&mut running.instances);
+                let diagnostics = rollback(&mut instances, failing, id).await;
+                drop(visible);
+                return Err(with_diagnostics(original, id, diagnostics.as_slice()));
+            }
         }
-        for (service, erased) in staged {
-            visible.entry(service).or_default().push(erased);
-        }
-        running.instances.push((id.clone(), instance));
     }
+    running.services = visible;
     Ok(running)
 }

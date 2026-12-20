@@ -103,3 +103,30 @@ pub(super) fn extensions_section(
         "[extensions]\nprovider = {{ git = \"file://{repo}\", rev = \"{rev}\", package = \"example-provider\" }}\nconsumer = {{ git = \"file://{repo}\", rev = \"{rev}\", package = \"example-consumer\" }}\n{observer_alias} = {{ git = \"file://{repo}\", rev = \"{rev}\", package = \"example-observer\", disabled = {observer_disabled} }}\n"
     )
 }
+
+/// Synchronizes one fixture instance through the host library.
+pub(super) fn sync_fixture(
+    config: &Path,
+    north_repo: &Path,
+    north_rev: &str,
+    profile: north_extension_host::build::BuildProfile,
+) -> R<north_extension_host::SyncOutcome> {
+    use north_extension_host::commands::SyncOptions;
+    use north_extension_host::source::{GitRevision, RepositoryUrl};
+    use std::str::FromStr;
+    let source = RepositoryUrl::new(&format!("file://{}", north_repo.display()))?;
+    let mut options = SyncOptions::new(source);
+    options.north_revision = Some(GitRevision::from_str(north_rev)?);
+    options.profile = profile;
+    Ok(north_extension_host::sync(config, &options)?)
+}
+
+static HEAVY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Serializes scenarios that compile a generated host: parallel Cargo builds
+/// share the package cache and can starve daemon readiness.
+pub(super) fn heavy_guard() -> std::sync::MutexGuard<'static, ()> {
+    HEAVY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}

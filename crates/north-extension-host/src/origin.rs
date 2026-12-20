@@ -3,16 +3,23 @@
 use crate::error::SourceError;
 use crate::layout::sha256_hex;
 use north_extension_api::PackageName;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de};
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 use url::Url;
 
 /// A validated repository URL for an extension source.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(transparent)]
 pub struct RepositoryUrl(Url);
+
+impl<'de> Deserialize<'de> for RepositoryUrl {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::new(&value).map_err(de::Error::custom)
+    }
+}
 
 impl RepositoryUrl {
     /// Validates an HTTPS or absolute local-file repository URL.
@@ -99,9 +106,16 @@ impl FromStr for RepositoryUrl {
 }
 
 /// A full lowercase 40-character Git commit revision.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 pub struct GitRevision(String);
+
+impl<'de> Deserialize<'de> for GitRevision {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Self::new(value).map_err(de::Error::custom)
+    }
+}
 
 impl GitRevision {
     /// Validates a full lowercase hexadecimal commit identifier.

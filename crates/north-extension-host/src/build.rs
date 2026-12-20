@@ -21,6 +21,15 @@ pub enum BuildProfile {
 }
 
 impl BuildProfile {
+    /// Profile argument accepted by `cargo build --profile`.
+    #[must_use]
+    pub fn cargo_arg(self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::Release => "release",
+        }
+    }
+
     /// Directory name Cargo uses below `target` for this profile.
     #[must_use]
     pub fn directory(self) -> &'static str {
@@ -56,16 +65,23 @@ impl FromStr for BuildProfile {
 /// # Errors
 /// Returns a typed host error when the compiler identity cannot be captured.
 pub fn compiler_identity() -> Result<String, HostError> {
-    let output = crate::source::run_command("rustc", &["-vV"], None)?;
-    if !output.status.success() {
+    let output = crate::source::run_command(
+        "rustc",
+        &["-vV"],
+        None,
+        64 * 1024,
+        std::time::Duration::from_secs(30),
+    )?;
+    if !output.status.success() || output.truncated {
         return Err(HostError::Build(BuildError::CargoFailed("rustc-version")));
     }
     let text = String::from_utf8(output.stdout)
         .map_err(|_| HostError::Build(BuildError::CargoFailed("rustc-version")))?;
-    text.lines()
-        .next()
-        .map(str::to_owned)
-        .ok_or(HostError::Build(BuildError::CargoFailed("rustc-version")))
+    let identity = text.trim().to_owned();
+    if identity.is_empty() {
+        return Err(HostError::Build(BuildError::CargoFailed("rustc-version")));
+    }
+    Ok(identity)
 }
 
 #[derive(Serialize)]
@@ -110,7 +126,7 @@ pub struct GeneratedExtension {
     /// Resolved Git origin of the selected package.
     pub origin: ResolvedGitOrigin,
     /// Manifest digest committed into the composition.
-    pub manifest_digest: String,
+    pub manifest_digest: crate::locked::ManifestDigest,
 }
 
 /// Writes the generated Cargo project below one staging directory.
@@ -205,18 +221,21 @@ pub fn build_project(project: &Path, profile: BuildProfile) -> Result<PathBuf, H
         "cargo",
         &["generate-lockfile", "--manifest-path", manifest_text],
         None,
+        1024 * 1024,
+        std::time::Duration::from_secs(600),
     )?;
     if !lock.status.success() {
         return Err(HostError::Build(BuildError::CargoFailed(
             "generate-lockfile",
         )));
     }
-    let metadata = cargo_metadata(&manifest_path)?;
+    let metadata = cargo_metadata(&manifest_path, false)?;
     let identities: Vec<SourceIdentity> = metadata
         .packages
         .iter()
         .map(|package| SourceIdentity {
             name: package.name.clone(),
+            version: package.version.to_string(),
             source: package.source.clone().unwrap_or_else(|| "path".to_owned()),
         })
         .collect();
@@ -227,11 +246,13 @@ pub fn build_project(project: &Path, profile: BuildProfile) -> Result<PathBuf, H
             "build",
             "--locked",
             "--profile",
-            profile.directory(),
+            profile.cargo_arg(),
             "--manifest-path",
             manifest_text,
         ],
         None,
+        1024 * 1024,
+        std::time::Duration::from_secs(3600),
     )?;
     if !built.status.success() {
         return Err(HostError::Build(BuildError::CargoFailed("build")));

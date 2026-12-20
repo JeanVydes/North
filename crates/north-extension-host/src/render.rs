@@ -69,7 +69,7 @@ pub(crate) fn render_main(extensions: &[GeneratedExtension], composition: &str) 
             literal(extension.origin.repository().as_str()),
             literal(extension.origin.revision().as_str()),
             literal(extension.origin.package().as_str()),
-            literal(&extension.manifest_digest),
+            literal(extension.manifest_digest.as_str()),
         );
     }
     let _ = writeln!(

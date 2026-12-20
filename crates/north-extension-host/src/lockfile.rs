@@ -2,14 +2,20 @@
 
 use crate::config::ExtensionsConfig;
 use crate::error::{HostError, LockError};
-pub use crate::locked::{LockedArtifact, LockedExtension, LockedRequirement, LockedService};
-use crate::source::GitRevision;
-use semver::Version;
+use crate::source::{GitRevision, RepositoryUrl};
+use north_extension_api::extension_api_version;
+use semver::{Version, VersionReq};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::Path;
 
+pub use crate::locked::{
+    ArtifactDigest, CargoLockDigest, CompositionDigest, DeclarationDigest, LockedArtifact,
+    LockedExtension, LockedRequirement, LockedService, ManifestDigest,
+};
+
 /// Supported lockfile format version.
-pub const LOCK_FORMAT_VERSION: u32 = 1;
+pub const LOCK_FORMAT_VERSION: u32 = 2;
 /// Supported launcher artifact format version.
 pub const LAUNCHER_FORMAT_VERSION: u32 = 1;
 
@@ -18,14 +24,16 @@ pub const LAUNCHER_FORMAT_VERSION: u32 = 1;
 #[serde(deny_unknown_fields)]
 pub struct ExtensionLock {
     format: u32,
-    north_source: String,
+    north_source: RepositoryUrl,
     north_revision: GitRevision,
     extension_api: Version,
     launcher_format: u32,
-    composition: String,
-    declaration_digest: String,
+    composition: CompositionDigest,
+    declaration_digest: DeclarationDigest,
     #[serde(default)]
     features: Vec<String>,
+    #[serde(default)]
+    profile: String,
     artifact: Option<LockedArtifact>,
     extensions: Vec<LockedExtension>,
 }
@@ -38,12 +46,13 @@ impl ExtensionLock {
     )]
     #[must_use]
     pub fn new(
-        north_source: String,
+        north_source: RepositoryUrl,
         north_revision: GitRevision,
         extension_api: Version,
-        composition: String,
-        declaration_digest: String,
+        composition: CompositionDigest,
+        declaration_digest: DeclarationDigest,
         features: Vec<String>,
+        profile: String,
         artifact: Option<LockedArtifact>,
         extensions: Vec<LockedExtension>,
     ) -> Self {
@@ -56,14 +65,15 @@ impl ExtensionLock {
             composition,
             declaration_digest,
             features,
+            profile,
             artifact,
             extensions,
         }
     }
 
-    /// The locked North source text.
+    /// The locked North source identity.
     #[must_use]
-    pub fn north_source(&self) -> &str {
+    pub fn north_source(&self) -> &RepositoryUrl {
         &self.north_source
     }
 
@@ -75,13 +85,13 @@ impl ExtensionLock {
 
     /// The locked composition identity.
     #[must_use]
-    pub fn composition(&self) -> &str {
+    pub fn composition(&self) -> &CompositionDigest {
         &self.composition
     }
 
     /// The locked declaration digest.
     #[must_use]
-    pub fn declaration_digest(&self) -> &str {
+    pub fn declaration_digest(&self) -> &DeclarationDigest {
         &self.declaration_digest
     }
 
@@ -89,6 +99,12 @@ impl ExtensionLock {
     #[must_use]
     pub fn launcher_format(&self) -> u32 {
         self.launcher_format
+    }
+
+    /// The locked build profile argument.
+    #[must_use]
+    pub fn profile(&self) -> &str {
+        &self.profile
     }
 
     /// The locked artifact, when a composition was built.
@@ -116,7 +132,45 @@ pub fn load(path: &Path) -> Result<ExtensionLock, HostError> {
     if lock.format != LOCK_FORMAT_VERSION || lock.launcher_format != LAUNCHER_FORMAT_VERSION {
         return Err(HostError::Lock(LockError::UnsupportedVersion));
     }
+    validate(&lock)?;
     Ok(lock)
+}
+
+fn validate(lock: &ExtensionLock) -> Result<(), HostError> {
+    let current = extension_api_version();
+    let requirement = format!("^{current}");
+    let compatible =
+        VersionReq::parse(&requirement).is_ok_and(|req| req.matches(&lock.extension_api));
+    if !compatible {
+        return Err(HostError::Lock(LockError::IncompatibleApi));
+    }
+    if !matches!(lock.profile.as_str(), "dev" | "release") {
+        return Err(HostError::Lock(LockError::Format));
+    }
+    let mut features: BTreeSet<&str> = BTreeSet::new();
+    for feature in &lock.features {
+        if feature != "stock-sqlite" || !features.insert(feature.as_str()) {
+            return Err(HostError::Lock(LockError::Format));
+        }
+    }
+    if lock.extensions.len() > crate::config::MAX_EXTENSIONS {
+        return Err(HostError::Lock(LockError::Format));
+    }
+    let mut identities: BTreeSet<&str> = BTreeSet::new();
+    let mut aliases: BTreeSet<&str> = BTreeSet::new();
+    for extension in &lock.extensions {
+        if !identities.insert(extension.identity().as_str())
+            || !aliases.insert(extension.alias().as_str())
+        {
+            return Err(HostError::Lock(LockError::Format));
+        }
+        for required in extension.requires() {
+            if VersionReq::parse(required.version()).is_err() {
+                return Err(HostError::Lock(LockError::Format));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Loads the lockfile when present; absence is typed, not an I/O failure.
@@ -146,7 +200,7 @@ pub fn store(path: &Path, lock: &ExtensionLock) -> Result<(), HostError> {
 
 /// Canonical digest of enabled Git declarations, independent of aliases.
 #[must_use]
-pub fn declaration_digest(config: &ExtensionsConfig) -> String {
+pub fn declaration_digest(config: &ExtensionsConfig) -> DeclarationDigest {
     let mut lines: Vec<String> = Vec::new();
     for declaration in config.enabled() {
         if let Some(git) = declaration.git() {
@@ -159,5 +213,5 @@ pub fn declaration_digest(config: &ExtensionsConfig) -> String {
         }
     }
     lines.sort();
-    crate::layout::sha256_hex(lines.concat().as_bytes())
+    DeclarationDigest::from_digest_hex(crate::layout::sha256_hex(lines.concat().as_bytes()))
 }

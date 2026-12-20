@@ -169,14 +169,17 @@ fn eh24_split_canonical_identities_fail() -> R {
     let good = vec![
         SourceIdentity {
             name: "norte".to_owned(),
+            version: "0.1.0".to_owned(),
             source: "git+one".to_owned(),
         },
         SourceIdentity {
             name: "unrelated".to_owned(),
+            version: "1.0.0".to_owned(),
             source: "registry+a".to_owned(),
         },
         SourceIdentity {
             name: "unrelated".to_owned(),
+            version: "1.0.0".to_owned(),
             source: "registry+b".to_owned(),
         },
     ];
@@ -184,13 +187,43 @@ fn eh24_split_canonical_identities_fail() -> R {
     let split = vec![
         SourceIdentity {
             name: "norte".to_owned(),
+            version: "0.1.0".to_owned(),
             source: "git+one".to_owned(),
         },
         SourceIdentity {
             name: "norte".to_owned(),
+            version: "0.1.0".to_owned(),
             source: "git+two".to_owned(),
         },
     ];
     assert!(validate_canonical_identities(&split).is_err());
+    // Same source, different versions of a shared contract crate.
+    let versions = vec![
+        SourceIdentity {
+            name: "north-extension-api".to_owned(),
+            version: "0.1.0".to_owned(),
+            source: "git+same".to_owned(),
+        },
+        SourceIdentity {
+            name: "north-extension-api".to_owned(),
+            version: "0.2.0".to_owned(),
+            source: "git+same".to_owned(),
+        },
+    ];
+    assert!(validate_canonical_identities(&versions).is_err());
+    // Path identity cannot masquerade as the Git contract crate.
+    let path_mix = vec![
+        SourceIdentity {
+            name: "icr".to_owned(),
+            version: "0.1.0".to_owned(),
+            source: "git+canonical".to_owned(),
+        },
+        SourceIdentity {
+            name: "icr".to_owned(),
+            version: "0.1.0".to_owned(),
+            source: "path+local".to_owned(),
+        },
+    ];
+    assert!(validate_canonical_identities(&path_mix).is_err());
     Ok(())
 }

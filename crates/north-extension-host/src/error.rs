@@ -79,6 +79,12 @@ pub enum SourceError {
     /// No Cargo package with the selected name exists in the source.
     #[error("selected package not found in source")]
     PackageNotFound,
+    /// Several workspace packages match the selected name.
+    #[error("ambiguous package in source")]
+    AmbiguousPackage,
+    /// The selected manifest resolves outside the managed checkout.
+    #[error("package manifest escapes the managed source")]
+    ManifestOutsideSource,
     /// A source bound was exceeded.
     #[error("extension source limit exceeded")]
     LimitExceeded,
@@ -143,6 +149,12 @@ pub enum LockError {
     /// No lockfile exists for this instance.
     #[error("extension lockfile is missing; synchronize extensions first")]
     Missing,
+    /// A digest field is not a valid lowercase hex digest.
+    #[error("extension lockfile contains an invalid digest")]
+    InvalidDigest,
+    /// The lockfile targets an incompatible extension API.
+    #[error("extension lockfile targets an incompatible extension API")]
+    IncompatibleApi,
 }
 
 /// Building the generated composed host failed.

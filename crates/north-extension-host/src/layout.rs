@@ -4,8 +4,8 @@ use crate::error::HostError;
 use north_extension_api::ExtensionId;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Maximum main-configuration bytes accepted by extension decoding.
@@ -124,7 +124,7 @@ impl InstanceRoot {
     }
 }
 
-fn create_private_dir(dir: &Path) -> Result<(), HostError> {
+pub(crate) fn create_private_dir(dir: &Path) -> Result<(), HostError> {
     if dir
         .symlink_metadata()
         .is_ok_and(|m| m.file_type().is_symlink())
@@ -140,16 +140,29 @@ fn create_private_dir(dir: &Path) -> Result<(), HostError> {
     Ok(())
 }
 
+/// Ensures a path is a regular file and not a symbolic link.
+///
+/// # Errors
+/// Returns an error when the path is missing, symbolic, or not a regular file.
+pub fn ensure_regular_file(path: &Path) -> Result<(), HostError> {
+    let metadata = fs::symlink_metadata(path).map_err(|_| HostError::Io)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(HostError::Io);
+    }
+    Ok(())
+}
+
 /// Reads a host-managed file, rejecting anything over its bound.
 ///
 /// # Errors
 /// Returns an error when the documented preconditions are not met.
 pub fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, HostError> {
-    let metadata = fs::metadata(path).map_err(|_| HostError::Io)?;
-    if !metadata.is_file() || metadata.len() > limit {
-        return Err(HostError::Io);
-    }
-    let bytes = fs::read(path).map_err(|_| HostError::Io)?;
+    ensure_regular_file(path)?;
+    let file = File::open(path).map_err(|_| HostError::Io)?;
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| HostError::Io)?;
     let len = u64::try_from(bytes.len()).map_err(|_| HostError::Io)?;
     if len > limit {
         return Err(HostError::Io);
@@ -167,10 +180,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), HostError> {
         .file_name()
         .map(std::ffi::OsStr::to_os_string)
         .ok_or(HostError::Io)?;
-    temp_name.push(".tmp");
+    temp_name.push(format!(".tmp-{}", std::process::id()));
     let temp = parent.join(temp_name);
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -183,7 +196,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), HostError> {
     fs::rename(&temp, path).map_err(|_| {
         let _ = fs::remove_file(&temp);
         HostError::Io
-    })
+    })?;
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+    Ok(())
 }
 
 /// Lowercase hex SHA-256 digest of bytes.
@@ -197,44 +214,70 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Lowercase hex SHA-256 digest of one file, read in bounded form.
+/// Lowercase hex SHA-256 digest of one file, read incrementally.
 ///
 /// # Errors
-/// Returns an error when the documented preconditions are not met.
+/// Returns an error when the file cannot be read or exceeds its bound.
 pub fn sha256_file(path: &Path, limit: u64) -> Result<String, HostError> {
-    let bytes = read_bounded(path, limit)?;
-    Ok(sha256_hex(&bytes))
+    ensure_regular_file(path)?;
+    let mut file = File::open(path).map_err(|_| HostError::Io)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut total = 0_u64;
+    loop {
+        let read = file.read(&mut buffer).map_err(|_| HostError::Io)?;
+        if read == 0 {
+            break;
+        }
+        let chunk = u64::try_from(read).map_err(|_| HostError::Io)?;
+        total = total.saturating_add(chunk);
+        if total > limit {
+            return Err(HostError::Io);
+        }
+        let filled = buffer.get(..read).ok_or(HostError::Io)?;
+        hasher.update(filled);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(out, "{byte:02x}");
+    }
+    Ok(out)
 }
 
 /// An exclusive synchronization lock held for one publication.
+///
+/// The lock is the operating-system lock on the owned file handle:
+/// dropping the handle releases it, and process death (including SIGKILL)
+/// releases it automatically. The lock file itself is never unlinked while
+/// it may be in use, and a surviving file never blocks later acquisition.
 pub struct SyncLock {
     path: PathBuf,
+    _file: File,
 }
 
 impl SyncLock {
     /// Acquires the instance synchronization lock or fails as in progress.
     ///
     /// # Errors
-    /// Returns an error when the documented preconditions are not met.
+    /// Returns `SyncInProgress` when another process holds the lock.
     pub fn acquire(root: &InstanceRoot) -> Result<Self, HostError> {
         let path = root.locks().join("sync.lock");
         let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
+        options.write(true).create(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        match options.open(&path) {
-            Ok(mut file) => {
-                file.write_all(b"north-extension-sync\n")
-                    .map_err(|_| HostError::Io)?;
-                Ok(Self { path })
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(HostError::SyncInProgress)
-            }
-            Err(_) => Err(HostError::Io),
+        let file = options.open(&path).map_err(|_| HostError::Io)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Self { path, _file: file }),
+            Err(error) => Err(if matches!(error, std::fs::TryLockError::WouldBlock) {
+                HostError::SyncInProgress
+            } else {
+                HostError::Io
+            }),
         }
     }
 
@@ -242,11 +285,5 @@ impl SyncLock {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Drop for SyncLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
     }
 }

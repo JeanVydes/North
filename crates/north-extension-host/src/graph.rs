@@ -9,50 +9,58 @@ use crate::error::{BuildError, GraphError, HostError};
 /// Maximum total declared service relationships in one composition.
 pub const MAX_RELATIONSHIPS: usize = 4096;
 
-/// Crates whose contracts must resolve to one source identity.
-pub const CANONICAL_CRATES: [&str; 8] = [
-    "north-daemon",
-    "north-extension-api",
-    "norte",
-    "norte-core",
-    "icr",
-    "raep-client",
-    "raep-types",
-    "raep-server",
-];
-
-fn is_canonical(name: &str) -> bool {
-    CANONICAL_CRATES.contains(&name) || name.starts_with("raep-") || name.starts_with("norte-")
-}
-
-/// One package source identity from a resolved Cargo graph.
+/// One package identity from a resolved Cargo graph.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceIdentity {
     /// Cargo package name.
     pub name: String,
+    /// Exact package version text.
+    pub version: String,
     /// Cargo source identity text.
     pub source: String,
 }
 
-/// Rejects split source identities for crates with shared contracts.
+fn is_canonical(name: &str) -> bool {
+    const NORTH_CONTRACTS: [&str; 7] = [
+        "north-daemon",
+        "north-extension-api",
+        "north-extension-host",
+        "north-runtime",
+        "north-selection",
+        "north-store-memory",
+        "north-store-sql",
+    ];
+    NORTH_CONTRACTS.contains(&name)
+        || name == "icr"
+        || name == "norte"
+        || name.starts_with("norte-")
+        || name.starts_with("raep-")
+}
+
+/// Rejects split package identities for crates with shared contracts.
+///
+/// Identity is the complete resolved `(version, source)` pair: the same
+/// canonical crate name under two versions or two sources is a conflict,
+/// while unrelated third-party duplicates remain outside this policy.
 ///
 /// # Errors
-/// Returns a typed host error when a canonical crate resolves to multiple source identities.
+/// Returns a typed host error when a canonical crate resolves inconsistently.
 pub fn validate_canonical_identities(packages: &[SourceIdentity]) -> Result<(), HostError> {
-    let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut seen: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
     for package in packages {
         if !is_canonical(&package.name) {
             continue;
         }
+        let identity = (package.version.as_str(), package.source.as_str());
         match seen.get(package.name.as_str()) {
-            Some(existing) if *existing != package.source.as_str() => {
+            Some(existing) if *existing != identity => {
                 return Err(HostError::Build(BuildError::IdentityConflict(
                     package.name.clone(),
                 )));
             }
             Some(_) => {}
             None => {
-                seen.insert(package.name.as_str(), package.source.as_str());
+                seen.insert(package.name.as_str(), identity);
             }
         }
     }

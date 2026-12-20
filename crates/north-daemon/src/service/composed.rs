@@ -85,9 +85,8 @@ impl CompiledExtension {
             provided_map,
             required_map,
         );
-        if !valid_digest(manifest_digest) {
-            return Err("invalid manifest digest".into());
-        }
+        let manifest_digest =
+            north_extension_host::ManifestDigest::parse_hex(manifest_digest.to_owned())?;
         let origin = north_extension_host::ResolvedGitOrigin::new(
             RepositoryUrl::new(repository_url)?,
             GitRevision::from_str(revision)?,
@@ -97,7 +96,7 @@ impl CompiledExtension {
             registration: north_extension_host::Registration::new(
                 manifest,
                 Some(origin),
-                manifest_digest.to_owned(),
+                manifest_digest,
                 factory,
             ),
         })
@@ -114,13 +113,6 @@ fn valid_repository_text(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= 512
         && !text.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
-fn valid_digest(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 /// The complete compiled extension composition of one generated host.
@@ -224,17 +216,8 @@ async fn entry_composed(
     let loaded = load_instance(path.clone()).await?;
     let root = north_extension_host::InstanceRoot::for_config(&path)?;
     root.ensure_layout()?;
-    let lock = north_extension_host::lockfile::load_optional(&root.lockfile())?.ok_or(
-        north_extension_host::HostError::Artifact(
-            north_extension_host::error::ArtifactError::Missing,
-        ),
-    )?;
-    if lock.composition() != composition.id() {
-        return Err(Box::new(north_extension_host::HostError::Artifact(
-            north_extension_host::error::ArtifactError::CompositionMismatch,
-        )));
-    }
-    north_extension_host::verify_embedded(&composition.registrations(), &lock)?;
+    let registrations = composition.registrations();
+    north_extension_host::validate_active_composed(&path, composition.id(), &registrations)?;
     let running = north_extension_host::initialize_all(composition.registrations(), &root).await?;
     let served = serve_loaded(loaded, shutdown).await;
     let stopped = running.shutdown().await;

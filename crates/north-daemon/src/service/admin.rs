@@ -2,7 +2,7 @@
 
 use north_extension_host::build::BuildProfile;
 use north_extension_host::commands::{SyncOptions, SyncOutcome};
-use north_extension_host::source::{GitRevision, RepositoryUrl};
+use north_extension_host::source::GitRevision;
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -58,7 +58,6 @@ pub(super) fn parse(args: &[OsString]) -> Result<Option<AdminAction>, Box<dyn st
     let sync_allowed = command == "sync";
     let mut config: Option<PathBuf> = None;
     let mut north_revision: Option<GitRevision> = None;
-    let mut north_source: Option<RepositoryUrl> = None;
     let mut features: Vec<String> = Vec::new();
     let mut profile = BuildProfile::Release;
     let mut values = args.get(2..).unwrap_or_default().iter();
@@ -74,10 +73,6 @@ pub(super) fn parse(args: &[OsString]) -> Result<Option<AdminAction>, Box<dyn st
             "--north-rev" if sync_allowed => {
                 north_revision =
                     Some(GitRevision::from_str(next_value(&mut values)?).map_err(|_| usage_err())?);
-            }
-            "--north-source-url" if sync_allowed => {
-                north_source =
-                    Some(RepositoryUrl::new(next_value(&mut values)?).map_err(|_| usage_err())?);
             }
             "--features" if sync_allowed => {
                 let text = next_value(&mut values)?;
@@ -100,11 +95,7 @@ pub(super) fn parse(args: &[OsString]) -> Result<Option<AdminAction>, Box<dyn st
         "list" => AdminAction::List { config },
         "graph" => AdminAction::Graph { config },
         _ => {
-            let source = match north_source {
-                Some(source) => source,
-                None => north_extension_host::canonical_north_source()?,
-            };
-            let mut options = SyncOptions::new(source);
+            let mut options = SyncOptions::new(north_extension_host::canonical_north_source()?);
             options.north_revision = north_revision;
             options.features = features;
             options.profile = profile;

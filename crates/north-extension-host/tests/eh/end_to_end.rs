@@ -2,9 +2,11 @@
 
 use super::process::{north_cli, northd, run_output, start_ready, stop_daemon};
 use super::support::{
-    R, extensions_section, minimal_config, prepare_fixture_repo, private_tempdir, read, write,
+    R, extensions_section, minimal_config, prepare_fixture_repo, private_tempdir, read,
+    sync_fixture, write,
 };
 use north_extension_api::ExtensionId;
+use north_extension_host::build::BuildProfile;
 use north_extension_host::layout::{InstanceRoot, SyncLock, sha256_hex};
 use std::fs;
 use std::str::FromStr;
@@ -30,39 +32,13 @@ fn assert_log(root: &InstanceRoot) -> R {
     }
 }
 
-fn sync_process(
-    config: &std::path::Path,
-    north_repo: &std::path::Path,
-    north_rev: &str,
-) -> R<(bool, String)> {
-    let northd_bin = northd()?;
-    let config_text = config.to_str().ok_or("config path")?;
-    let source = format!("file://{}", north_repo.display());
-    let (status, stdout, stderr) = run_output(
-        &northd_bin,
-        &[
-            "extensions",
-            "sync",
-            "--config",
-            config_text,
-            "--north-rev",
-            north_rev,
-            "--north-source-url",
-            &source,
-            "--profile",
-            "dev",
-        ],
-        &[],
-    )?;
-    Ok((status.success(), format!("{stdout}{stderr}")))
-}
-
 #[test]
 #[allow(
     clippy::too_many_lines,
     reason = "one sequential acceptance scenario shares a single built artifact"
 )]
 fn composed_host_end_to_end() -> R {
+    let _heavy = super::support::heavy_guard();
     let northd_bin = northd()?;
     let _cli = north_cli()?;
     let (_tmp, dir) = private_tempdir()?;
@@ -87,12 +63,31 @@ fn composed_host_end_to_end() -> R {
     root.ensure_layout()?;
 
     // EH-17: Git resolution, generated composition and compilation.
-    let (synced, output) = sync_process(&config, &north_repo, &north_rev)?;
-    if !synced {
-        return Err(format!("extension sync failed: {output}").into());
-    }
+    let outcome = sync_fixture(&config, &north_repo, &north_rev, BuildProfile::Dev)?;
+    assert!(
+        !matches!(outcome, north_extension_host::SyncOutcome::NoExtensions),
+        "enabled extensions must compile"
+    );
     assert!(root.lockfile().is_file(), "lockfile published");
     let lock_before = fs::read(root.lockfile())?;
+
+    // Administration reports synchronized state without starting anything.
+    let admin_cli = north_cli()?;
+    let (status, listing, err) = run_output(
+        &admin_cli,
+        &[
+            "extensions",
+            "list",
+            "--config",
+            config.to_str().ok_or("cfg")?,
+        ],
+        &[],
+    )?;
+    assert!(status.success(), "extensions list failed: {err}");
+    assert!(
+        listing.contains("example.provider") && listing.contains("resolved"),
+        "listing: {listing}"
+    );
 
     // EH-18/EH-27: startup uses the artifact; readiness follows init.
     let (mut daemon, address) = start_ready(&config)?;
@@ -137,9 +132,11 @@ fn composed_host_end_to_end() -> R {
     let _ = northd_bin;
 
     // EH-19: unchanged synchronization reuses the verified artifact.
-    let (synced, output) = sync_process(&config, &north_repo, &north_rev)?;
-    if !synced || !output.contains("already synchronized") {
-        return Err(format!("unchanged sync was not reused: {output}").into());
+    if !matches!(
+        sync_fixture(&config, &north_repo, &north_rev, BuildProfile::Dev)?,
+        north_extension_host::SyncOutcome::Reused { .. }
+    ) {
+        return Err("unchanged sync was not reused".into());
     }
     if fs::read(root.lockfile())? != lock_before {
         return Err("lockfile changed during reuse".into());
@@ -148,8 +145,12 @@ fn composed_host_end_to_end() -> R {
     // EH-30: the Memory composition carries no SQLite store dependency.
     let lock = north_extension_host::lockfile::load(&root.lockfile())?;
     assert!(lock.artifact().is_some());
-    let composition = lock.composition().to_owned();
-    let cargo_lock = read(&root.builds().join(&composition).join("Cargo.lock"))?;
+    let artifact = lock.artifact().ok_or("artifact")?;
+    let cargo_lock = read(&north_extension_host::artifact::cargo_lock_path_for(
+        &root,
+        lock.composition(),
+        artifact.digest(),
+    ))?;
     assert!(
         !cargo_lock.contains("north-store-sql"),
         "generated graph pulled SQLite"
@@ -191,11 +192,9 @@ fn composed_host_end_to_end() -> R {
     )?;
     assert!(!status.success(), "malformed lockfile accepted");
     fs::write(root.lockfile(), &lock_before)?;
-    let artifact_rel = lock
-        .artifact()
-        .map(|artifact| artifact.path().to_owned())
-        .ok_or("artifact")?;
-    let artifact_path = root.root().join(&artifact_rel);
+    let artifact_ref = lock.artifact().ok_or("artifact")?;
+    let artifact_path =
+        north_extension_host::artifact::path_for(&root, lock.composition(), artifact_ref.digest());
     let artifact_len = fs::metadata(&artifact_path)?.len();
     {
         use std::io::Write;
@@ -260,10 +259,13 @@ fn composed_host_end_to_end() -> R {
 
     // EH-22: a concurrent synchronization cannot publish.
     let held_lock = SyncLock::acquire(&root)?;
-    let (synced, output) = sync_process(&config, &north_repo, &north_rev)?;
-    if synced {
-        return Err(format!("concurrent sync published unexpectedly: {output}").into());
-    }
+    let concurrent = sync_fixture(&config, &north_repo, &north_rev, BuildProfile::Dev);
+    assert!(
+        concurrent.as_ref().err().is_some_and(|error| error
+            .downcast_ref::<north_extension_host::HostError>()
+            .is_some_and(|host| matches!(host, north_extension_host::HostError::SyncInProgress))),
+        "{concurrent:?}"
+    );
     drop(held_lock);
 
     // EH-21: a failed synchronization preserves lockfile and artifact.
@@ -276,8 +278,11 @@ fn composed_host_end_to_end() -> R {
             extensions_section(&fixture_repo, &zeros, "observer", false)
         ),
     )?;
-    let (synced, _) = sync_process(&config, &north_repo, &north_rev)?;
-    assert!(!synced, "bogus revision sync unexpectedly succeeded");
+    let failed = sync_fixture(&config, &north_repo, &north_rev, BuildProfile::Dev);
+    assert!(
+        failed.is_err(),
+        "bogus revision sync unexpectedly succeeded"
+    );
     if sha256_hex(&fs::read(root.lockfile())?) != sha256_hex(&lock_before) {
         return Err("failed sync replaced the lockfile".into());
     }

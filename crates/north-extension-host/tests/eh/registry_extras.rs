@@ -4,7 +4,7 @@ use super::registry_types::{ContractA, ContractB, Counter, TestService};
 use async_trait::async_trait;
 use north_extension_api::{Extension, ExtensionContext, ExtensionError};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, atomic::AtomicU64};
+use std::sync::{Arc, Mutex, Weak};
 #[derive(Default)]
 struct Failing {
     service: Option<Arc<dyn TestService>>,
@@ -68,11 +68,7 @@ impl Extension for UndeclaredPublisher {
         &mut self,
         context: &mut ExtensionContext<'_>,
     ) -> Result<(), ExtensionError> {
-        let counter = Arc::new(Counter {
-            label: "rogue",
-            value: AtomicU64::new(0),
-            log: Arc::new(Mutex::new(Vec::new())),
-        });
+        let counter = Arc::new(Counter::new("rogue", Arc::new(Mutex::new(Vec::new()))));
         let service: Arc<dyn TestService> = counter;
         context.publish::<ContractA>(service)?;
         Ok(())
@@ -153,4 +149,48 @@ impl Extension for GreedyConsumer {
 
 pub(super) fn greedy_factory() -> Box<dyn Extension> {
     Box::new(GreedyConsumer)
+}
+
+#[derive(Default)]
+struct PublishOnlyProvider {
+    weak: Option<Weak<Counter>>,
+    directory: Option<PathBuf>,
+}
+
+#[async_trait]
+impl Extension for PublishOnlyProvider {
+    async fn initialize(
+        &mut self,
+        context: &mut ExtensionContext<'_>,
+    ) -> Result<(), ExtensionError> {
+        let directory = context.directory().root().to_path_buf();
+        let counter = Arc::new(Counter::with_drop_marker(
+            "solo",
+            Arc::new(Mutex::new(Vec::new())),
+            directory.join("dropped.txt"),
+        ));
+        self.weak = Some(Arc::downgrade(&counter));
+        self.directory = Some(directory);
+        let service: Arc<dyn TestService> = counter;
+        context.publish::<ContractA>(service)?;
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) -> Result<(), ExtensionError> {
+        if let Some(directory) = &self.directory {
+            let state = match self.weak.as_ref().and_then(Weak::upgrade) {
+                Some(counter) => {
+                    counter.record("solo:shutdown");
+                    "alive"
+                }
+                None => "dead",
+            };
+            let _ = std::fs::write(directory.join("alive.txt"), format!("{state}\n"));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn solo_factory() -> Box<dyn Extension> {
+    Box::new(PublishOnlyProvider::default())
 }

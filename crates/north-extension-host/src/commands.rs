@@ -2,8 +2,12 @@
 
 use crate::error::{ConfigError, HostError, ManifestError};
 use crate::graph::validate_and_order;
+use crate::identity::{ResolvedExtension, composition_id, validated_features};
 use crate::layout::{InstanceRoot, SyncLock, sha256_hex};
-use crate::lockfile::{self, LockedArtifact, LockedExtension, LockedRequirement, LockedService};
+use crate::lockfile::{
+    self, CompositionDigest, LockedArtifact, LockedExtension, LockedRequirement, LockedService,
+    ManifestDigest,
+};
 use crate::source::{GitRevision, RepositoryUrl, ResolvedGitOrigin};
 use north_extension_api::{ExtensionId, ExtensionManifest, extension_api_version};
 use std::collections::BTreeMap;
@@ -46,23 +50,15 @@ pub enum SyncOutcome {
     /// The locked artifact already matched the active declarations.
     Reused {
         /// Composition identity digest.
-        composition: String,
+        composition: CompositionDigest,
     },
     /// A new artifact was built and locked.
     Built {
         /// Composition identity digest.
-        composition: String,
+        composition: CompositionDigest,
         /// Published artifact path.
         artifact: PathBuf,
     },
-}
-
-#[derive(Clone)]
-struct Resolved {
-    alias: north_extension_api::ExtensionAlias,
-    origin: ResolvedGitOrigin,
-    manifest: ExtensionManifest,
-    manifest_digest: String,
 }
 
 /// Synchronizes enabled Git extensions into one verified composed artifact.
@@ -86,20 +82,14 @@ pub fn sync(config_path: &Path, options: &SyncOptions) -> Result<SyncOutcome, Ho
     let resolved = resolve_enabled(&root, &config)?;
     let manifests: Vec<ExtensionManifest> = resolved.iter().map(|r| r.manifest.clone()).collect();
     let order = validate_and_order(&manifests)?;
-    let by_id: BTreeMap<ExtensionId, Resolved> = resolved
+    let by_id: BTreeMap<ExtensionId, ResolvedExtension> = resolved
         .into_iter()
         .map(|r| (r.manifest.id().clone(), r))
         .collect();
 
     let existing = lockfile::load_optional(&root.lockfile())?;
-    let north_revision = match &options.north_revision {
-        Some(revision) => revision.clone(),
-        None => existing
-            .as_ref()
-            .map(|lock| lock.north_revision().clone())
-            .ok_or(HostError::Config(ConfigError::MissingNorthRevision))?,
-    };
-    let ordered: Vec<&Resolved> = order.iter().filter_map(|id| by_id.get(id)).collect();
+    let north_revision = selected_north_revision(existing.as_ref(), options)?;
+    let ordered: Vec<&ResolvedExtension> = order.iter().filter_map(|id| by_id.get(id)).collect();
     let declaration_digest = lockfile::declaration_digest(&config);
     let compiler = crate::build::compiler_identity()?;
     let target = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
@@ -109,19 +99,14 @@ pub fn sync(config_path: &Path, options: &SyncOptions) -> Result<SyncOutcome, Ho
         &features,
         &target,
         &compiler,
+        options.profile.cargo_arg(),
         &ordered,
     );
-    if let Some(lock) = &existing
-        && lock.composition() == composition
-        && let Some(artifact) = lock.artifact()
-    {
-        let path = root.root().join(artifact.path());
-        if crate::artifact::verify(&path, artifact.digest()).is_ok() {
-            return Ok(SyncOutcome::Reused { composition });
-        }
+    if is_reusable(&root, existing.as_ref(), &composition) {
+        return Ok(SyncOutcome::Reused { composition });
     }
 
-    let staging = root.staging().join(&composition);
+    let staging = root.staging().join(composition.as_str());
     if staging.exists() {
         std::fs::remove_dir_all(&staging).map_err(|_| HostError::Io)?;
     }
@@ -139,28 +124,27 @@ pub fn sync(config_path: &Path, options: &SyncOptions) -> Result<SyncOutcome, Ho
         north_revision.as_str(),
         &features,
         &generated,
-        &composition,
+        composition.as_str(),
     )?;
     let executable = crate::build::build_project(&project, options.profile)?;
-    let published = crate::artifact::publish(&root, &executable, &composition)?;
-    let _ = std::fs::copy(
-        project.join("Cargo.lock"),
-        root.builds().join(&composition).join("Cargo.lock"),
-    );
-    let cargo_lock_digest =
-        crate::layout::sha256_file(&project.join("Cargo.lock"), 8 * 1024 * 1024)?;
+    let published = crate::artifact::publish(
+        &root,
+        &executable,
+        &project.join("Cargo.lock"),
+        &composition,
+    )?;
     let locked = locked_records(&ordered);
     let lock = lockfile::ExtensionLock::new(
-        options.north_source.as_str().to_owned(),
+        options.north_source.clone(),
         north_revision,
         extension_api_version(),
         composition.clone(),
         declaration_digest,
         features,
+        options.profile.cargo_arg().to_owned(),
         Some(LockedArtifact::new(
             published.digest.clone(),
-            cargo_lock_digest,
-            published.relative_path.clone(),
+            published.cargo_lock_digest.clone(),
             target,
             compiler,
         )),
@@ -174,11 +158,51 @@ pub fn sync(config_path: &Path, options: &SyncOptions) -> Result<SyncOutcome, Ho
     })
 }
 
+fn is_reusable(
+    root: &InstanceRoot,
+    existing: Option<&lockfile::ExtensionLock>,
+    composition: &CompositionDigest,
+) -> bool {
+    let Some(lock) = existing else {
+        return false;
+    };
+    if lock.composition() != composition {
+        return false;
+    }
+    let Some(artifact) = lock.artifact() else {
+        return false;
+    };
+    crate::artifact::verify(
+        &crate::artifact::path_for(root, lock.composition(), artifact.digest()),
+        artifact.digest(),
+    )
+    .is_ok()
+        && crate::artifact::verify_cargo_lock(
+            root,
+            lock.composition(),
+            artifact.digest(),
+            artifact.cargo_lock_digest(),
+        )
+        .is_ok()
+}
+
+fn selected_north_revision(
+    existing: Option<&lockfile::ExtensionLock>,
+    options: &SyncOptions,
+) -> Result<GitRevision, HostError> {
+    match &options.north_revision {
+        Some(revision) => Ok(revision.clone()),
+        None => existing
+            .map(|lock| lock.north_revision().clone())
+            .ok_or(HostError::Config(ConfigError::MissingNorthRevision)),
+    }
+}
+
 fn resolve_enabled(
     root: &InstanceRoot,
     config: &crate::config::ExtensionsConfig,
-) -> Result<Vec<Resolved>, HostError> {
-    let mut resolved: Vec<Resolved> = Vec::new();
+) -> Result<Vec<ResolvedExtension>, HostError> {
+    let mut resolved: Vec<ResolvedExtension> = Vec::new();
     for declaration in config.enabled() {
         let git = declaration
             .git()
@@ -198,17 +222,17 @@ fn resolve_enabled(
         if *manifest.identity().version() != package.version {
             return Err(HostError::Manifest(ManifestError::VersionMismatch));
         }
-        resolved.push(Resolved {
+        resolved.push(ResolvedExtension {
             alias: declaration.alias().clone(),
             origin,
             manifest,
-            manifest_digest: sha256_hex(&manifest_bytes),
+            manifest_digest: ManifestDigest::from_digest_hex(sha256_hex(&manifest_bytes)),
         });
     }
     Ok(resolved)
 }
 
-fn locked_records(ordered: &[&Resolved]) -> Vec<LockedExtension> {
+fn locked_records(ordered: &[&ResolvedExtension]) -> Vec<LockedExtension> {
     ordered
         .iter()
         .map(|item| {
@@ -241,56 +265,4 @@ fn locked_records(ordered: &[&Resolved]) -> Vec<LockedExtension> {
             )
         })
         .collect()
-}
-
-fn validated_features(features: &[String]) -> Result<Vec<String>, HostError> {
-    let mut out: Vec<String> = Vec::new();
-    for feature in features {
-        if feature != "stock-sqlite" {
-            return Err(HostError::Config(ConfigError::InvalidDeclaration(
-                "unknown daemon feature",
-            )));
-        }
-        if !out.iter().any(|existing| existing == feature) {
-            out.push(feature.clone());
-        }
-    }
-    out.sort();
-    Ok(out)
-}
-
-fn composition_id(
-    north_source: &str,
-    north_revision: &GitRevision,
-    features: &[String],
-    target: &str,
-    compiler: &str,
-    ordered: &[&Resolved],
-) -> String {
-    use std::fmt::Write as _;
-    let mut framed = String::new();
-    let _ = writeln!(framed, "north-source\n{north_source}");
-    let _ = writeln!(framed, "north-revision\n{north_revision}");
-    let _ = writeln!(framed, "extension-api\n{}", extension_api_version());
-    let _ = write!(
-        framed,
-        "launcher-format\n{}\n",
-        lockfile::LAUNCHER_FORMAT_VERSION
-    );
-    let _ = writeln!(framed, "features\n{}", features.join(","));
-    let _ = writeln!(framed, "target\n{target}");
-    let _ = writeln!(framed, "compiler\n{compiler}");
-    for item in ordered {
-        let _ = writeln!(
-            framed,
-            "extension\n{}\n{}\n{}\n{}\n{}\n{}",
-            item.manifest.id(),
-            item.origin.package(),
-            item.origin.repository(),
-            item.origin.revision(),
-            item.manifest.identity().version(),
-            item.manifest_digest,
-        );
-    }
-    sha256_hex(framed.as_bytes())
 }

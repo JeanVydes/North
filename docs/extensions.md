@@ -244,13 +244,17 @@ northd extensions graph --config /path/to/north.toml
 ```
 
 The first synchronization requires `--north-rev` naming the canonical North
-commit (the `--north-source-url` option exists for fixture harnesses built
-from isolated local candidate sources and is recorded in the lock). Later
-synchronizations reuse the locked revision unless explicitly changed.
-`extensions.lock` is a versioned typed TOML committing the North revision,
-API version, launcher format, composition digest, declaration digest,
-feature set, artifact digest, Cargo lock digest, target, compiler identity
-and each enabled extension's resolved origin and manifest digest.
+commit. Later synchronizations reuse the locked revision unless explicitly
+changed. The administration commands always compose against the canonical
+`JeanVydes/North` source; local candidate sources exist only in library-level
+test infrastructure for the acceptance fixtures.
+`extensions.lock` is a versioned typed TOML committing the North source and
+revision, API version, launcher format, composition digest, declaration
+digest, feature set, build profile, artifact digest, Cargo lock digest,
+target, compiler identity and each enabled extension's resolved origin and
+manifest digest. `extensions list` reports each declaration as resolved,
+unresolved or disabled by matching the canonical origin (never the alias),
+and `extensions graph` refuses to present an outdated graph as current.
 Synchronization holds an exclusive lock, validates the graph, generates the
 project from typed structures, compiles with Cargo `--locked`, verifies one
 canonical identity per shared crate, publishes the artifact only after
@@ -258,9 +262,19 @@ successful compilation and digest verification, and atomically replaces the
 lockfile. A failed synchronization preserves the previous artifact and
 lockfile; an unchanged synchronization reuses the verified artifact.
 
-Artifact paths, manifest digests and compiler identity are part of build
-provenance, never runtime secrets or plugin data. Loading rejects unknown
-lockfile formats and malformed documents without rewriting them.
+Artifacts are immutable and content-addressed at
+`builds/<composition>/<artifact-digest>/north-composed-host`, with the
+generated `Cargo.lock` retained beside them. The synchronized record is
+published last, so a failed synchronization always leaves the previous
+lockfile and its artifact valid, and different bytes are never written over an
+existing content address. Lockfile entries are validated semantically:
+digests are typed lowercase hex, the extension API and launcher formats must
+be compatible, profile and features are closed sets, and canonical extension
+identities, aliases and service requirements must be unique and valid.
+Artifact paths are derived from validated identities, never read from the
+document. Manifest digests and compiler identity are build provenance, never
+runtime secrets or plugin data. Loading rejects unknown lockfile formats and
+malformed documents without rewriting them.
 
 ## Startup and shutdown
 
@@ -280,7 +294,9 @@ belong to the extension.
 
 Changes to enabled code composition require synchronization and restart.
 Ordinary runtime configuration and plugin-local configuration changes do not
-require recompilation.
+require recompilation. A dev-profile artifact is never reused for a release
+synchronization: the profile is part of the composition identity, while the
+Cargo profile argument and its output directory remain distinct concepts.
 
 ## Trust model
 

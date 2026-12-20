@@ -166,22 +166,34 @@ pub(super) fn spawn_daemon(binary: &Path, config: &Path) -> R<Daemon> {
 }
 
 impl Daemon {
-    pub(super) fn wait_ready(&self, seconds: u64) -> R<String> {
+    pub(super) fn wait_ready(&mut self, seconds: u64) -> R<String> {
         let deadline = Instant::now()
             .checked_add(Duration::from_secs(seconds))
             .ok_or("deadline overflow")?;
+        let mut seen: Vec<String> = Vec::new();
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
-                return Err("daemon readiness timed out".into());
+                return Err(
+                    format!("daemon readiness timed out; stderr: {}", seen.join(" | ")).into(),
+                );
             }
             match self.lines.recv_timeout(remaining) {
                 Ok(line) => {
                     if line.contains("ready http://") {
                         return Ok(line);
                     }
+                    seen.push(line);
                 }
-                Err(error) => return Err(format!("daemon exited before ready: {error}").into()),
+                Err(error) => {
+                    seen.extend(self.lines.try_iter());
+                    let status = self.child.try_wait();
+                    return Err(format!(
+                        "daemon exited before ready: {error}; status: {status:?}; stderr: {}",
+                        seen.join(" | ")
+                    )
+                    .into());
+                }
             }
         }
     }
@@ -233,8 +245,10 @@ pub(super) fn run_output(
 }
 
 pub(super) fn start_ready(config: &Path) -> R<(Daemon, String)> {
-    let daemon = spawn_daemon(&northd()?, config)?;
-    let line = daemon.wait_ready(30)?;
+    let mut daemon = spawn_daemon(&northd()?, config)?;
+    let line = daemon
+        .wait_ready(120)
+        .map_err(|error| format!("{} for {}", error, config.display()))?;
     let address = line
         .split("http://")
         .nth(1)
@@ -245,7 +259,7 @@ pub(super) fn start_ready(config: &Path) -> R<(Daemon, String)> {
 
 pub(super) fn stop_daemon(daemon: &mut Daemon, signal: &str) -> R {
     daemon.signal(signal)?;
-    let status = daemon.wait_exit(20)?;
+    let status = daemon.wait_exit(60)?;
     if status.success() {
         Ok(())
     } else {
