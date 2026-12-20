@@ -97,7 +97,7 @@ pub(super) fn parse(args: &[OsString]) -> Result<Option<AdminAction>, Box<dyn st
         _ => {
             let mut options = SyncOptions::new(north_extension_host::canonical_north_source()?);
             options.reserved_services =
-                crate::inference::reserved_services().map_err(|_| usage_err())?;
+                crate::inference::reserved_declarations().map_err(|_| usage_err())?;
             options.north_revision = north_revision;
             options.features = features;
             options.profile = profile;
@@ -133,8 +133,19 @@ pub(super) fn run(action: AdminAction) -> Result<String, north_extension_host::H
         AdminAction::List { config } => Ok(north_extension_host::render_list(
             &north_extension_host::list(&config)?,
         )),
-        AdminAction::Graph { config } => Ok(north_extension_host::render_graph(
-            &north_extension_host::graph(&config)?,
-        )),
+        AdminAction::Graph { config } => {
+            let declarations = crate::inference::reserved_declarations().map_err(|_| {
+                north_extension_host::HostError::Composition(
+                    north_extension_api::CompositionError::InvalidContractId,
+                )
+            })?;
+            let ids: std::collections::BTreeSet<_> = declarations
+                .iter()
+                .map(|declaration| declaration.id().clone())
+                .collect();
+            Ok(north_extension_host::render_graph(
+                &north_extension_host::graph(&config, &ids)?,
+            ))
+        }
     }
 }

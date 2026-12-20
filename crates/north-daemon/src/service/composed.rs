@@ -139,13 +139,16 @@ impl CompiledComposition {
             return Err("invalid composition identity".into());
         }
         let mut seen: BTreeSet<ExtensionId> = BTreeSet::new();
-        let reserved = north_inference_api::RESERVED_SERVICES;
+        let reserved = north_inference_api::HOST_SERVICES;
         for extension in &extensions {
             if !seen.insert(extension.registration.manifest().id().clone()) {
                 return Err("duplicate extension in composition".into());
             }
             for service in extension.registration.manifest().provides().keys() {
-                if reserved.iter().any(|id| *id == service.as_str()) {
+                if reserved
+                    .iter()
+                    .any(|declared| declared.id == service.as_str())
+                {
                     return Err("extension claims a host-reserved service".into());
                 }
             }

@@ -11,7 +11,6 @@ use north_runtime::{ExecutionId, Owner, Store};
 use north_selection::BindingAlias;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -52,12 +51,10 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
         let revoked = self.revoked.clone();
         let bind_binding = binding.clone();
         let bind_alias = alias.clone();
-        let outer = ExecutionId::new(format!(
-            "extension-inference-{}-{}",
-            std::process::id(),
-            crate::inference::mapping::NEXT_EXECUTION.fetch_add(1, Ordering::Relaxed)
-        ))
-        .map_err(|_| InferenceError::InvalidRequest)?;
+        // The protocol owner's generator supplies globally unique identities;
+        // a process-local counter would repeat after restart.
+        let outer = ExecutionId::new(raep_types::ExecutionId::generate().to_string())
+            .map_err(|_| InferenceError::InvalidRequest)?;
         let proposal = proposal(&extension, &bind_alias, &bind_binding, &outer)?;
         let parent_key = proposal.parent_key;
         let base = proposal.base;

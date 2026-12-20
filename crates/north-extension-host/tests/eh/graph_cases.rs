@@ -217,6 +217,19 @@ fn eh24_split_canonical_identities_fail() -> R {
     ];
     assert!(validate_canonical_identities(&versions).is_err());
     // Path identity cannot masquerade as the Git contract crate.
+    let inference_split = vec![
+        SourceIdentity {
+            name: "north-inference-api".to_owned(),
+            version: "0.1.0".to_owned(),
+            source: "git+one".to_owned(),
+        },
+        SourceIdentity {
+            name: "north-inference-api".to_owned(),
+            version: "0.1.0".to_owned(),
+            source: "git+two".to_owned(),
+        },
+    ];
+    assert!(validate_canonical_identities(&inference_split).is_err());
     let path_mix = vec![
         SourceIdentity {
             name: "icr".to_owned(),
@@ -230,5 +243,38 @@ fn eh24_split_canonical_identities_fail() -> R {
         },
     ];
     assert!(validate_canonical_identities(&path_mix).is_err());
+    Ok(())
+}
+
+#[test]
+fn host_service_versions_are_enforced() -> R {
+    use north_extension_host::HostServiceDeclaration;
+    let consumer = manifest(
+        "example.consumer",
+        &[],
+        &[("host.service", "=1.0.0", Cardinality::ExactlyOne)],
+    )?;
+    let declaration = HostServiceDeclaration::from_parts(
+        ServiceId::from_str("host.service")?,
+        Version::new(1, 0, 0),
+    );
+    let host = std::collections::BTreeSet::from([declaration.clone()]);
+    validate_and_order(std::slice::from_ref(&consumer), &host)?;
+
+    let wrong = HostServiceDeclaration::from_parts(
+        ServiceId::from_str("host.service")?,
+        Version::new(2, 0, 0),
+    );
+    let error = validate_and_order(
+        std::slice::from_ref(&consumer),
+        &std::collections::BTreeSet::from([wrong]),
+    );
+    assert!(
+        matches!(
+            error,
+            Err(HostError::Graph(GraphError::IncompatibleVersion { .. }))
+        ),
+        "{error:?}"
+    );
     Ok(())
 }

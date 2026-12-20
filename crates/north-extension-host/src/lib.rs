@@ -29,7 +29,9 @@ pub mod source;
 
 pub use commands::{SyncOptions, SyncOutcome, sync};
 pub use error::HostError;
-pub use host_services::{HostServiceSet, HostServiceSource, NoHostServices};
+pub use host_services::{
+    HostServiceDeclaration, HostServiceSet, HostServiceSource, NoHostServices,
+};
 pub use launcher::{
     ActiveComposition, LauncherDecision, artifact_for, validate_active, validate_active_composed,
     verify_embedded,

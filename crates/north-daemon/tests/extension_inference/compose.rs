@@ -111,6 +111,9 @@ scope = "test"
 parallelism = 4
 recovery_bound = 16
 
+[inference]
+default_binding = "primary"
+
 [provider]
 registry = {{ path = {registry}, digest = {digest} }}
 activation_limit = 8
@@ -192,9 +195,16 @@ pub(super) fn sync(config: &Path, north: &NorthSource) -> R<SyncOutcome> {
     let mut options = SyncOptions::new(RepositoryUrl::new(&url)?);
     options.north_revision = Some(GitRevision::from_str(&north.rev)?);
     options.profile = BuildProfile::Dev;
-    for id in north_inference_api::RESERVED_SERVICES {
-        options.reserved_services.insert(id.parse()?);
-    }
+    options
+        .reserved_services
+        .insert(north_extension_host::HostServiceDeclaration::new::<
+            north_inference_api::ModelCatalogContract,
+        >()?);
+    options
+        .reserved_services
+        .insert(north_extension_host::HostServiceDeclaration::new::<
+            north_inference_api::InferenceContract,
+        >()?);
     Ok(north_extension_host::sync(config, &options)?)
 }
 

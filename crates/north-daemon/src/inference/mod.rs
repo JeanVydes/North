@@ -7,4 +7,4 @@ mod mapping;
 mod service;
 
 pub(crate) use activation::Activation;
-pub(crate) use host::{InferenceServices, reserved_services};
+pub(crate) use host::{InferenceServices, reserved_declarations};

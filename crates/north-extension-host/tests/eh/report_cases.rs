@@ -95,7 +95,7 @@ fn changed_source_loses_locked_metadata_and_graph_is_stale() -> R {
     let entries = north_extension_host::list(&config_path)?;
     assert_eq!(entries[0].state, ListState::Unresolved);
     assert!(entries[0].identity.is_none());
-    let error = north_extension_host::graph(&config_path);
+    let error = north_extension_host::graph(&config_path, &std::collections::BTreeSet::new());
     assert!(
         matches!(
             error,
@@ -109,6 +109,66 @@ fn changed_source_loses_locked_metadata_and_graph_is_stale() -> R {
     write(&config_path, &config_with("first-alias", REV_B, true))?;
     let entries = north_extension_host::list(&config_path)?;
     assert_eq!(entries[0].state, ListState::Disabled);
-    assert_eq!(north_extension_host::graph(&config_path)?.len(), 0);
+    assert_eq!(
+        north_extension_host::graph(&config_path, &std::collections::BTreeSet::new())?.len(),
+        0
+    );
+    Ok(())
+}
+
+#[test]
+fn graph_reports_host_provided_edges_without_a_fake_extension() -> R {
+    use north_extension_api::ServiceOrigin;
+    let (_tmp, dir) = private_tempdir()?;
+    let config_path = dir.join("north.toml");
+    let host_service = ServiceId::from_str("north.inference.catalog")?;
+    write(
+        &config_path,
+        &format!(
+            "{minimal}[extensions.fixture]\ngit = \"https://example.invalid/repo\"\nrev = \"{REV_A}\"\npackage = \"fixture-pkg\"\n",
+            minimal = minimal_config()
+        ),
+    )?;
+    let root = InstanceRoot::for_config(&config_path)?;
+    root.ensure_layout()?;
+    // Lock a consumer requiring the host service.
+    let config = north_extension_host::config::load(&config_path)?;
+    let origin = ResolvedGitOrigin::new(
+        RepositoryUrl::new("https://example.invalid/repo")?,
+        GitRevision::from_str(REV_A)?,
+        north_extension_api::PackageName::from_str("fixture-pkg")?,
+    );
+    let extension = LockedExtension::new(
+        ExtensionAlias::from_str("fixture")?,
+        ExtensionId::from_str("example.fixture")?,
+        Version::new(0, 1, 0),
+        origin,
+        ManifestDigest::parse_hex("0".repeat(64))?,
+        vec![],
+        vec![north_extension_host::lockfile::LockedRequirement::new(
+            host_service.clone(),
+            "=1.0.0".to_owned(),
+            north_extension_api::Cardinality::ExactlyOne,
+        )],
+    );
+    let lock = ExtensionLock::new(
+        RepositoryUrl::new("https://github.com/JeanVydes/North")?,
+        GitRevision::from_str(REV_A)?,
+        north_extension_api::extension_api_version(),
+        CompositionDigest::parse_hex("1".repeat(64))?,
+        north_extension_host::lockfile::declaration_digest(&config),
+        vec![],
+        "dev".to_owned(),
+        None,
+        vec![extension],
+    );
+    north_extension_host::lockfile::store(&root.lockfile(), &lock)?;
+    let edges = north_extension_host::graph(
+        &config_path,
+        &std::collections::BTreeSet::from([host_service]),
+    )?;
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].provider, ServiceOrigin::Host);
+    assert_eq!(edges[0].consumer.as_str(), "example.fixture");
     Ok(())
 }

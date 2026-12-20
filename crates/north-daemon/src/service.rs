@@ -135,26 +135,26 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
         provider,
         text,
         extension_grants,
+        inference_default,
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
     // Bindings are installed independently of the stock RAEP text endpoint:
     // a configuration may expose native inference services to extensions
     // without enabling the public text projection.
-    let (bindings, text, default) = task::spawn_blocking(move || match provider {
+    let (bindings, text) = task::spawn_blocking(move || match provider {
         Some(config) => {
             let bindings = config.open()?;
             match text {
                 Some(text) => {
-                    let default = text.binding.clone();
                     let services =
                         wire::TextServices::new(text.descriptor, text.binding, bindings.clone());
-                    Ok((bindings, Some(services), Some(default)))
+                    Ok((bindings, Some(services)))
                 }
-                None => Ok((bindings, None, None)),
+                None => Ok((bindings, None)),
             }
         }
         None => match text {
             Some(_) => Err(ProviderError::Configuration),
-            None => Ok((std::collections::BTreeMap::new(), None, None)),
+            None => Ok((std::collections::BTreeMap::new(), None)),
         },
     })
     .await??;
@@ -163,7 +163,7 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
         protocol,
         text,
         bindings,
-        default,
+        default: inference_default,
         grants: extension_grants,
         #[cfg(feature = "stock-sqlite")]
         database,

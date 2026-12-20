@@ -50,11 +50,21 @@ struct Settings {
     #[serde(default)]
     extension_grants: std::collections::BTreeMap<String, GrantSettings>,
     #[serde(default)]
+    inference: InferenceSettings,
+    #[serde(default)]
     #[allow(
         clippy::zero_sized_map_values,
         reason = "the extensions table is decoded by the extension host boundary; here it is only tolerated"
     )]
     extensions: Option<std::collections::BTreeMap<String, serde::de::IgnoredAny>>,
+}
+
+/// Inference composition settings, independent of the RAEP text endpoint.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct InferenceSettings {
+    #[serde(default)]
+    default_binding: Option<BindingAlias>,
 }
 
 /// Explicit per-extension authority over installed bindings.
@@ -173,6 +183,7 @@ pub(crate) struct Instance {
         north_extension_api::ExtensionId,
         std::collections::BTreeSet<BindingAlias>,
     >,
+    pub(crate) inference_default: Option<BindingAlias>,
 }
 
 impl Instance {
@@ -184,9 +195,19 @@ impl Instance {
             provider,
             storage,
             extension_grants,
+            inference,
             extensions: _extensions,
         } = read_settings(File::open(path).map_err(|_| ConfigError::Io)?)?;
         let extension_grants = validate_grants(provider.as_ref(), extension_grants)?;
+        // The inference default is its own composition choice; it does not
+        // depend on whether the stock RAEP text operation is exposed.
+        if let Some(alias) = &inference.default_binding
+            && !provider
+                .as_ref()
+                .is_some_and(|provider| provider.installs(alias))
+        {
+            return Err(ConfigError::Invalid);
+        }
         let protocol = raep.resolve()?;
         #[cfg(not(feature = "stock-sqlite"))]
         if let StorageSettings::Sqlite { path } = storage {
@@ -229,6 +250,7 @@ impl Instance {
             provider,
             text: daemon.text,
             extension_grants,
+            inference_default: inference.default_binding,
         })
     }
 }

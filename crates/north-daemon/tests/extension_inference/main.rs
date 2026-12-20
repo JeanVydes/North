@@ -121,7 +121,7 @@ async fn native_inference_services() -> R {
         probe.contains("ambiguous=Err(\"AmbiguousModel\")"),
         "{probe}"
     );
-    assert!(probe.contains("default=None"), "{probe}");
+    assert!(probe.contains("default=Some(\"primary\")"), "{probe}");
     assert!(
         probe.contains("infer=Ok(\"reply gpt-6.3-astra:Some(3):Some(2)\")"),
         "{probe}"

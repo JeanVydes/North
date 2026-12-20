@@ -21,10 +21,11 @@ pub struct SourceIdentity {
 }
 
 fn is_canonical(name: &str) -> bool {
-    const NORTH_CONTRACTS: [&str; 7] = [
+    const NORTH_CONTRACTS: [&str; 8] = [
         "north-daemon",
         "north-extension-api",
         "north-extension-host",
+        "north-inference-api",
         "north-runtime",
         "north-selection",
         "north-store-memory",
@@ -91,7 +92,7 @@ pub fn validate_canonical_identities(packages: &[SourceIdentity]) -> Result<(), 
 /// Returns `GraphError` wrapped as a host error when the graph is invalid.
 pub fn validate_and_order(
     manifests: &[ExtensionManifest],
-    host_provided: &std::collections::BTreeSet<ServiceId>,
+    host_provided: &std::collections::BTreeSet<crate::host_services::HostServiceDeclaration>,
 ) -> Result<Vec<ExtensionId>, HostError> {
     let order_index = validate(manifests, host_provided).map_err(HostError::Graph)?;
     Ok(order_index)
@@ -99,7 +100,7 @@ pub fn validate_and_order(
 
 fn validate(
     manifests: &[ExtensionManifest],
-    host_provided: &std::collections::BTreeSet<ServiceId>,
+    host_provided: &std::collections::BTreeSet<crate::host_services::HostServiceDeclaration>,
 ) -> Result<Vec<ExtensionId>, GraphError> {
     let relationships: usize = manifests.iter().fold(0_usize, |total, manifest| {
         total
@@ -143,15 +144,24 @@ fn validate(
                 .copied()
                 .filter(|(_, version)| required.version_requirement().matches(version))
                 .collect();
-            // The host is one provider of its reserved identities, never an
-            // extension and never subject to a version requirement.
-            let host_count = usize::from(host_provided.contains(service));
+            // The host is one provider of its declared identities, and its
+            // contract version is checked like any other provider's.
+            let host_versions: Vec<&Version> = host_provided
+                .iter()
+                .filter(|declaration| declaration.id() == service)
+                .map(crate::host_services::HostServiceDeclaration::version)
+                .collect();
+            let host_count = usize::from(!host_versions.is_empty());
+            let host_compatible = host_versions
+                .iter()
+                .filter(|version| required.version_requirement().matches(version))
+                .count();
             enforce_cardinality(
                 manifest.id(),
                 service,
                 required.cardinality(),
                 all.len().saturating_add(host_count),
-                compatible.len().saturating_add(host_count),
+                compatible.len().saturating_add(host_compatible),
             )?;
             for (provider, _) in compatible {
                 if edges.entry(provider).or_default().insert(manifest.id()) {

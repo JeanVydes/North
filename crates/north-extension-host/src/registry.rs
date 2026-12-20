@@ -141,9 +141,6 @@ fn with_diagnostics(
     extension: &ExtensionId,
     diagnostics: &[String],
 ) -> HostError {
-    if diagnostics.is_empty() {
-        return original;
-    }
     let joined = diagnostics.join("; ");
     let detail = format!("cleanup failures: {joined}");
     match original {
@@ -151,7 +148,11 @@ fn with_diagnostics(
             extension: owner,
             message,
         } => {
-            let combined = format!("{message}; {detail}");
+            let combined = if diagnostics.is_empty() {
+                message.clone()
+            } else {
+                format!("{message}; {detail}")
+            };
             HostError::Initialization {
                 extension: owner,
                 message: if combined.len() <= 512 {
@@ -163,7 +164,11 @@ fn with_diagnostics(
         }
         other => {
             let text = other.to_string();
-            let combined = format!("{text}; {detail}");
+            let combined = if diagnostics.is_empty() {
+                text.clone()
+            } else {
+                format!("{text}; {detail}")
+            };
             HostError::Initialization {
                 extension: extension.clone(),
                 message: if combined.len() <= 512 {
@@ -263,8 +268,12 @@ pub async fn initialize_all(
 ) -> Result<RunningExtensions, HostError> {
     let manifests: Vec<ExtensionManifest> =
         registrations.iter().map(|r| r.manifest().clone()).collect();
-    let reserved = host.provided();
-    let order = validate_and_order(&manifests, &reserved)?;
+    let provided = host.provided();
+    let reserved: BTreeSet<ServiceId> = provided
+        .iter()
+        .map(|declaration| declaration.id().clone())
+        .collect();
+    let order = validate_and_order(&manifests, &provided)?;
     let mut by_id: BTreeMap<ExtensionId, Registration> = BTreeMap::new();
     for registration in registrations {
         by_id.insert(registration.manifest.id().clone(), registration);
@@ -279,7 +288,15 @@ pub async fn initialize_all(
         let registration = by_id
             .get(id)
             .ok_or_else(|| HostError::Graph(crate::error::GraphError::Cycle(id.clone())))?;
-        let host_set = host.services_for(id)?;
+        let host_set = match host.services_for(id) {
+            Ok(host_set) => host_set,
+            Err(error) => {
+                let mut instances = std::mem::take(&mut running.instances);
+                let diagnostics = rollback(&mut instances, None, id).await;
+                drop(visible);
+                return Err(with_diagnostics(error, id, diagnostics.as_slice()));
+            }
+        };
         match initialize_one(registration, root, &visible, &host_set, &reserved, id).await {
             Ok((instance, staged)) => {
                 for (service, erased) in staged {

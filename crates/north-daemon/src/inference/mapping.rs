@@ -8,10 +8,6 @@ use north_runtime::{ExecutionId, Fingerprint, RequestKey, Submission};
 use north_selection::BindingAlias;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
-use std::sync::atomic::AtomicU64;
-
-/// Process-local nonce source for unique parent and child executions.
-pub(super) static NEXT_EXECUTION: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn map_supervision<E>(error: SupervisionError<E>) -> InferenceError
 where
@@ -125,12 +121,8 @@ pub(super) fn child_submission<E>(
     .map_err(|_| SupervisionError::Binding)?;
     // A child execution is distinct from its parent: proposing the parent's
     // identifier would conflict with the already-admitted execution.
-    let child = ExecutionId::new(format!(
-        "extension-inference-child-{}-{}",
-        std::process::id(),
-        NEXT_EXECUTION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ))
-    .map_err(|_| SupervisionError::Binding)?;
+    let child = ExecutionId::new(raep_types::ExecutionId::generate().to_string())
+        .map_err(|_| SupervisionError::Binding)?;
     let candidate = Submission::new(None, key, base.clone(), child);
     binding
         .commitment(&candidate)
