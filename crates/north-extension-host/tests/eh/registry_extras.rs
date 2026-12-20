@@ -133,3 +133,24 @@ impl Extension for MultiConsumer {
 pub(super) fn multi_factory() -> Box<dyn Extension> {
     Box::new(MultiConsumer)
 }
+
+#[derive(Default)]
+struct GreedyConsumer;
+
+#[async_trait]
+impl Extension for GreedyConsumer {
+    async fn initialize(
+        &mut self,
+        context: &mut ExtensionContext<'_>,
+    ) -> Result<(), ExtensionError> {
+        let _service = context.require::<ContractA>()?;
+        Ok(())
+    }
+    async fn shutdown(&mut self) -> Result<(), ExtensionError> {
+        Ok(())
+    }
+}
+
+pub(super) fn greedy_factory() -> Box<dyn Extension> {
+    Box::new(GreedyConsumer)
+}

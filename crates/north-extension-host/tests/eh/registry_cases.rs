@@ -1,7 +1,7 @@
 //! EH-10..EH-16: real host registry lifecycle acceptance.
 
 use super::registry_extras::{
-    failing_factory, mismatch_factory, multi_factory, rogue_factory, silent_factory,
+    failing_factory, greedy_factory, mismatch_factory, multi_factory, rogue_factory, silent_factory,
 };
 use super::registry_types::{alpha_factory, consumer_factory, observer_factory, zeta_factory};
 use super::support::{R, private_tempdir, read, write};
@@ -270,6 +270,25 @@ async fn eh15_initialization_failure_cleans_up_in_order() -> R {
             "failing:shutdown",
             "alpha:shutdown"
         ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn eh13_undeclared_dependency_is_rejected() -> R {
+    let (_tmp, dir) = private_tempdir()?;
+    write(&dir.join("north.toml"), super::support::minimal_config())?;
+    let root = root_for(&dir)?;
+    let registrations = vec![
+        registration(provider_manifest("test.alpha")?, alpha_factory),
+        registration(manifest("test.greedy", &[], &[])?, greedy_factory),
+    ];
+    let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
+        return Err("undeclared dependency must fail".into());
+    };
+    assert!(
+        error.to_string().contains("undeclared dependency access"),
+        "{error}"
     );
     Ok(())
 }
