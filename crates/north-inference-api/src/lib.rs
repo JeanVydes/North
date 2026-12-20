@@ -15,12 +15,26 @@ pub use catalog::{ModelCatalog, ModelCatalogContract, ModelSelection};
 pub use error::{InferenceError, SelectionError};
 pub use inference::{InferenceContract, InferenceRequest, InferenceService};
 
-/// Service identities reserved for the host-owned inference services.
+/// One host-owned service declaration: identity and semantic version.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostService {
+    /// Canonical service identity.
+    pub id: &'static str,
+    /// Semantic contract version.
+    pub version: &'static str,
+}
+
+/// Services owned by the host.
 ///
 /// This is the single canonical declaration: synchronization, composed
-/// startup and runtime injection all reject extensions that try to publish
-/// under these identities.
-pub const RESERVED_SERVICES: [&str; 2] = [
-    <ModelCatalogContract as north_extension_api::ServiceContract>::ID,
-    <InferenceContract as north_extension_api::ServiceContract>::ID,
+/// startup, graph compatibility and runtime injection all derive from it.
+pub const HOST_SERVICES: [HostService; 2] = [
+    HostService {
+        id: <ModelCatalogContract as north_extension_api::ServiceContract>::ID,
+        version: <ModelCatalogContract as north_extension_api::ServiceContract>::VERSION,
+    },
+    HostService {
+        id: <InferenceContract as north_extension_api::ServiceContract>::ID,
+        version: <InferenceContract as north_extension_api::ServiceContract>::VERSION,
+    },
 ];

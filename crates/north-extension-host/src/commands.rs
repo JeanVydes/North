@@ -10,7 +10,7 @@ use crate::lockfile::{
 };
 use crate::locking::SyncLock;
 use crate::source::{GitRevision, RepositoryUrl, ResolvedGitOrigin};
-use north_extension_api::{ExtensionId, ExtensionManifest, ServiceId, extension_api_version};
+use north_extension_api::{ExtensionId, ExtensionManifest, extension_api_version};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -28,8 +28,8 @@ pub struct SyncOptions {
     pub features: Vec<String>,
     /// Cargo profile for the generated artifact.
     pub profile: crate::build::BuildProfile,
-    /// Service identities reserved for host-owned services.
-    pub reserved_services: std::collections::BTreeSet<ServiceId>,
+    /// Host-owned service declarations (identity and version).
+    pub reserved_services: std::collections::BTreeSet<crate::host_services::HostServiceDeclaration>,
 }
 
 impl SyncOptions {
@@ -86,11 +86,12 @@ pub fn sync(config_path: &Path, options: &SyncOptions) -> Result<SyncOutcome, Ho
     let resolved = resolve_enabled(&root, &config)?;
     let manifests: Vec<ExtensionManifest> = resolved.iter().map(|r| r.manifest.clone()).collect();
     for manifest in &manifests {
-        if let Some(reserved) = manifest
-            .provides()
-            .keys()
-            .find(|id| options.reserved_services.contains(*id))
-        {
+        if let Some(reserved) = manifest.provides().keys().find(|id| {
+            options
+                .reserved_services
+                .iter()
+                .any(|declaration| declaration.id() == *id)
+        }) {
             return Err(HostError::Graph(crate::error::GraphError::ReservedService(
                 reserved.clone(),
             )));

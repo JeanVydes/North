@@ -99,7 +99,12 @@ impl CompositionAccess for InitAccess<'_> {
         let host: Vec<&ErasedService> = self
             .host
             .get(service)
-            .map(|entries| entries.iter().collect())
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter(|entry| required.version_requirement().matches(&entry.version))
+                    .collect()
+            })
             .unwrap_or_default();
         let mut candidates = compatible(self.visible, service, required.version_requirement());
         candidates.extend(host);

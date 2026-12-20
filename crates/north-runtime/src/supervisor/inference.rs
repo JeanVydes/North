@@ -1,14 +1,16 @@
 //! A host-bound, non-cloneable generation capability for one admitted behavior.
+use super::failure::{GenerationFailure, GenerationOutcome};
 use super::{BoundModel, Supervised, SupervisionError, Supervisor};
-use crate::{Admission, ExecutionId, SessionId, Store, Submission};
+use crate::{Admission, ExecutionId, Owner, SessionId, Store, Submission};
 use norte_core::{Accumulated, ModelRequest};
+use std::error::Error;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 pub(super) struct Link {
     pub(super) stop: CancellationToken,
     revoked: CancellationToken,
-    pub(super) output: oneshot::Sender<Accumulated>,
+    pub(super) output: oneshot::Sender<GenerationOutcome>,
 }
 
 impl Link {
@@ -81,9 +83,14 @@ impl<S: Store + Send + Sync + 'static> Inference<S> {
             return Err(SupervisionError::Conflict);
         };
         self.prior_deployment = Some(deployment);
-        let value = received.await.map_err(|_| SupervisionError::Unknown)?;
-        self.check()?;
-        Ok((id, value))
+        match received.await {
+            Ok(Ok(value)) => {
+                self.check()?;
+                Ok((id, value))
+            }
+            Ok(Err(failure)) => Err(failure.into_supervision()),
+            Err(_) => Err(SupervisionError::Unknown),
+        }
     }
 }
 
@@ -118,5 +125,82 @@ impl<S: Store> ParentScope<'_, S> {
             request: Box::new(request),
             prior_deployment: None,
         }
+    }
+}
+
+/// Trusted-host supervised generation with typed local delivery.
+///
+/// This is the narrowest interface over the existing generation path: one
+/// submission becomes one execution record, and the receiver completes only
+/// after committed settlement and capacity release. Dropping the returned
+/// receiver does not cancel the execution; cancelling `stop` does.
+///
+/// # Errors
+/// Reports incompatible bindings, invalid limits, authorization failures and
+/// capacity exhaustion exactly as ordinary supervised generation does.
+pub async fn generate_supervised<S: Store + Send + Sync + 'static>(
+    supervisor: &Supervisor<S>,
+    owner: &Owner,
+    request: Submission,
+    binding: BoundModel,
+    generation: ModelRequest,
+    stop: CancellationToken,
+    revoked: CancellationToken,
+) -> Supervised<(ExecutionId, oneshot::Receiver<GenerationOutcome>), S::Error> {
+    let (output, received) = oneshot::channel();
+    let link = Link {
+        stop,
+        revoked,
+        output,
+    };
+    let admission = supervisor
+        .generate(owner, request, binding, generation, Some(link), None)
+        .await?;
+    match admission {
+        Admission::Fresh(id) | Admission::Replay(id) => Ok((id, received)),
+    }
+}
+
+/// Delivers one settled outcome to its local caller.
+///
+/// The category of a failed generation is preserved instead of being
+/// represented by a closed success channel.
+pub(super) fn deliver<E: Error + Send + Sync + 'static>(
+    link: Option<Link>,
+    result: Result<Option<super::execution::Delivery>, SupervisionError<E>>,
+) -> Result<(), SupervisionError<E>> {
+    match (link, result) {
+        (_, Ok(Some(super::execution::Delivery::Behavior(send)))) => {
+            send();
+            Ok(())
+        }
+        (Some(child), Ok(Some(super::execution::Delivery::Inference(output)))) => {
+            let _ = child.output.send(Ok(output));
+            Ok(())
+        }
+        (Some(child), Ok(None)) => {
+            let failure = if child.stop.is_cancelled() {
+                GenerationFailure::Cancelled
+            } else {
+                GenerationFailure::Unknown
+            };
+            let _ = child.output.send(Err(failure));
+            Ok(())
+        }
+        (Some(child), Err(error)) => {
+            // A settled inference failure is this work's terminal outcome and
+            // is delivered with its cause. Integrity, storage or consolidation
+            // failures must still reach the supervisor, so the consumer gets
+            // only a redacted category and the worker returns the original.
+            if error.is_settled_inference_failure() {
+                let _ = child.output.send(Err(GenerationFailure::from(error)));
+                Ok(())
+            } else {
+                let _ = child.output.send(Err(GenerationFailure::category(&error)));
+                Err(error)
+            }
+        }
+        (None, Ok(Some(super::execution::Delivery::Inference(_)) | None)) => Ok(()),
+        (None, Err(error)) => Err(error),
     }
 }

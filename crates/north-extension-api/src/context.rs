@@ -20,7 +20,7 @@ pub enum ResolveMode {
 }
 
 /// Where one resolved service came from.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ServiceOrigin {
     /// An installed extension, identified by its canonical identity from the
     /// host registry, never by the service itself.

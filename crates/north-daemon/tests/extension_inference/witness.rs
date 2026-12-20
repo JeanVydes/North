@@ -85,6 +85,14 @@ fn model_of(body: &str) -> String {
         .map_or_else(|_| "unknown".to_owned(), |request| request.model)
 }
 
+fn responses_response(model: &str) -> String {
+    format!(
+        "event: response.created\ndata: {{\"type\":\"response.created\",\"response\":{{\"id\":\"resp_1\",\"model\":\"{model}\",\"status\":\"in_progress\"}}}}\n\n\
+         event: response.output_text.delta\ndata: {{\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"reply {model}\"}}\n\n\
+         event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_1\",\"model\":\"{model}\",\"status\":\"completed\",\"usage\":{{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}}}}}}\n\n"
+    )
+}
+
 fn response(model: &str) -> String {
     format!(
         "data: {{\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"reply {model}\"}}}}]}}\n\n\
@@ -168,7 +176,18 @@ pub(super) fn start() -> Result<(SocketAddr, Arc<Witness>), Box<dyn std::error::
                     if body.contains("BARRIER") {
                         witness.barrier().await;
                     }
-                    let sse = response(&model);
+                    if body.contains("HOLD request") {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                    }
+                    let sse = if text
+                        .lines()
+                        .next()
+                        .is_some_and(|line| line.contains("/responses"))
+                    {
+                        responses_response(&model)
+                    } else {
+                        response(&model)
+                    };
                     let reply = format!(
                         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{sse}",
                         sse.len()

@@ -44,11 +44,50 @@ impl HostServiceSet {
     }
 }
 
+/// One host-owned service identity with its semantic version.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct HostServiceDeclaration {
+    id: ServiceId,
+    version: semver::Version,
+}
+
+impl HostServiceDeclaration {
+    /// Declares one contract implemented by the host.
+    ///
+    /// # Errors
+    /// Returns a composition error when the contract constants are invalid.
+    pub fn new<C: ServiceContract>() -> Result<Self, HostError> {
+        let id = std::str::FromStr::from_str(C::ID)
+            .map_err(|_| HostError::Composition(CompositionError::InvalidContractId))?;
+        let version = semver::Version::parse(C::VERSION)
+            .map_err(|_| HostError::Composition(CompositionError::InvalidContractId))?;
+        Ok(Self { id, version })
+    }
+
+    /// Declares a host service from validated parts.
+    #[must_use]
+    pub fn from_parts(id: ServiceId, version: semver::Version) -> Self {
+        Self { id, version }
+    }
+
+    /// Canonical service identity.
+    #[must_use]
+    pub fn id(&self) -> &ServiceId {
+        &self.id
+    }
+
+    /// Semantic contract version.
+    #[must_use]
+    pub fn version(&self) -> &semver::Version {
+        &self.version
+    }
+}
+
 /// Trusted source of host-owned services for extension initialization.
 pub trait HostServiceSource: Send + Sync {
-    /// Every service identity the host may provide. Extensions may never
-    /// publish these identities.
-    fn provided(&self) -> BTreeSet<ServiceId>;
+    /// Every service the host may provide, with its version. Extensions may
+    /// never publish these identities.
+    fn provided(&self) -> BTreeSet<HostServiceDeclaration>;
 
     /// Services visible to one extension, honoring its authority.
     ///
@@ -62,7 +101,7 @@ pub trait HostServiceSource: Send + Sync {
 pub struct NoHostServices;
 
 impl HostServiceSource for NoHostServices {
-    fn provided(&self) -> BTreeSet<ServiceId> {
+    fn provided(&self) -> BTreeSet<HostServiceDeclaration> {
         BTreeSet::new()
     }
 

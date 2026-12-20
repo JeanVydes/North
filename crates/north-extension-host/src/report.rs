@@ -123,8 +123,8 @@ pub fn render_list(entries: &[ListEntry]) -> String {
 /// One resolved dependency edge.
 #[derive(Clone, Debug)]
 pub struct GraphEdge {
-    /// Providing extension.
-    pub provider: ExtensionId,
+    /// Providing origin: an extension or the host.
+    pub provider: north_extension_api::ServiceOrigin,
     /// Requiring extension.
     pub consumer: ExtensionId,
     /// Service identity.
@@ -137,7 +137,10 @@ pub struct GraphEdge {
 ///
 /// # Errors
 /// Returns an error when the documented preconditions are not met.
-pub fn graph(config_path: &Path) -> Result<Vec<GraphEdge>, HostError> {
+pub fn graph(
+    config_path: &Path,
+    host_provided: &std::collections::BTreeSet<crate::host_services::HostServiceDeclaration>,
+) -> Result<Vec<GraphEdge>, HostError> {
     let config = crate::config::load(config_path)?;
     if !config.any_enabled() {
         return Ok(Vec::new());
@@ -158,13 +161,34 @@ pub fn graph(config_path: &Path) -> Result<Vec<GraphEdge>, HostError> {
                 for provided in provider.provides() {
                     if provided.id() == required.id() && requirement.matches(provided.version()) {
                         edges.push(GraphEdge {
-                            provider: provider.identity().clone(),
+                            provider: north_extension_api::ServiceOrigin::Extension(
+                                provider.identity().clone(),
+                            ),
                             consumer: consumer.identity().clone(),
                             service: required.id().clone(),
                             cardinality: required.cardinality(),
                         });
                     }
                 }
+            }
+        }
+    }
+    for consumer in lock.extensions() {
+        for required in consumer.requires() {
+            // Only a version-compatible host declaration is a resolved
+            // dependency; an incompatible one is never presented as one.
+            let requirement = semver::VersionReq::parse(required.version())
+                .map_err(|_| HostError::Lock(crate::error::LockError::Format))?;
+            let compatible = host_provided.iter().any(|declaration| {
+                declaration.id() == required.id() && requirement.matches(declaration.version())
+            });
+            if compatible {
+                edges.push(GraphEdge {
+                    provider: north_extension_api::ServiceOrigin::Host,
+                    consumer: consumer.identity().clone(),
+                    service: required.id().clone(),
+                    cardinality: required.cardinality(),
+                });
             }
         }
     }
@@ -188,10 +212,14 @@ pub fn render_graph(edges: &[GraphEdge]) -> String {
             north_extension_api::Cardinality::OneOrMore => "one-or-more",
             north_extension_api::Cardinality::ZeroOrMore => "zero-or-more",
         };
+        let provider = match &edge.provider {
+            north_extension_api::ServiceOrigin::Extension(id) => id.to_string(),
+            north_extension_api::ServiceOrigin::Host => "host".to_owned(),
+        };
         let _ = writeln!(
             out,
-            "{}\t->\t{}\t{}\t{cardinality}",
-            edge.provider, edge.consumer, edge.service
+            "{provider}\t->\t{}\t{}\t{cardinality}",
+            edge.consumer, edge.service
         );
     }
     out

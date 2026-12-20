@@ -3,10 +3,11 @@
 use crate::inference::activation::Activation;
 use crate::inference::catalog::CatalogView;
 use crate::inference::service::InferenceView;
-use north_extension_api::{ExtensionId, ServiceId};
+use north_extension_api::ExtensionId;
+use north_extension_host::HostServiceDeclaration;
 use north_extension_host::{HostServiceSet, HostServiceSource};
 use north_inference_api::{
-    BindingDescriptor, InferenceContract, ModelCatalogContract, RESERVED_SERVICES,
+    BindingDescriptor, HOST_SERVICES, InferenceContract, ModelCatalogContract,
 };
 use north_runtime::supervisor::{BoundModel, Supervisor};
 use north_runtime::{Owner, Store};
@@ -24,7 +25,7 @@ pub(crate) struct InferenceServices<S: Store> {
     owner: Owner,
     activation: Arc<Activation>,
     revoked: CancellationToken,
-    reserved: BTreeSet<ServiceId>,
+    reserved: BTreeSet<HostServiceDeclaration>,
 }
 
 impl<S: Store> InferenceServices<S> {
@@ -45,13 +46,13 @@ impl<S: Store> InferenceServices<S> {
             owner,
             activation,
             revoked,
-            reserved: reserved_ids()?,
+            reserved: reserved_declarations()?,
         })
     }
 }
 
 impl<S: Store + Send + Sync + 'static> HostServiceSource for InferenceServices<S> {
-    fn provided(&self) -> BTreeSet<ServiceId> {
+    fn provided(&self) -> BTreeSet<HostServiceDeclaration> {
         self.reserved.clone()
     }
 
@@ -81,26 +82,27 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for InferenceServices<S
             owner: self.owner.clone(),
             activation: Arc::clone(&self.activation),
             revoked: self.revoked.clone(),
+            provenance: Arc::new(crate::inference::provenance::Provenance::new()),
         }))?;
         Ok(set)
     }
 }
 
-fn reserved_ids() -> Result<BTreeSet<ServiceId>, north_extension_api::CompositionError> {
-    RESERVED_SERVICES
-        .iter()
-        .map(|id| {
-            std::str::FromStr::from_str(id)
-                .map_err(|_| north_extension_api::CompositionError::InvalidContractId)
-        })
-        .collect()
-}
-
-/// Canonical reserved service identities owned by the host.
+/// Canonical host service declarations, derived from the single inference
+/// declaration list.
 ///
 /// # Errors
 /// Returns a composition error only if the canonical constants are invalid.
-pub(crate) fn reserved_services()
--> Result<BTreeSet<ServiceId>, north_extension_api::CompositionError> {
-    reserved_ids()
+pub(crate) fn reserved_declarations()
+-> Result<BTreeSet<HostServiceDeclaration>, north_extension_api::CompositionError> {
+    HOST_SERVICES
+        .iter()
+        .map(|service| {
+            let id = std::str::FromStr::from_str(service.id)
+                .map_err(|_| north_extension_api::CompositionError::InvalidContractId)?;
+            let version = semver::Version::parse(service.version)
+                .map_err(|_| north_extension_api::CompositionError::InvalidContractId)?;
+            Ok(HostServiceDeclaration::from_parts(id, version))
+        })
+        .collect()
 }
