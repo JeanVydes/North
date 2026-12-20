@@ -10,7 +10,9 @@ mod observe;
 mod retained;
 pub use behavior::admit_behavior;
 pub use binding::BoundModel;
-pub use inference::{Inference, ParentScope};
+pub use inference::{
+    GenerationFailure, GenerationOutcome, Inference, ParentScope, generate_supervised,
+};
 pub use observe::ObservationReader;
 pub use retained::{BehaviorRequest, RetainedReader};
 
@@ -61,6 +63,9 @@ pub enum SupervisionError<E> {
     /// Stored state failed integrity checks.
     #[error("state failed integrity checks")]
     Corrupt,
+    /// The execution was cancelled.
+    #[error("inference was cancelled")]
+    Cancelled,
     /// The supervisor no longer accepts queued submissions.
     #[error("the supervisor is closed")]
     Closed,

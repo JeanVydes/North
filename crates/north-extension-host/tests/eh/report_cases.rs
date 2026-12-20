@@ -163,12 +163,28 @@ fn graph_reports_host_provided_edges_without_a_fake_extension() -> R {
         vec![extension],
     );
     north_extension_host::lockfile::store(&root.lockfile(), &lock)?;
+    let compatible = north_extension_host::HostServiceDeclaration::from_parts(
+        host_service,
+        Version::new(1, 0, 0),
+    );
     let edges = north_extension_host::graph(
         &config_path,
-        &std::collections::BTreeSet::from([host_service]),
+        &std::collections::BTreeSet::from([compatible]),
     )?;
     assert_eq!(edges.len(), 1);
     assert_eq!(edges[0].provider, ServiceOrigin::Host);
     assert_eq!(edges[0].consumer.as_str(), "example.fixture");
+    // An incompatible host version is never a resolved dependency.
+    let incompatible = north_extension_host::HostServiceDeclaration::from_parts(
+        ServiceId::from_str("north.inference.catalog")?,
+        Version::new(2, 0, 0),
+    );
+    assert!(
+        north_extension_host::graph(
+            &config_path,
+            &std::collections::BTreeSet::from([incompatible]),
+        )?
+        .is_empty()
+    );
     Ok(())
 }

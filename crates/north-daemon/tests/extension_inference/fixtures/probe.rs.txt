@@ -108,7 +108,8 @@ async fn settle(
     binding: &str,
     prompt: &str,
 ) -> Result<String, String> {
-    for _ in 0..500 {
+    let mut last = "not-ready".to_owned();
+    for _ in 0..1000 {
         match inference
             .infer(InferenceRequest {
                 binding: alias(binding),
@@ -117,6 +118,12 @@ async fn settle(
             .await
         {
             Err(InferenceError::NotReady) => tokio::time::sleep(Duration::from_millis(20)).await,
+            Err(InferenceError::CapacityExceeded) => {
+                // The cancelled execution settles asynchronously; a bounded
+                // wait observes the real release instead of assuming it.
+                last = "capacity-not-released".to_owned();
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             Ok((_, accumulated)) => {
                 return Ok(format!(
                     "{}:{:?}:{:?}",
@@ -128,7 +135,7 @@ async fn settle(
             Err(error) => return Err(format!("{error:?}")),
         }
     }
-    Err("not-ready-timeout".to_owned())
+    Err(last)
 }
 
 fn catalog_report(catalog: &dyn ModelCatalog, out: &mut String) {
@@ -232,6 +239,39 @@ async fn inference_report(inference: &dyn InferenceService, catalog: &dyn ModelC
         .map(|(_, value)| text(&value))
         .map_err(|error| inference_variant(&error).to_owned());
     let _ = writeln!(out, "oversized={oversized:?}");
+    let mut many = request(catalog, "primary", "many tokens");
+    many.messages = (0_u32..300)
+        .map(|index| {
+            let mut message = Message::user("x");
+            if let Some(Part::Text(part)) = message.parts.first_mut() {
+                part.continuity = Some(ContinuityToken::new(
+                    WireFamily::new("openai.chat").expect("fixture family"),
+                    ContinuityScope::Exact(reference("gpt-6.3-astra")),
+                    1,
+                    index.to_be_bytes().to_vec(),
+                ));
+            }
+            message
+        })
+        .collect();
+    let tokens = inference
+        .infer(InferenceRequest {
+            binding: alias("primary"),
+            request: many,
+        })
+        .await
+        .map(|(_, value)| text(&value))
+        .map_err(|error| inference_variant(&error).to_owned());
+    let _ = writeln!(out, "tokens={tokens:?}");
+    let second_wire = settle(inference, catalog, "custom-responses", "responses request").await;
+    let _ = writeln!(out, "responses={second_wire:?}");
+}
+
+async fn cancel_report(
+    inference: &dyn InferenceService,
+    catalog: &dyn ModelCatalog,
+    out: &mut String,
+) {
     // Dropping the public call must cancel its execution, not leave it running.
     let held = inference.infer(InferenceRequest {
         binding: alias("primary"),
@@ -244,10 +284,10 @@ async fn inference_report(inference: &dyn InferenceService, catalog: &dyn ModelC
         Ok(Err(error)) => format!("failed:{}", inference_variant(&error)),
     };
     let _ = writeln!(out, "cancel={label}");
+    // With generation capacity one this succeeds only if cancellation
+    // released the occupied execution.
     let recovered = settle(inference, catalog, "primary", "after cancel").await;
     let _ = writeln!(out, "recovered={recovered:?}");
-    let second_wire = settle(inference, catalog, "custom-responses", "responses request").await;
-    let _ = writeln!(out, "responses={second_wire:?}");
 }
 
 async fn work(
@@ -255,7 +295,16 @@ async fn work(
     catalog: Arc<dyn ModelCatalog>,
     inference: Arc<dyn InferenceService>,
 ) {
+    let mode = std::fs::read_to_string(directory.join("mode.txt"))
+        .unwrap_or_else(|_| "full".to_owned());
     let mut out = String::new();
+    if mode.trim() == "cancel" {
+        cancel_report(&*inference, &*catalog, &mut out).await;
+        let staged = directory.join("result.txt.tmp");
+        let _ = std::fs::write(&staged, out);
+        let _ = std::fs::rename(&staged, directory.join("result.txt"));
+        return;
+    }
     catalog_report(&*catalog, &mut out);
     inference_report(&*inference, &*catalog, &mut out).await;
     let concurrent = settle(&*inference, &*catalog, "primary", "BARRIER request").await;

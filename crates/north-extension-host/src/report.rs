@@ -139,7 +139,7 @@ pub struct GraphEdge {
 /// Returns an error when the documented preconditions are not met.
 pub fn graph(
     config_path: &Path,
-    host_provided: &std::collections::BTreeSet<ServiceId>,
+    host_provided: &std::collections::BTreeSet<crate::host_services::HostServiceDeclaration>,
 ) -> Result<Vec<GraphEdge>, HostError> {
     let config = crate::config::load(config_path)?;
     if !config.any_enabled() {
@@ -175,7 +175,14 @@ pub fn graph(
     }
     for consumer in lock.extensions() {
         for required in consumer.requires() {
-            if host_provided.contains(required.id()) {
+            // Only a version-compatible host declaration is a resolved
+            // dependency; an incompatible one is never presented as one.
+            let requirement = semver::VersionReq::parse(required.version())
+                .map_err(|_| HostError::Lock(crate::error::LockError::Format))?;
+            let compatible = host_provided.iter().any(|declaration| {
+                declaration.id() == required.id() && requirement.matches(declaration.version())
+            });
+            if compatible {
                 edges.push(GraphEdge {
                     provider: north_extension_api::ServiceOrigin::Host,
                     consumer: consumer.identity().clone(),

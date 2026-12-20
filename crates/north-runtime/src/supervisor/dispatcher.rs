@@ -282,14 +282,7 @@ async fn dispatch<S: Store + Send + Sync + 'static>(
                 execution::run(&guard.owner, &owner, &guard.id, work, &guard.run.stop).await;
             drop(guard);
             drop(lease);
-            match (link, result?) {
-                (_, Some(execution::Delivery::Behavior(send))) => send(),
-                (Some(child), Some(execution::Delivery::Inference(output))) => {
-                    let _ = child.output.send(output);
-                }
-                _ => (),
-            }
-            Ok(())
+            super::inference::deliver(link, result)
         });
         Ok(Admission::Fresh(id))
     }

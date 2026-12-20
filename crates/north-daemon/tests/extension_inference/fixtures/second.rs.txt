@@ -68,6 +68,12 @@ async fn work(
     catalog: Arc<dyn ModelCatalog>,
     inference: Arc<dyn InferenceService>,
 ) {
+    let mode = std::fs::read_to_string(directory.join("mode.txt"))
+        .unwrap_or_else(|_| "full".to_owned());
+    if mode.trim() == "idle" {
+        let _ = std::fs::write(directory.join("result.txt"), "idle\n");
+        return;
+    }
     let mut out = String::new();
     let aliases: Vec<String> = catalog
         .list()

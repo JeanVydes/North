@@ -1,14 +1,98 @@
 //! A host-bound, non-cloneable generation capability for one admitted behavior.
 use super::{BoundModel, Supervised, SupervisionError, Supervisor};
-use crate::{Admission, ExecutionId, SessionId, Store, Submission};
+use crate::{Admission, ExecutionId, Owner, SessionId, Store, Submission};
 use norte_core::{Accumulated, ModelRequest};
+use std::error::Error;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
+
+/// Typed category of a supervised generation that did not deliver a result.
+///
+/// It is the local delivery representation, not a second error hierarchy:
+/// each variant is derived from the supervisor's own outcome.
+#[derive(Debug, thiserror::Error)]
+pub enum GenerationFailure {
+    /// The execution was cancelled.
+    #[error("inference was cancelled")]
+    Cancelled,
+    /// Admission or execution capacity was exhausted.
+    #[error("admission capacity exhausted")]
+    Capacity,
+    /// The request was invalid for this binding.
+    #[error("invalid generation request")]
+    InvalidRequest,
+    /// The resource is missing or outside the authorized owner.
+    #[error("missing or unauthorized resource")]
+    Unauthorized,
+    /// The request conflicts with committed state.
+    #[error("conflicting precondition")]
+    Conflict,
+    /// Stored state failed integrity checks.
+    #[error("state failed integrity checks")]
+    Corrupt,
+    /// The SDK reported a provider failure with its typed cause.
+    #[error("provider inference failed")]
+    Provider(#[source] norte_core::Error),
+    /// A committed failure with its original cause, when one exists.
+    #[error("committed failure")]
+    Committed(#[source] Box<dyn Error + Send + Sync>),
+    /// The outcome cannot be confirmed; never permission to retry.
+    #[error("the outcome is indeterminate")]
+    Unknown,
+}
+
+impl GenerationFailure {
+    /// Recovers the supervisor error for a trusted in-runtime consumer.
+    #[must_use]
+    pub fn into_supervision<E: Error + 'static>(self) -> SupervisionError<E> {
+        match self {
+            Self::Cancelled => SupervisionError::Cancelled,
+            Self::Capacity => SupervisionError::Limit,
+            Self::InvalidRequest => SupervisionError::Limits,
+            Self::Unauthorized => SupervisionError::Missing,
+            Self::Conflict => SupervisionError::Conflict,
+            Self::Corrupt => SupervisionError::Corrupt,
+            Self::Provider(source) => SupervisionError::Inference(source),
+            Self::Unknown => SupervisionError::Unknown,
+            Self::Committed(cause) => match cause.downcast::<E>() {
+                Ok(source) => SupervisionError::Store(*source),
+                Err(_) => SupervisionError::Unknown,
+            },
+        }
+    }
+}
+
+impl<E: Error + Send + Sync + 'static> From<SupervisionError<E>> for GenerationFailure {
+    fn from(error: SupervisionError<E>) -> Self {
+        match error {
+            SupervisionError::Missing => Self::Unauthorized,
+            SupervisionError::Binding
+            | SupervisionError::Limits
+            | SupervisionError::Unsupported => Self::InvalidRequest,
+            SupervisionError::Limit
+            | SupervisionError::ObservationLimit
+            | SupervisionError::Closed
+            | SupervisionError::CancellationClosed
+            | SupervisionError::CancellationLimit => Self::Capacity,
+            SupervisionError::Cancelled => Self::Cancelled,
+            SupervisionError::Conflict => Self::Conflict,
+            SupervisionError::Corrupt => Self::Corrupt,
+            SupervisionError::Unknown
+            | SupervisionError::IncompleteInference
+            | SupervisionError::Task(_) => Self::Unknown,
+            SupervisionError::Store(source) => Self::Committed(Box::new(source)),
+            SupervisionError::Inference(source) => Self::Provider(source),
+        }
+    }
+}
+
+/// One locally delivered supervised generation result.
+pub type GenerationOutcome = Result<Accumulated, GenerationFailure>;
 
 pub(super) struct Link {
     pub(super) stop: CancellationToken,
     revoked: CancellationToken,
-    pub(super) output: oneshot::Sender<Accumulated>,
+    pub(super) output: oneshot::Sender<GenerationOutcome>,
 }
 
 impl Link {
@@ -81,9 +165,14 @@ impl<S: Store + Send + Sync + 'static> Inference<S> {
             return Err(SupervisionError::Conflict);
         };
         self.prior_deployment = Some(deployment);
-        let value = received.await.map_err(|_| SupervisionError::Unknown)?;
-        self.check()?;
-        Ok((id, value))
+        match received.await {
+            Ok(Ok(value)) => {
+                self.check()?;
+                Ok((id, value))
+            }
+            Ok(Err(failure)) => Err(failure.into_supervision()),
+            Err(_) => Err(SupervisionError::Unknown),
+        }
     }
 }
 
@@ -118,5 +207,73 @@ impl<S: Store> ParentScope<'_, S> {
             request: Box::new(request),
             prior_deployment: None,
         }
+    }
+}
+
+/// Trusted-host supervised generation with typed local delivery.
+///
+/// This is the narrowest interface over the existing generation path: one
+/// submission becomes one execution record, and the receiver completes only
+/// after committed settlement and capacity release. Dropping the returned
+/// receiver does not cancel the execution; cancelling `stop` does.
+///
+/// # Errors
+/// Reports incompatible bindings, invalid limits, authorization failures and
+/// capacity exhaustion exactly as ordinary supervised generation does.
+pub async fn generate_supervised<S: Store + Send + Sync + 'static>(
+    supervisor: &Supervisor<S>,
+    owner: &Owner,
+    request: Submission,
+    binding: BoundModel,
+    generation: ModelRequest,
+    stop: CancellationToken,
+    revoked: CancellationToken,
+) -> Supervised<(ExecutionId, oneshot::Receiver<GenerationOutcome>), S::Error> {
+    let (output, received) = oneshot::channel();
+    let link = Link {
+        stop,
+        revoked,
+        output,
+    };
+    let admission = supervisor
+        .generate(owner, request, binding, generation, Some(link), None)
+        .await?;
+    match admission {
+        Admission::Fresh(id) | Admission::Replay(id) => Ok((id, received)),
+    }
+}
+
+/// Delivers one settled outcome to its local caller.
+///
+/// The category of a failed generation is preserved instead of being
+/// represented by a closed success channel.
+pub(super) fn deliver<E: Error + Send + Sync + 'static>(
+    link: Option<Link>,
+    result: Result<Option<super::execution::Delivery>, SupervisionError<E>>,
+) -> Result<(), SupervisionError<E>> {
+    match (link, result) {
+        (_, Ok(Some(super::execution::Delivery::Behavior(send)))) => {
+            send();
+            Ok(())
+        }
+        (Some(child), Ok(Some(super::execution::Delivery::Inference(output)))) => {
+            let _ = child.output.send(Ok(output));
+            Ok(())
+        }
+        (Some(child), Ok(None)) => {
+            let failure = if child.stop.is_cancelled() {
+                GenerationFailure::Cancelled
+            } else {
+                GenerationFailure::Unknown
+            };
+            let _ = child.output.send(Err(failure));
+            Ok(())
+        }
+        (Some(child), Err(error)) => {
+            let _ = child.output.send(Err(GenerationFailure::from(error)));
+            Ok(())
+        }
+        (None, Ok(Some(super::execution::Delivery::Inference(_))) | Ok(None)) => Ok(()),
+        (None, Err(error)) => Err(error),
     }
 }

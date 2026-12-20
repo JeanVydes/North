@@ -177,7 +177,7 @@ pub(super) fn start() -> Result<(SocketAddr, Arc<Witness>), Box<dyn std::error::
                         witness.barrier().await;
                     }
                     if body.contains("HOLD request") {
-                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                     }
                     let sse = if text
                         .lines()

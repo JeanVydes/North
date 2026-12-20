@@ -139,12 +139,8 @@ pub(super) fn run(action: AdminAction) -> Result<String, north_extension_host::H
                     north_extension_api::CompositionError::InvalidContractId,
                 )
             })?;
-            let ids: std::collections::BTreeSet<_> = declarations
-                .iter()
-                .map(|declaration| declaration.id().clone())
-                .collect();
             Ok(north_extension_host::render_graph(
-                &north_extension_host::graph(&config, &ids)?,
+                &north_extension_host::graph(&config, &declarations)?,
             ))
         }
     }

@@ -16,6 +16,7 @@ where
 {
     match error {
         SupervisionError::Missing => InferenceError::Unauthorized,
+        SupervisionError::Cancelled => InferenceError::Cancelled,
         SupervisionError::Binding => InferenceError::IncompatibleContinuity,
         SupervisionError::Limits | SupervisionError::Unsupported => InferenceError::InvalidRequest,
         SupervisionError::Limit | SupervisionError::ObservationLimit => {
@@ -70,8 +71,6 @@ pub(super) fn digest(parts: &[&str]) -> String {
 
 pub(super) struct Proposal {
     pub(super) parent: Submission,
-    pub(super) parent_key: RequestKey,
-    pub(super) base: Fingerprint,
 }
 
 /// Commits the exact native request content at this boundary.
@@ -79,12 +78,37 @@ pub(super) struct Proposal {
 /// The SDK owns the request representation; its typed serialization is the
 /// canonical encoding, so no second request format is introduced.
 pub(super) fn request_digest(request: &ModelRequest) -> Result<String, InferenceError> {
-    let encoded = serde_json::to_vec(request).map_err(|_| InferenceError::InvalidRequest)?;
-    let mut hasher = Sha256::new();
-    hasher.update(b"north:extension-request-body:v1");
-    hasher.update(encoded);
+    /// Hashes while counting, refusing to buffer an unbounded request copy.
+    struct Hashing {
+        hasher: Sha256,
+        written: usize,
+    }
+
+    const MAX_ENCODED: usize = 16 * 1024 * 1024;
+
+    impl std::io::Write for Hashing {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.written = self.written.saturating_add(bytes.len());
+            if self.written > MAX_ENCODED {
+                return Err(std::io::Error::other("request exceeds its encoded bound"));
+            }
+            self.hasher.update(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut hashing = Hashing {
+        hasher: Sha256::new(),
+        written: 0,
+    };
+    hashing.hasher.update(b"north:extension-request-body:v1");
+    serde_json::to_writer(&mut hashing, request).map_err(|_| InferenceError::InvalidRequest)?;
     let mut out = String::with_capacity(64);
-    for byte in hasher.finalize() {
+    for byte in hashing.hasher.finalize() {
         let _ = write!(out, "{byte:02x}");
     }
     Ok(out)
@@ -114,58 +138,9 @@ pub(super) fn proposal(
         request_digest,
     ]))
     .map_err(|_| InferenceError::InvalidRequest)?;
-    let parent = Submission::new(None, parent_key.clone(), base.clone(), execution.clone());
     Ok(Proposal {
-        parent,
-        parent_key,
-        base,
+        parent: Submission::new(None, parent_key, base, execution.clone()),
     })
-}
-
-/// A child proposal, still unstamped: its key differs from the parent's and
-/// its execution identity is fresh, and the dispatcher applies the deployment
-/// commitment exactly once in its owner.
-pub(super) fn child_proposal<E>(
-    parent_key: &RequestKey,
-    base: &Fingerprint,
-    execution: &ExecutionId,
-    attempt: u64,
-) -> Result<Submission, SupervisionError<E>> {
-    let key = RequestKey::new(digest(&[
-        "north:extension-inference-child:v1",
-        parent_key.as_str(),
-        execution.as_str(),
-        &attempt.to_string(),
-    ]))
-    .map_err(|_| SupervisionError::Binding)?;
-    let child = ExecutionId::new(raep_types::ExecutionId::generate().to_string())
-        .map_err(|_| SupervisionError::Binding)?;
-    Ok(Submission::new(None, key, base.clone(), child))
-}
-
-/// Hard bounds on the native request this boundary accepts.
-///
-/// Capability checks cover the SDK's declared rules; these bounds cover the
-/// work itself, independent of any provider.
-pub(super) fn bounded(request: &ModelRequest) -> Result<(), InferenceError> {
-    const MAX_MESSAGES: usize = 4096;
-    const MAX_PARTS: usize = 65_536;
-    const MAX_TOOLS: usize = 1024;
-    const MAX_EXTENSIONS: usize = 64;
-    const MAX_CACHE_BOUNDARIES: usize = 4096;
-    let parts = request.messages.iter().fold(0_usize, |total, message| {
-        total.saturating_add(message.parts.len())
-    });
-    let valid = request.messages.len() <= MAX_MESSAGES
-        && parts <= MAX_PARTS
-        && request.tools.len() <= MAX_TOOLS
-        && request.extensions.len() <= MAX_EXTENSIONS
-        && request.cache_boundaries.len() <= MAX_CACHE_BOUNDARIES;
-    if valid {
-        Ok(())
-    } else {
-        Err(InferenceError::InvalidRequest)
-    }
 }
 
 fn collect_tokens(parts: &[norte_core::Part], out: &mut Vec<norte_core::ContinuityToken>) {
@@ -199,13 +174,63 @@ pub(super) fn result_tokens(
 
 /// Stable identity of one opaque continuity token.
 pub(super) fn token_key(token: &norte_core::ContinuityToken) -> Option<String> {
-    let encoded = serde_json::to_vec(token).ok()?;
-    let mut hasher = Sha256::new();
-    hasher.update(b"north:continuity-token:v1");
-    hasher.update(encoded);
+    /// Counts without retaining the serialized token.
+    struct Counting {
+        hasher: Sha256,
+        written: usize,
+    }
+
+    const MAX_TOKEN_BYTES: usize = 64 * 1024;
+
+    impl std::io::Write for Counting {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.written = self.written.saturating_add(bytes.len());
+            if self.written > MAX_TOKEN_BYTES {
+                return Err(std::io::Error::other("continuity token exceeds its bound"));
+            }
+            self.hasher.update(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut counting = Counting {
+        hasher: Sha256::new(),
+        written: 0,
+    };
+    counting.hasher.update(b"north:continuity-token:v1");
+    serde_json::to_writer(&mut counting, token).ok()?;
+    let hasher = counting.hasher;
     let mut out = String::with_capacity(64);
     for byte in hasher.finalize() {
         let _ = write!(out, "{byte:02x}");
     }
     Some(out)
+}
+
+/// Maps a locally delivered generation failure onto the public contract.
+pub(super) fn map_failure(failure: north_runtime::supervisor::GenerationFailure) -> InferenceError {
+    use north_runtime::supervisor::GenerationFailure;
+    match failure {
+        GenerationFailure::Cancelled => InferenceError::Cancelled,
+        GenerationFailure::Capacity => InferenceError::CapacityExceeded,
+        GenerationFailure::InvalidRequest => InferenceError::InvalidRequest,
+        GenerationFailure::Unauthorized => InferenceError::Unauthorized,
+        GenerationFailure::Conflict => InferenceError::ExecutionFailed {
+            source: Box::new(ConflictCause),
+        },
+        GenerationFailure::Corrupt => InferenceError::ExecutionFailed {
+            source: Box::new(CorruptCause),
+        },
+        GenerationFailure::Provider(source) => InferenceError::ExecutionFailed {
+            source: Box::new(source),
+        },
+        GenerationFailure::Committed(source) => InferenceError::ExecutionFailed { source },
+        GenerationFailure::Unknown => InferenceError::ExecutionFailed {
+            source: Box::new(UncertainCause),
+        },
+    }
 }

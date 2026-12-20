@@ -20,7 +20,7 @@ use north_extension_host::commands::SyncOutcome;
 use north_extension_host::layout::InstanceRoot;
 use std::str::FromStr;
 use std::time::Duration;
-use support::{R, prepare_repository};
+use support::{R, prepare_repository, write};
 
 const GRANTS_PROBE: &[&str] = &[
     "primary",
@@ -143,8 +143,7 @@ async fn native_inference_services() -> R {
         probe.contains("oversized=Err(\"InvalidRequest\")"),
         "{probe}"
     );
-    assert!(probe.contains("cancel=timed-out"), "{probe}");
-    assert!(probe.contains("recovered=Ok("), "{probe}");
+    assert!(probe.contains("tokens=Err(\"InvalidRequest\")"), "{probe}");
     assert!(
         probe.contains("responses=Ok(\"reply family/model-b:Some(3):Some(2)\")"),
         "{probe}"
@@ -191,12 +190,6 @@ async fn native_inference_services() -> R {
     assert_eq!(witness.count_containing("unauthorized"), 0);
     assert_eq!(witness.count_containing("mismatch"), 0);
     assert_eq!(witness.count_containing("continuity"), 0);
-    assert_eq!(
-        witness.count_containing("HOLD request"),
-        1,
-        "no re-execution"
-    );
-    assert_eq!(witness.count_containing("after cancel"), 1);
     let primary = observed
         .iter()
         .find(|entry| entry.body.contains("hello inference"))
@@ -229,6 +222,33 @@ async fn native_inference_services() -> R {
     await_file(&probe_dir.join("result.txt"), Duration::from_secs(180))?;
     assert!(daemon.terminate()?.success());
     assert!(read(&probe_dir.join("result.txt"))?.contains("infer=Ok("));
+
+    // B06: with generation capacity one, recovery after cancelling the public
+    // call discriminates a real release from a merely timed-out client. The
+    // witness never completes the held request on its own.
+    write(&probe_dir.join("mode.txt"), "cancel\n")?;
+    write(&second_dir.join("mode.txt"), "idle\n")?;
+    let runtime_config =
+        std::fs::read_to_string(&config)?.replace("parallelism = 4", "parallelism = 1");
+    write(&config, &runtime_config)?;
+    assert!(matches!(
+        sync(&config, &fixture.north)?,
+        SyncOutcome::Reused { .. }
+    ));
+    std::fs::remove_file(probe_dir.join("result.txt"))?;
+    let mut daemon = spawn(&composed, &config)?;
+    daemon.wait_ready()?;
+    await_file(&probe_dir.join("result.txt"), Duration::from_secs(180))?;
+    assert!(daemon.terminate()?.success());
+    let cancellation = read(&probe_dir.join("result.txt"))?;
+    assert!(cancellation.contains("cancel=timed-out"), "{cancellation}");
+    assert!(cancellation.contains("recovered=Ok("), "{cancellation}");
+    assert_eq!(
+        witness.count_containing("HOLD request"),
+        1,
+        "no re-execution of the cancelled request"
+    );
+    assert_eq!(witness.count_containing("after cancel"), 1);
     Ok(())
 }
 
