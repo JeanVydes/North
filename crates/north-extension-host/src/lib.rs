@@ -17,6 +17,7 @@ pub mod launcher;
 pub mod layout;
 pub mod locked;
 pub mod lockfile;
+pub mod locking;
 pub mod manifest;
 pub mod origin;
 mod process;
@@ -36,6 +37,7 @@ pub use lockfile::{
     ArtifactDigest, CargoLockDigest, CompositionDigest, DeclarationDigest, ExtensionLock,
     LockedArtifact, LockedExtension, ManifestDigest,
 };
+pub use locking::SyncLock;
 pub use registry::{Registration, RunningExtensions, initialize_all};
 pub use report::{
     GraphEdge, ListEntry, ListState, canonical_north_source, graph, list, render_graph, render_list,

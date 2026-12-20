@@ -7,7 +7,8 @@ use super::support::{
 };
 use north_extension_api::ExtensionId;
 use north_extension_host::build::BuildProfile;
-use north_extension_host::layout::{InstanceRoot, SyncLock, sha256_hex};
+use north_extension_host::layout::{InstanceRoot, sha256_hex};
+use north_extension_host::locking::SyncLock;
 use std::fs;
 use std::str::FromStr;
 

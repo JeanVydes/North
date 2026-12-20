@@ -3,11 +3,12 @@
 use crate::error::{ConfigError, HostError, ManifestError};
 use crate::graph::validate_and_order;
 use crate::identity::{ResolvedExtension, composition_id, validated_features};
-use crate::layout::{InstanceRoot, SyncLock, sha256_hex};
+use crate::layout::{InstanceRoot, sha256_hex};
 use crate::lockfile::{
     self, CompositionDigest, LockedArtifact, LockedExtension, LockedRequirement, LockedService,
     ManifestDigest,
 };
+use crate::locking::SyncLock;
 use crate::source::{GitRevision, RepositoryUrl, ResolvedGitOrigin};
 use north_extension_api::{ExtensionId, ExtensionManifest, extension_api_version};
 use std::collections::BTreeMap;

@@ -4,7 +4,8 @@ use super::process::init_git_repo;
 use super::support::{R, private_tempdir, read, write};
 use north_extension_api::PackageName;
 use north_extension_host::error::HostError;
-use north_extension_host::layout::{InstanceRoot, SyncLock};
+use north_extension_host::layout::InstanceRoot;
+use north_extension_host::locking::SyncLock;
 use north_extension_host::source::{
     GitRevision, RepositoryUrl, ResolvedGitOrigin, resolve_package,
 };
