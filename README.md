@@ -13,8 +13,8 @@ projection and the operator-installed model bindings, not every native SDK
 output.
 
 See the [architecture](ARCHITECTURE.md), [acceptance gates](docs/acceptance.md),
-and [traceability](docs/traceability.md). The three [historical source
-documents](docs/mandate/) are preserved unchanged.
+[traceability](docs/traceability.md) and [native extensions](docs/extensions.md).
+The three [historical source documents](docs/mandate/) are preserved unchanged.
 
 The stock daemon and SQLite provisioning require Linux. The default
 [Memory adapter](crates/north-store-memory/README.md) bounds the number of

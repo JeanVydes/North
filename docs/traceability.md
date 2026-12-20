@@ -52,7 +52,7 @@ The three original documents below are preserved verbatim as historical source m
 | [§37](mandate/00-fundacion.md) | Fork and rewind are out of scope | Not applicable: excluded | A1 / W01 | Do not create entities or APIs for fork or rewind. |
 | [§38](mandate/00-fundacion.md) | State and inference | Adapted | A3,A6 / W06 |  |
 | [§39](mandate/00-fundacion.md) | Definition of an extension | Adopted | A5 / W12 |  |
-| [§40](mandate/00-fundacion.md) | No plugins at this stage | Adopted as a prohibition | A5 / W12 |  |
+| [§40](mandate/00-fundacion.md) | No plugins at this stage | Superseded for native composition only | A5 / W01,W12 | Native Rust extensions compose through the generated host in `docs/extensions.md`; no dynamic loading, ABI, WASM, IPC plugins or hot reload. |
 | [§41](mandate/00-fundacion.md) | Operations and capabilities | Adopted | A5 / W12 |  |
 | [§42](mandate/00-fundacion.md) | Remove the historical disconnect in Norte Code | Adopted | A5 / W12 |  |
 | [§43](mandate/00-fundacion.md) | Registration and composition | Adopted | A5 / W12 |  |

@@ -7,6 +7,8 @@ mod service;
 mod wire;
 
 pub use config::RuntimeSettings;
+pub use north_extension_api::Cardinality;
 pub use provider::{ProviderConfig, ProviderError};
 pub use service::run;
 pub use service::start;
+pub use service::{CompiledComposition, CompiledExtension, start_composed};

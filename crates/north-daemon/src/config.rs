@@ -47,6 +47,12 @@ struct Settings {
     provider: Option<ProviderConfig>,
     #[serde(default)]
     storage: StorageSettings,
+    #[serde(default)]
+    #[allow(
+        clippy::zero_sized_map_values,
+        reason = "the extensions table is decoded by the extension host boundary; here it is only tolerated"
+    )]
+    extensions: Option<std::collections::BTreeMap<String, serde::de::IgnoredAny>>,
 }
 
 #[derive(Deserialize)]
@@ -136,6 +142,7 @@ impl Instance {
             raep,
             provider,
             storage,
+            extensions: _extensions,
         } = read_settings(File::open(path).map_err(|_| ConfigError::Io)?)?;
         let protocol = raep.resolve()?;
         #[cfg(not(feature = "stock-sqlite"))]

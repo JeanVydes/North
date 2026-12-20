@@ -205,7 +205,20 @@ fn warn_cleanup(cleanup: &exchange::Cleanup) {
 }
 
 fn main() -> ExitCode {
-    match parse(env::args_os().skip(1)).and_then(run) {
+    let args: Vec<OsString> = env::args_os().skip(1).collect();
+    if args
+        .first()
+        .is_some_and(|first| first.to_str() == Some("extensions"))
+    {
+        return match exchange::forward_extensions(&args).map_err(Error::from) {
+            Ok(status) => status,
+            Err(error) => {
+                let _ = writeln!(io::stderr().lock(), "north: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    match parse(args.into_iter()).and_then(run) {
         Ok(status) => status,
         Err(error) => {
             let _ = writeln!(io::stderr().lock(), "north: {error}");

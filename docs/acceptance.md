@@ -4,7 +4,7 @@ Tie each result to an exact commit, a reproducible command, the platform, versio
 
 | ID | Gate and discriminating test | Evidence required for closure |
 |---|---|---|
-| W01 | Scope and ownership: no historical products, alternate clients, or plugins in the workspace or interfaces. | Inventory and review APIs and executables; confirm fixtures are not installed. |
+| W01 | Scope and ownership: no historical products, alternate clients, or plugins in the workspace or interfaces. Native extensions compose only through the generated host of `docs/extensions.md`; no loader, ABI, dynamic library, WASM, IPC plugin or hot reload is permitted. | Inventory and review APIs and executables; confirm fixtures are not installed in the stock daemon and the generated host is an external artifact. |
 | W02 | Research, comparisons, and decisions precede code; traceability includes dates and sources. | Independent review of the exact contract SHA and every source section; explain open items and map them to phases. |
 | W03 | Explicit vocabulary, scopes, and IDs; two resources with the same suffix but different scopes do not share state. | Rustdoc, compile-fail coverage for distinct types, and scoped storage tests. |
 | W04 | Validate IDs, states, errors, and limits. Do not flatten failures or report them as successful terminal states. | Compile-fail tests for mixed IDs, invalid constructors, admission reuse, and arithmetic and error suites. |
