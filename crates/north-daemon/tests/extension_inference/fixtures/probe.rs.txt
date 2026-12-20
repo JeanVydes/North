@@ -87,7 +87,12 @@ fn request(catalog: &dyn ModelCatalog, binding: &str, prompt: &str) -> ModelRequ
         .resolve(&ModelSelection::Binding(alias(binding)))
         .expect("fixture binding");
     let mut request = ModelRequest::new(descriptor.model, vec![Message::user(prompt)]);
-    request.params.max_output_tokens = Some(64);
+    if binding.starts_with("custom") {
+        // Declared custom services have no reasoning or output-cap parameter.
+        request.reasoning = norte_core::ReasoningRequest::Disabled;
+    } else {
+        request.params.max_output_tokens = Some(64);
+    }
     request.limits = norte_core::StreamLimits {
         max_part_bytes: 1024 * 1024,
         max_total_bytes: 1024 * 1024,
@@ -216,6 +221,33 @@ async fn inference_report(inference: &dyn InferenceService, catalog: &dyn ModelC
         .map(|(_, value)| text(&value))
         .map_err(|error| inference_variant(&error).to_owned());
     let _ = writeln!(out, "continuity={continuity_result:?}");
+    let mut oversized = request(catalog, "primary", "oversized");
+    oversized.messages = (0..5000).map(|_| Message::user("x")).collect();
+    let oversized = inference
+        .infer(InferenceRequest {
+            binding: alias("primary"),
+            request: oversized,
+        })
+        .await
+        .map(|(_, value)| text(&value))
+        .map_err(|error| inference_variant(&error).to_owned());
+    let _ = writeln!(out, "oversized={oversized:?}");
+    // Dropping the public call must cancel its execution, not leave it running.
+    let held = inference.infer(InferenceRequest {
+        binding: alias("primary"),
+        request: request(catalog, "primary", "HOLD request"),
+    });
+    let cancellation = tokio::time::timeout(Duration::from_millis(500), held).await;
+    let label = match cancellation {
+        Err(_) => "timed-out".to_owned(),
+        Ok(Ok((_, value))) => format!("completed:{}", text(&value)),
+        Ok(Err(error)) => format!("failed:{}", inference_variant(&error)),
+    };
+    let _ = writeln!(out, "cancel={label}");
+    let recovered = settle(inference, catalog, "primary", "after cancel").await;
+    let _ = writeln!(out, "recovered={recovered:?}");
+    let second_wire = settle(inference, catalog, "custom-responses", "responses request").await;
+    let _ = writeln!(out, "responses={second_wire:?}");
 }
 
 async fn work(

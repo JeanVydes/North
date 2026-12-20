@@ -82,6 +82,7 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for InferenceServices<S
             owner: self.owner.clone(),
             activation: Arc::clone(&self.activation),
             revoked: self.revoked.clone(),
+            provenance: std::sync::Mutex::new(BTreeMap::new()),
         }))?;
         Ok(set)
     }

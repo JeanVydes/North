@@ -96,7 +96,7 @@ async fn native_inference_services() -> R {
     if let Err(error) = await_pair(&probe_dir, &second_dir, &tmp) {
         let _ = daemon.terminate();
         let lines = daemon.drain();
-        eprintln!("DEBUG daemon stderr: {}", lines.join(" | "));
+        eprintln!("daemon stderr: {}", lines.join(" | "));
         return Err(error);
     }
     let status = daemon.terminate()?;
@@ -137,6 +137,16 @@ async fn native_inference_services() -> R {
     );
     assert!(
         probe.contains("concurrent=Ok(\"reply gpt-6.3-astra:Some(3):Some(2)\")"),
+        "{probe}"
+    );
+    assert!(
+        probe.contains("oversized=Err(\"InvalidRequest\")"),
+        "{probe}"
+    );
+    assert!(probe.contains("cancel=timed-out"), "{probe}");
+    assert!(probe.contains("recovered=Ok("), "{probe}");
+    assert!(
+        probe.contains("responses=Ok(\"reply family/model-b:Some(3):Some(2)\")"),
         "{probe}"
     );
     assert_eq!(
@@ -181,6 +191,12 @@ async fn native_inference_services() -> R {
     assert_eq!(witness.count_containing("unauthorized"), 0);
     assert_eq!(witness.count_containing("mismatch"), 0);
     assert_eq!(witness.count_containing("continuity"), 0);
+    assert_eq!(
+        witness.count_containing("HOLD request"),
+        1,
+        "no re-execution"
+    );
+    assert_eq!(witness.count_containing("after cancel"), 1);
     let primary = observed
         .iter()
         .find(|entry| entry.body.contains("hello inference"))
@@ -232,7 +248,7 @@ fn await_pair(probe: &std::path::Path, second: &std::path::Path, tmp: &tempfile:
                     let path = entry.path();
                     if path.is_file() {
                         eprintln!(
-                            "DEBUG {}: {}",
+                            "{}: {}",
                             path.display(),
                             std::fs::read_to_string(&path).unwrap_or_default()
                         );

@@ -29,7 +29,7 @@ pub enum SelectionError {
 }
 
 /// A supervised inference call failed.
-#[derive(Debug, Error)]
+#[derive(Error)]
 pub enum InferenceError {
     /// The inference service is not yet active.
     #[error("inference service is not ready")]
@@ -74,5 +74,24 @@ impl InferenceError {
         Self::ExecutionFailed {
             source: Box::new(source),
         }
+    }
+}
+
+impl std::fmt::Debug for InferenceError {
+    // Sources may carry provider diagnostics; print only the category.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::NotReady => "NotReady",
+            Self::ShuttingDown => "ShuttingDown",
+            Self::BindingUnavailable(_) => "BindingUnavailable",
+            Self::ModelMismatch => "ModelMismatch",
+            Self::Unauthorized => "Unauthorized",
+            Self::InvalidRequest => "InvalidRequest",
+            Self::IncompatibleContinuity => "IncompatibleContinuity",
+            Self::CapacityExceeded => "CapacityExceeded",
+            Self::Cancelled => "Cancelled",
+            Self::ExecutionFailed { .. } => "ExecutionFailed",
+        };
+        formatter.write_str(name)
     }
 }

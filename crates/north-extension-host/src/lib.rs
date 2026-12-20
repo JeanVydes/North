@@ -23,6 +23,7 @@ pub mod manifest;
 pub mod origin;
 mod process;
 pub mod registry;
+mod registry_lifecycle;
 pub(crate) mod render;
 pub mod report;
 pub mod source;
