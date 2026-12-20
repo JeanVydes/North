@@ -1,0 +1,287 @@
+//! Probe extension: exercises the native catalog and inference services.
+//!
+//! Fixture code under `tests/`; it is never installed as a production plugin.
+
+use async_trait::async_trait;
+use example_fixture_contracts::{Marker, MarkerContract};
+use north_extension_api::{Extension, ExtensionContext, ExtensionError};
+use north_inference_api::{
+    InferenceContract, InferenceError, InferenceRequest, InferenceService, ModelCatalog,
+    ModelCatalogContract, ModelSelection, SelectionError,
+};
+use north_selection::BindingAlias;
+use norte_core::{
+    Accumulated, ContinuityScope, ContinuityToken, Message, ModelRef, ModelRequest, Part,
+    ProviderId, WireFamily,
+};
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::task::JoinHandle;
+
+struct Probe {
+    task: Option<JoinHandle<()>>,
+    inference: Option<Arc<dyn InferenceService>>,
+    directory: Option<std::path::PathBuf>,
+}
+
+struct MarkerValue;
+
+impl Marker for MarkerValue {
+    fn value(&self) -> u64 {
+        7
+    }
+}
+
+fn alias(name: &str) -> BindingAlias {
+    BindingAlias::new(name).expect("fixture alias")
+}
+
+fn provider() -> ProviderId {
+    ProviderId::new("openai").expect("fixture provider")
+}
+
+fn model(name: &str) -> norte_core::ModelId {
+    norte_core::ModelId::new(name).expect("fixture model")
+}
+
+fn reference(name: &str) -> ModelRef {
+    ModelRef::new(provider(), model(name))
+}
+
+fn inference_variant(error: &InferenceError) -> &'static str {
+    match error {
+        InferenceError::NotReady => "NotReady",
+        InferenceError::ShuttingDown => "ShuttingDown",
+        InferenceError::BindingUnavailable(_) => "BindingUnavailable",
+        InferenceError::ModelMismatch => "ModelMismatch",
+        InferenceError::Unauthorized => "Unauthorized",
+        InferenceError::InvalidRequest => "InvalidRequest",
+        InferenceError::IncompatibleContinuity => "IncompatibleContinuity",
+        InferenceError::CapacityExceeded => "CapacityExceeded",
+        InferenceError::Cancelled => "Cancelled",
+        InferenceError::ExecutionFailed { .. } => "ExecutionFailed",
+    }
+}
+
+fn selection_variant(error: &SelectionError) -> &'static str {
+    match error {
+        SelectionError::BindingUnavailable(_) => "BindingUnavailable",
+        SelectionError::ModelUnavailable { .. } => "ModelUnavailable",
+        SelectionError::AmbiguousModel { .. } => "AmbiguousModel",
+    }
+}
+
+fn text(accumulated: &Accumulated) -> String {
+    let mut out = String::new();
+    for part in &accumulated.parts {
+        if let Part::Text(value) = part {
+            out.push_str(&value.text);
+        }
+    }
+    out
+}
+
+fn request(catalog: &dyn ModelCatalog, binding: &str, prompt: &str) -> ModelRequest {
+    let descriptor = catalog
+        .resolve(&ModelSelection::Binding(alias(binding)))
+        .expect("fixture binding");
+    let mut request = ModelRequest::new(descriptor.model, vec![Message::user(prompt)]);
+    request.params.max_output_tokens = Some(64);
+    request.limits = norte_core::StreamLimits {
+        max_part_bytes: 1024 * 1024,
+        max_total_bytes: 1024 * 1024,
+        max_parts: 8,
+        max_continuity_bytes: 64 * 1024,
+    };
+    request
+}
+
+async fn settle(
+    inference: &dyn InferenceService,
+    catalog: &dyn ModelCatalog,
+    binding: &str,
+    prompt: &str,
+) -> Result<String, String> {
+    for _ in 0..500 {
+        match inference
+            .infer(InferenceRequest {
+                binding: alias(binding),
+                request: request(catalog, binding, prompt),
+            })
+            .await
+        {
+            Err(InferenceError::NotReady) => tokio::time::sleep(Duration::from_millis(20)).await,
+            Ok((_, accumulated)) => {
+                return Ok(format!(
+                    "{}:{:?}:{:?}",
+                    text(&accumulated),
+                    accumulated.usage.input_tokens,
+                    accumulated.usage.output_tokens
+                ));
+            }
+            Err(error) => return Err(format!("{error:?}")),
+        }
+    }
+    Err("not-ready-timeout".to_owned())
+}
+
+fn catalog_report(catalog: &dyn ModelCatalog, out: &mut String) {
+    let entries = catalog.list();
+    let aliases: Vec<String> = entries.iter().map(|entry| entry.alias.to_string()).collect();
+    let _ = writeln!(out, "list={}", aliases.join(","));
+    let detail: Vec<String> = entries
+        .iter()
+        .map(|entry| format!("{}={}/{}", entry.alias, entry.model.provider, entry.model.model))
+        .collect();
+    let _ = writeln!(out, "models={}", detail.join(","));
+    let resolved = catalog
+        .resolve(&ModelSelection::Binding(alias("primary")))
+        .map(|entry| entry.alias.to_string())
+        .map_err(|error| selection_variant(&error));
+    let _ = writeln!(out, "resolve_alias={resolved:?}");
+    let by_model = catalog
+        .resolve(&ModelSelection::Model {
+            provider: provider(),
+            model: model("gpt-6.2-astra"),
+        })
+        .map(|entry| entry.alias.to_string())
+        .map_err(|error| selection_variant(&error));
+    let _ = writeln!(out, "resolve_model={by_model:?}");
+    let unknown_alias = catalog
+        .resolve(&ModelSelection::Binding(alias("absent")))
+        .map(|entry| entry.alias.to_string())
+        .map_err(|error| selection_variant(&error));
+    let _ = writeln!(out, "unknown_alias={unknown_alias:?}");
+    let unknown_model = catalog
+        .resolve(&ModelSelection::Model {
+            provider: provider(),
+            model: model("absent-model"),
+        })
+        .map(|entry| entry.alias.to_string())
+        .map_err(|error| selection_variant(&error));
+    let _ = writeln!(out, "unknown_model={unknown_model:?}");
+    let ambiguous = catalog
+        .resolve(&ModelSelection::Model {
+            provider: provider(),
+            model: model("gpt-6.3-astra"),
+        })
+        .map(|entry| entry.alias.to_string())
+        .map_err(|error| selection_variant(&error));
+    let _ = writeln!(out, "ambiguous={ambiguous:?}");
+    let default = catalog
+        .default_binding()
+        .map(|entry| entry.alias.to_string());
+    let _ = writeln!(out, "default={default:?}");
+}
+
+async fn inference_report(inference: &dyn InferenceService, catalog: &dyn ModelCatalog, out: &mut String) {
+    let settled = settle(inference, catalog, "primary", "hello inference").await;
+    let _ = writeln!(out, "infer={settled:?}");
+    let unauthorized = inference
+        .infer(InferenceRequest {
+            binding: alias("ungranted"),
+            request: request(catalog, "primary", "unauthorized"),
+        })
+        .await
+        .map(|(_, value)| text(&value))
+        .map_err(|error| inference_variant(&error).to_owned());
+    let _ = writeln!(out, "unauthorized={unauthorized:?}");
+    let mismatch = inference
+        .infer(InferenceRequest {
+            binding: alias("primary"),
+            request: ModelRequest::new(reference("gpt-6.2-astra"), vec![Message::user("mismatch")]),
+        })
+        .await
+        .map(|(_, value)| text(&value))
+        .map_err(|error| inference_variant(&error).to_owned());
+    let _ = writeln!(out, "mismatch={mismatch:?}");
+    let mut continuity = ModelRequest::new(reference("gpt-6.3-astra"), vec![Message::user("continuity")]);
+    if let Some(message) = continuity.messages.first_mut()
+        && let Some(Part::Text(part)) = message.parts.first_mut()
+    {
+        part.continuity = Some(ContinuityToken::new(
+            WireFamily::new("openai.chat").expect("fixture family"),
+            ContinuityScope::Exact(reference("gpt-6.2-astra")),
+            1,
+            vec![1, 2, 3],
+        ));
+    }
+    let continuity_result = inference
+        .infer(InferenceRequest {
+            binding: alias("primary"),
+            request: continuity,
+        })
+        .await
+        .map(|(_, value)| text(&value))
+        .map_err(|error| inference_variant(&error).to_owned());
+    let _ = writeln!(out, "continuity={continuity_result:?}");
+}
+
+async fn work(
+    directory: std::path::PathBuf,
+    catalog: Arc<dyn ModelCatalog>,
+    inference: Arc<dyn InferenceService>,
+) {
+    let mut out = String::new();
+    catalog_report(&*catalog, &mut out);
+    inference_report(&*inference, &*catalog, &mut out).await;
+    let concurrent = settle(&*inference, &*catalog, "primary", "BARRIER request").await;
+    let _ = writeln!(out, "concurrent={concurrent:?}");
+    // Publish atomically so the test never observes a partial report.
+    let staged = directory.join("result.txt.tmp");
+    let _ = std::fs::write(&staged, out);
+    let _ = std::fs::rename(&staged, directory.join("result.txt"));
+}
+
+#[async_trait]
+impl Extension for Probe {
+    async fn initialize(
+        &mut self,
+        context: &mut ExtensionContext<'_>,
+    ) -> Result<(), ExtensionError> {
+        let catalog = context.require::<ModelCatalogContract>()?;
+        let inference = context.require::<InferenceContract>()?;
+        let not_ready = inference
+            .infer(InferenceRequest {
+                binding: alias("primary"),
+                request: request(&*catalog, "primary", "before activation"),
+            })
+            .await
+            .map(|_| "unexpected")
+            .map_err(|error| inference_variant(&error));
+        let directory = context.directory().root().to_path_buf();
+        std::fs::write(directory.join("not_ready.txt"), format!("{not_ready:?}\n"))
+            .map_err(|_| ExtensionError::message("probe write failed"))?;
+        context.publish::<MarkerContract>(Arc::new(MarkerValue))?;
+        self.task = Some(tokio::spawn(work(
+            directory.clone(),
+            catalog,
+            Arc::clone(&inference),
+        )));
+        self.directory = Some(directory);
+        self.inference = Some(inference);
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) -> Result<(), ExtensionError> {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(directory) = self.directory.take() {
+            let _ = std::fs::write(directory.join("probe-shutdown.txt"), "shutdown\n");
+        }
+        self.inference = None;
+        Ok(())
+    }
+}
+
+/// Fixed conventional factory for this package.
+pub fn extension() -> Box<dyn Extension> {
+    Box::new(Probe {
+        task: None,
+        inference: None,
+        directory: None,
+    })
+}

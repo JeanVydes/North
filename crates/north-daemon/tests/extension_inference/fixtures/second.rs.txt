@@ -1,0 +1,155 @@
+//! Second consumer: verifies grant isolation and concurrent inference.
+//!
+//! Fixture code under `tests/`; it is never installed as a production plugin.
+
+use async_trait::async_trait;
+use north_extension_api::{Extension, ExtensionContext, ExtensionError};
+use north_inference_api::{
+    InferenceContract, InferenceError, InferenceRequest, InferenceService, ModelCatalog,
+    ModelCatalogContract, ModelSelection,
+};
+use north_selection::BindingAlias;
+use norte_core::{Message, ModelRequest, Part, Accumulated};
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::task::JoinHandle;
+
+struct Second {
+    task: Option<JoinHandle<()>>,
+}
+
+fn alias(name: &str) -> BindingAlias {
+    BindingAlias::new(name).expect("fixture alias")
+}
+
+fn text(accumulated: &Accumulated) -> String {
+    let mut out = String::new();
+    for part in &accumulated.parts {
+        if let Part::Text(value) = part {
+            out.push_str(&value.text);
+        }
+    }
+    out
+}
+
+async fn settle(
+    inference: &dyn InferenceService,
+    catalog: &dyn ModelCatalog,
+) -> Result<String, String> {
+    for _ in 0..500 {
+        let descriptor = catalog
+            .resolve(&ModelSelection::Binding(alias("secondary")))
+            .map_err(|_| "catalog".to_owned())?;
+        let mut native = ModelRequest::new(descriptor.model, vec![Message::user("second inference")]);
+        native.limits = norte_core::StreamLimits {
+            max_part_bytes: 1024 * 1024,
+            max_total_bytes: 1024 * 1024,
+            max_parts: 8,
+            max_continuity_bytes: 64 * 1024,
+        };
+        match inference
+            .infer(InferenceRequest {
+                binding: alias("secondary"),
+                request: native,
+            })
+            .await
+        {
+            Err(InferenceError::NotReady) => tokio::time::sleep(Duration::from_millis(20)).await,
+            Ok((_, accumulated)) => return Ok(text(&accumulated)),
+            Err(error) => return Err(format!("{error:?}")),
+        }
+    }
+    Err("not-ready-timeout".to_owned())
+}
+
+async fn work(
+    directory: std::path::PathBuf,
+    catalog: Arc<dyn ModelCatalog>,
+    inference: Arc<dyn InferenceService>,
+) {
+    let mut out = String::new();
+    let aliases: Vec<String> = catalog
+        .list()
+        .iter()
+        .map(|entry| entry.alias.to_string())
+        .collect();
+    let _ = writeln!(out, "list={}", aliases.join(","));
+    let unauthorized = inference
+        .infer(InferenceRequest {
+            binding: alias("primary"),
+            request: ModelRequest::new(
+                catalog
+                    .resolve(&ModelSelection::Binding(alias("secondary")))
+                    .expect("fixture secondary")
+                    .model,
+                vec![Message::user("unauthorized")],
+            ),
+        })
+        .await
+        .map(|(_, value)| text(&value))
+        .map_err(|error| format!("{error:?}"));
+    let _ = writeln!(out, "primary={unauthorized:?}");
+    let settled = settle(&*inference, &*catalog).await;
+    let _ = writeln!(out, "secondary={settled:?}");
+    for _ in 0..500 {
+        let descriptor = catalog
+            .resolve(&ModelSelection::Binding(alias("secondary")))
+            .expect("fixture secondary");
+        let mut native = ModelRequest::new(descriptor.model, vec![Message::user("BARRIER request")]);
+        native.limits = norte_core::StreamLimits {
+            max_part_bytes: 1024 * 1024,
+            max_total_bytes: 1024 * 1024,
+            max_parts: 8,
+            max_continuity_bytes: 64 * 1024,
+        };
+        match inference
+            .infer(InferenceRequest {
+                binding: alias("secondary"),
+                request: native,
+            })
+            .await
+        {
+            Err(InferenceError::NotReady) => tokio::time::sleep(Duration::from_millis(20)).await,
+            Ok((_, accumulated)) => {
+                let _ = writeln!(out, "concurrent={:?}", text(&accumulated));
+                break;
+            }
+            Err(error) => {
+                let _ = writeln!(out, "concurrent={error:?}");
+                break;
+            }
+        }
+    }
+    // Publish atomically so the test never observes a partial report.
+    let staged = directory.join("result.txt.tmp");
+    let _ = std::fs::write(&staged, out);
+    let _ = std::fs::rename(&staged, directory.join("result.txt"));
+}
+
+#[async_trait]
+impl Extension for Second {
+    async fn initialize(
+        &mut self,
+        context: &mut ExtensionContext<'_>,
+    ) -> Result<(), ExtensionError> {
+        let catalog = context.require::<ModelCatalogContract>()?;
+        let inference = context.require::<InferenceContract>()?;
+        let directory = context.directory().root().to_path_buf();
+        self.task = Some(tokio::spawn(work(directory, catalog, inference)));
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) -> Result<(), ExtensionError> {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+        Ok(())
+    }
+}
+
+/// Fixed conventional factory for this package.
+pub fn extension() -> Box<dyn Extension> {
+    Box::new(Second { task: None })
+}

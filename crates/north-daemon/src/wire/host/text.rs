@@ -10,8 +10,8 @@ use super::*;
 /// rest selectable per execution through the inference selection part.
 pub(crate) struct TextServices {
     pub(crate) descriptor: AgentDescriptor,
-    pub(super) default: north_selection::BindingAlias,
-    pub(super) bindings: BTreeMap<north_selection::BindingAlias, BoundModel>,
+    pub(crate) default: north_selection::BindingAlias,
+    pub(crate) bindings: BTreeMap<north_selection::BindingAlias, BoundModel>,
 }
 
 impl TextServices {

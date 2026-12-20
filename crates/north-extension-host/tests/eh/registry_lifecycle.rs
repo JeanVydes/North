@@ -29,7 +29,13 @@ async fn eha01_directory_failure_rolls_back_previous_provider() -> R {
             consumer_factory,
         )?,
     ];
-    let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
+    let Err(error) = north_extension_host::initialize_all(
+        registrations,
+        &root,
+        &north_extension_host::NoHostServices,
+    )
+    .await
+    else {
         return Err("directory failure must abort".into());
     };
     assert!(
@@ -77,7 +83,13 @@ async fn eha01_multiple_rollbacks_run_in_reverse_order() -> R {
             observer_factory,
         )?,
     ];
-    let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
+    let Err(error) = north_extension_host::initialize_all(
+        registrations,
+        &root,
+        &north_extension_host::NoHostServices,
+    )
+    .await
+    else {
         return Err("directory failure must abort".into());
     };
     assert!(error.to_string().contains("test.observer"), "{error}");
@@ -104,7 +116,12 @@ async fn eha02_unconsumed_service_lives_until_composition_shutdown() -> R {
     write(&dir.join("north.toml"), super::support::minimal_config())?;
     let root = root_for(&dir)?;
     let registrations = vec![registration(provider_manifest("test.solo")?, solo_factory)?];
-    let running = north_extension_host::initialize_all(registrations, &root).await?;
+    let running = north_extension_host::initialize_all(
+        registrations,
+        &root,
+        &north_extension_host::NoHostServices,
+    )
+    .await?;
     let solo_dir = root.extension_dir(&ExtensionId::from_str("test.solo")?);
     assert!(
         !solo_dir.join("dropped.txt").exists(),

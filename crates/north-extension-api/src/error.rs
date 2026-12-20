@@ -36,6 +36,12 @@ pub enum CompositionError {
     /// A contract identifier constant is not a valid service identity.
     #[error("invalid contract identifier")]
     InvalidContractId,
+    /// A host-owned service has no extension origin to report.
+    #[error("host-owned service {0} has no extension origin")]
+    HostServiceWithoutExtensionOrigin(ServiceId),
+    /// An extension tried to publish an identity reserved for the host.
+    #[error("service {0} is reserved for the host")]
+    ReservedService(ServiceId),
 }
 
 /// An extension lifecycle failure.

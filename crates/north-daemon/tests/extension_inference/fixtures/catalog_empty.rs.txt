@@ -1,0 +1,49 @@
+//! Catalog-only consumer: an installation with no providers.
+//!
+//! Fixture code under `tests/`; it is never installed as a production plugin.
+
+use async_trait::async_trait;
+use north_extension_api::{Extension, ExtensionContext, ExtensionError};
+use north_inference_api::{
+    InferenceContract, ModelCatalogContract, ModelSelection,
+};
+use north_selection::BindingAlias;
+use std::fmt::Write as _;
+
+struct EmptyCatalog;
+
+fn alias(name: &str) -> Result<BindingAlias, ExtensionError> {
+    BindingAlias::new(name).map_err(|_| ExtensionError::message("fixture alias invalid"))
+}
+
+#[async_trait]
+impl Extension for EmptyCatalog {
+    async fn initialize(
+        &mut self,
+        context: &mut ExtensionContext<'_>,
+    ) -> Result<(), ExtensionError> {
+        let directory = context.directory().root().to_path_buf();
+        let catalog = context.require::<ModelCatalogContract>()?;
+        let inference = context.require::<InferenceContract>()?;
+        let mut out = String::new();
+        let _ = writeln!(out, "empty={}", catalog.list().is_empty());
+        let missing = catalog
+            .resolve(&ModelSelection::Binding(alias("absent")?))
+            .map(|entry| entry.alias.to_string())
+            .map_err(|error| format!("{error:?}"));
+        let _ = writeln!(out, "resolve={missing:?}");
+        let _ = writeln!(out, "default={}", catalog.default_binding().is_some());
+        let _ = inference;
+        std::fs::write(directory.join("result.txt"), out)
+            .map_err(|_| ExtensionError::message("catalog result write failed"))
+    }
+
+    async fn shutdown(&mut self) -> Result<(), ExtensionError> {
+        Ok(())
+    }
+}
+
+/// Fixed conventional factory for this package.
+pub fn extension() -> Box<dyn Extension> {
+    Box::new(EmptyCatalog)
+}

@@ -96,6 +96,8 @@ pub(super) fn parse(args: &[OsString]) -> Result<Option<AdminAction>, Box<dyn st
         "graph" => AdminAction::Graph { config },
         _ => {
             let mut options = SyncOptions::new(north_extension_host::canonical_north_source()?);
+            options.reserved_services =
+                crate::inference::reserved_services().map_err(|_| usage_err())?;
             options.north_revision = north_revision;
             options.features = features;
             options.profile = profile;

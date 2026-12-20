@@ -89,12 +89,18 @@ pub fn validate_canonical_identities(packages: &[SourceIdentity]) -> Result<(), 
 ///
 /// # Errors
 /// Returns `GraphError` wrapped as a host error when the graph is invalid.
-pub fn validate_and_order(manifests: &[ExtensionManifest]) -> Result<Vec<ExtensionId>, HostError> {
-    let order_index = validate(manifests).map_err(HostError::Graph)?;
+pub fn validate_and_order(
+    manifests: &[ExtensionManifest],
+    host_provided: &std::collections::BTreeSet<ServiceId>,
+) -> Result<Vec<ExtensionId>, HostError> {
+    let order_index = validate(manifests, host_provided).map_err(HostError::Graph)?;
     Ok(order_index)
 }
 
-fn validate(manifests: &[ExtensionManifest]) -> Result<Vec<ExtensionId>, GraphError> {
+fn validate(
+    manifests: &[ExtensionManifest],
+    host_provided: &std::collections::BTreeSet<ServiceId>,
+) -> Result<Vec<ExtensionId>, GraphError> {
     let relationships: usize = manifests.iter().fold(0_usize, |total, manifest| {
         total
             .saturating_add(manifest.provides().len())
@@ -137,12 +143,15 @@ fn validate(manifests: &[ExtensionManifest]) -> Result<Vec<ExtensionId>, GraphEr
                 .copied()
                 .filter(|(_, version)| required.version_requirement().matches(version))
                 .collect();
+            // The host is one provider of its reserved identities, never an
+            // extension and never subject to a version requirement.
+            let host_count = usize::from(host_provided.contains(service));
             enforce_cardinality(
                 manifest.id(),
                 service,
                 required.cardinality(),
-                all.len(),
-                compatible.len(),
+                all.len().saturating_add(host_count),
+                compatible.len().saturating_add(host_count),
             )?;
             for (provider, _) in compatible {
                 if edges.entry(provider).or_default().insert(manifest.id()) {

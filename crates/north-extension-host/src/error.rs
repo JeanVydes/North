@@ -132,6 +132,9 @@ pub enum GraphError {
     /// A configured bound was exceeded.
     #[error("extension graph limit exceeded")]
     LimitExceeded,
+    /// An extension declared a service identity reserved for the host.
+    #[error("extension declares host-reserved service {0}")]
+    ReservedService(ServiceId),
 }
 
 /// The extension lockfile is missing or invalid.

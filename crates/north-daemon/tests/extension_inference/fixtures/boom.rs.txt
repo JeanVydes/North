@@ -1,0 +1,31 @@
+//! Failing initializer: forces rollback of previously initialized extensions.
+//!
+//! Fixture code under `tests/`; it is never installed as a production plugin.
+
+use async_trait::async_trait;
+use example_fixture_contracts::MarkerContract;
+use north_extension_api::{Extension, ExtensionContext, ExtensionError};
+
+struct Boom;
+
+#[async_trait]
+impl Extension for Boom {
+    async fn initialize(
+        &mut self,
+        context: &mut ExtensionContext<'_>,
+    ) -> Result<(), ExtensionError> {
+        let marker = context.require::<MarkerContract>()?;
+        let directory = context.directory().root().to_path_buf();
+        let _ = std::fs::write(directory.join("saw-marker.txt"), format!("{}\n", marker.value()));
+        Err(ExtensionError::message("fixture boom"))
+    }
+
+    async fn shutdown(&mut self) -> Result<(), ExtensionError> {
+        Ok(())
+    }
+}
+
+/// Fixed conventional factory for this package.
+pub fn extension() -> Box<dyn Extension> {
+    Box::new(Boom)
+}

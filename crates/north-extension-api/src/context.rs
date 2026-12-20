@@ -3,7 +3,7 @@
 use crate::contract::ServiceContract;
 use crate::directory::ExtensionDirectory;
 use crate::error::CompositionError;
-use crate::identity::ServiceId;
+use crate::identity::{ExtensionId, ServiceId};
 use std::any::{Any, TypeId};
 use std::str::FromStr;
 use std::sync::Arc;
@@ -17,6 +17,50 @@ pub enum ResolveMode {
     Optional,
     /// Every compatible provider, for multi-provider declarations.
     All,
+}
+
+/// Where one resolved service came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServiceOrigin {
+    /// An installed extension, identified by its canonical identity from the
+    /// host registry, never by the service itself.
+    Extension(ExtensionId),
+    /// The host itself. It is never attributed to a fabricated extension.
+    Host,
+}
+
+/// One resolved erased service together with its authentic origin.
+pub struct ResolvedService {
+    origin: ServiceOrigin,
+    value: Arc<dyn Any + Send + Sync>,
+}
+
+impl ResolvedService {
+    /// Pairs a value with the origin the host registry established.
+    #[must_use]
+    pub fn new(origin: ServiceOrigin, value: Arc<dyn Any + Send + Sync>) -> Self {
+        Self { origin, value }
+    }
+
+    /// The authentic origin.
+    #[must_use]
+    pub fn origin(&self) -> &ServiceOrigin {
+        &self.origin
+    }
+
+    /// The erased service value.
+    #[must_use]
+    pub fn into_value(self) -> Arc<dyn Any + Send + Sync> {
+        self.value
+    }
+}
+
+/// One extension-provided service reference with authentic provenance.
+pub struct ProvidedServiceRef<C: ServiceContract> {
+    /// Canonical identity of the extension that published the service.
+    pub provider: ExtensionId,
+    /// The typed service instance.
+    pub service: Arc<C::Service>,
 }
 
 /// Host-only bridge behind [`ExtensionContext`].
@@ -48,7 +92,7 @@ pub trait CompositionAccess: Send {
         contract_type: TypeId,
         service_type: TypeId,
         mode: ResolveMode,
-    ) -> Result<Vec<Arc<dyn Any + Send + Sync>>, CompositionError>;
+    ) -> Result<Vec<ResolvedService>, CompositionError>;
 }
 
 /// Initialization-only access to declared dependencies.
@@ -105,7 +149,7 @@ impl<'a> ExtensionContext<'a> {
             ResolveMode::Single,
         )?;
         match values.into_iter().next() {
-            Some(value) => downcast::<C>(&value, &id),
+            Some(resolved) => downcast::<C>(&resolved.into_value(), &id),
             None => Err(CompositionError::MissingService(id)),
         }
     }
@@ -125,7 +169,7 @@ impl<'a> ExtensionContext<'a> {
             ResolveMode::Optional,
         )?;
         match values.into_iter().next() {
-            Some(value) => Ok(Some(downcast::<C>(&value, &id)?)),
+            Some(resolved) => Ok(Some(downcast::<C>(&resolved.into_value(), &id)?)),
             None => Ok(None),
         }
     }
@@ -145,8 +189,37 @@ impl<'a> ExtensionContext<'a> {
             ResolveMode::All,
         )?;
         let mut services = Vec::with_capacity(values.len());
-        for value in values {
-            services.push(downcast::<C>(&value, &id)?);
+        for resolved in values {
+            services.push(downcast::<C>(&resolved.into_value(), &id)?);
+        }
+        Ok(services)
+    }
+
+    /// Receives every compatible provider with its authentic extension
+    /// origin. Host-owned services have no extension origin and are rejected
+    /// here rather than attributed to a fabricated identity.
+    ///
+    /// # Errors
+    /// Returns `CompositionError` when the dependency is undeclared, the
+    /// declaration does not permit multiple providers, a provider is
+    /// host-owned, or the contract type mismatches.
+    pub fn require_all_with_origin<C: ServiceContract>(
+        &mut self,
+    ) -> Result<Vec<ProvidedServiceRef<C>>, CompositionError> {
+        let id = contract_id::<C>()?;
+        let values = self.access.resolve(
+            &id,
+            TypeId::of::<C>(),
+            TypeId::of::<C::Service>(),
+            ResolveMode::All,
+        )?;
+        let mut services = Vec::with_capacity(values.len());
+        for resolved in values {
+            let ServiceOrigin::Extension(provider) = resolved.origin().clone() else {
+                return Err(CompositionError::HostServiceWithoutExtensionOrigin(id));
+            };
+            let service = downcast::<C>(&resolved.into_value(), &id)?;
+            services.push(ProvidedServiceRef { provider, service });
         }
         Ok(services)
     }

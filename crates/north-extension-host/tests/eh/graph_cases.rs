@@ -54,7 +54,7 @@ fn eh06_missing_required_service_fails() -> R {
         &[],
         &[("example.service", "0.1.0", Cardinality::ExactlyOne)],
     )?;
-    let Err(error) = validate_and_order(&[consumer]) else {
+    let Err(error) = validate_and_order(&[consumer], &std::collections::BTreeSet::new()) else {
         return Err("missing service must fail".into());
     };
     assert!(
@@ -79,7 +79,7 @@ fn eh08_dependency_cycle_fails() -> R {
         &[("example.b-service", "0.1.0")],
         &[("example.a-service", "0.1.0", Cardinality::ExactlyOne)],
     )?;
-    let Err(error) = validate_and_order(&[a, b]) else {
+    let Err(error) = validate_and_order(&[a, b], &std::collections::BTreeSet::new()) else {
         return Err("cycle must fail".into());
     };
     assert!(
@@ -98,7 +98,8 @@ fn eh09_singleton_ambiguity_fails_without_choosing() -> R {
         &[],
         &[("example.service", "0.1.0", Cardinality::ExactlyOne)],
     )?;
-    let Err(error) = validate_and_order(&[one, two, consumer]) else {
+    let Err(error) = validate_and_order(&[one, two, consumer], &std::collections::BTreeSet::new())
+    else {
         return Err("ambiguity must fail".into());
     };
     assert!(
@@ -116,7 +117,8 @@ fn version_incompatibility_and_self_dependency_fail() -> R {
         &[],
         &[("example.service", "=0.1.0", Cardinality::ExactlyOne)],
     )?;
-    let Err(error) = validate_and_order(&[provider, consumer]) else {
+    let Err(error) = validate_and_order(&[provider, consumer], &std::collections::BTreeSet::new())
+    else {
         return Err("incompatible version must fail".into());
     };
     assert!(
@@ -132,7 +134,7 @@ fn version_incompatibility_and_self_dependency_fail() -> R {
         &[("example.service", "0.1.0")],
         &[("example.service", "0.1.0", Cardinality::ZeroOrMore)],
     )?;
-    let Err(error) = validate_and_order(&[selfish]) else {
+    let Err(error) = validate_and_order(&[selfish], &std::collections::BTreeSet::new()) else {
         return Err("self dependency must fail".into());
     };
     assert!(
@@ -155,7 +157,10 @@ fn deterministic_topological_order() -> R {
         &[],
         &[("example.service", "0.1.0", Cardinality::ZeroOrOne)],
     )?;
-    let order = validate_and_order(&[observer, consumer, provider])?;
+    let order = validate_and_order(
+        &[observer, consumer, provider],
+        &std::collections::BTreeSet::new(),
+    )?;
     let names: Vec<String> = order.iter().map(|id| id.as_str().to_owned()).collect();
     assert_eq!(
         names,

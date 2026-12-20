@@ -12,7 +12,7 @@ def graph():
     references = {
         "north-cli": None, "north-runtime": None, "north-daemon": None,
         "north-selection": None, "north-extension-api": None,
-        "north-extension-host": None,
+        "north-extension-host": None, "north-inference-api": None,
         **dict.fromkeys(sorted(REQUIRED_SDK), NORTE_SOURCE),
         "raep-client": RAEP_SOURCE, "raep-net": RAEP_SOURCE,
         "raep-http": RAEP_SOURCE, "raep-server": RAEP_SOURCE,
@@ -21,7 +21,7 @@ def graph():
         "codec-check": REGISTRY,
     }
     edges = {"north-cli": ["raep-client", "raep-net", "north-selection", "codec-check"],
-             "north-daemon": ["north-runtime", "norte", "icr", "raep-http", "raep-server", "north-selection", "north-extension-api", "north-extension-host"],
+             "north-daemon": ["north-runtime", "norte", "icr", "raep-http", "raep-server", "north-selection", "north-extension-api", "north-extension-host", "north-inference-api"],
              "north-extension-host": ["north-extension-api"],
              "icr": ["norte-types"], "north-runtime": ["norte-core"]}
     nodes = [{"id": key, "deps": [

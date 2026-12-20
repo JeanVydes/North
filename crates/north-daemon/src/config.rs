@@ -48,11 +48,48 @@ struct Settings {
     #[serde(default)]
     storage: StorageSettings,
     #[serde(default)]
+    extension_grants: std::collections::BTreeMap<String, GrantSettings>,
+    #[serde(default)]
     #[allow(
         clippy::zero_sized_map_values,
         reason = "the extensions table is decoded by the extension host boundary; here it is only tolerated"
     )]
     extensions: Option<std::collections::BTreeMap<String, serde::de::IgnoredAny>>,
+}
+
+/// Explicit per-extension authority over installed bindings.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrantSettings {
+    #[serde(default)]
+    bindings: Vec<BindingAlias>,
+}
+
+fn validate_grants(
+    provider: Option<&ProviderConfig>,
+    grants: std::collections::BTreeMap<String, GrantSettings>,
+) -> Result<
+    std::collections::BTreeMap<
+        north_extension_api::ExtensionId,
+        std::collections::BTreeSet<BindingAlias>,
+    >,
+    ConfigError,
+> {
+    let mut validated = std::collections::BTreeMap::new();
+    for (name, grant) in grants {
+        let extension =
+            north_extension_api::ExtensionId::new(name).map_err(|_| ConfigError::Invalid)?;
+        let aliases: std::collections::BTreeSet<BindingAlias> =
+            grant.bindings.into_iter().collect();
+        for alias in &aliases {
+            match provider {
+                Some(provider) if provider.installs(alias) => {}
+                _ => return Err(ConfigError::Invalid),
+            }
+        }
+        validated.insert(extension, aliases);
+    }
+    Ok(validated)
 }
 
 #[derive(Deserialize)]
@@ -132,6 +169,10 @@ pub(crate) struct Instance {
     pub(crate) database: Option<PathBuf>,
     pub(crate) provider: Option<ProviderConfig>,
     pub(crate) text: Option<TextService>,
+    pub(crate) extension_grants: std::collections::BTreeMap<
+        north_extension_api::ExtensionId,
+        std::collections::BTreeSet<BindingAlias>,
+    >,
 }
 
 impl Instance {
@@ -142,8 +183,10 @@ impl Instance {
             raep,
             provider,
             storage,
+            extension_grants,
             extensions: _extensions,
         } = read_settings(File::open(path).map_err(|_| ConfigError::Io)?)?;
+        let extension_grants = validate_grants(provider.as_ref(), extension_grants)?;
         let protocol = raep.resolve()?;
         #[cfg(not(feature = "stock-sqlite"))]
         if let StorageSettings::Sqlite { path } = storage {
@@ -185,6 +228,7 @@ impl Instance {
             database,
             provider,
             text: daemon.text,
+            extension_grants,
         })
     }
 }

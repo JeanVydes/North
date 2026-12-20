@@ -139,6 +139,32 @@ methods: the host owns composition and lifecycle, never extension behavior.
 An extension may internally use actors, channels, workers or locks; North
 neither knows nor supervises those mechanisms.
 
+## Host-owned inference services
+
+North also provides two host-owned services to extensions that declare them:
+`north.inference.catalog` (`ModelCatalog`: installed bindings, effective
+capabilities, selection by alias or independent provider/model identity,
+explicit default) and `north.inference.execute` (`InferenceService`: one
+supervised native `ModelRequest` returning the execution identity and the
+complete `Accumulated` result). They are owned by North, never by an
+extension; extension manifests may not provide those identities.
+
+Installed bindings are exposed per consumer only through explicit operator
+authority:
+
+```toml
+[extension_grants."example.consumer"]
+bindings = ["primary", "secondary"]
+```
+
+The grant is keyed by canonical `ExtensionId`, not by installation alias.
+Absence of a grant means no model is authorized; a manifest requirement
+grants nothing. Every grant alias must name an installed binding, and a
+configured default binding is exposed only when authorized. The catalog is
+deterministic and performs no network or ICR work; inference rechecks
+authority and runs through the existing supervisor admission, model binding
+and settlement.
+
 ## Typed services and injection
 
 The shared API names contracts; concrete service interfaces belong to their

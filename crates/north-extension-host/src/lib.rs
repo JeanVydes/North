@@ -12,6 +12,7 @@ pub mod commands;
 pub mod config;
 pub mod error;
 pub mod graph;
+pub mod host_services;
 mod identity;
 pub mod launcher;
 pub mod layout;
@@ -28,6 +29,7 @@ pub mod source;
 
 pub use commands::{SyncOptions, SyncOutcome, sync};
 pub use error::HostError;
+pub use host_services::{HostServiceSet, HostServiceSource, NoHostServices};
 pub use launcher::{
     ActiveComposition, LauncherDecision, artifact_for, validate_active, validate_active_composed,
     verify_embedded,
