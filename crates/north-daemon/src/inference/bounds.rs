@@ -53,7 +53,9 @@ pub(super) fn bounded(request: &ModelRequest) -> Result<(), InferenceError> {
             return Err(InferenceError::InvalidRequest);
         }
     }
-    if request_tokens(request).len() > MAX_CONTINUITY_TOKENS {
+    if request_tokens(request, MAX_CONTINUITY_TOKENS.saturating_add(1)).len()
+        > MAX_CONTINUITY_TOKENS
+    {
         return Err(InferenceError::InvalidRequest);
     }
     Ok(())

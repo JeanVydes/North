@@ -5,14 +5,14 @@ mod binding;
 mod cancellation;
 mod dispatcher;
 mod execution;
+mod failure;
 mod inference;
 mod observe;
 mod retained;
 pub use behavior::admit_behavior;
 pub use binding::BoundModel;
-pub use inference::{
-    GenerationFailure, GenerationOutcome, Inference, ParentScope, generate_supervised,
-};
+pub use failure::{FailureCategory, GenerationFailure, GenerationOutcome};
+pub use inference::{Inference, ParentScope, generate_supervised};
 pub use observe::ObservationReader;
 pub use retained::{BehaviorRequest, RetainedReader};
 

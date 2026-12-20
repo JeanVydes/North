@@ -68,7 +68,10 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
             })?;
         match outcome {
             Ok(accumulated) => {
-                self.provenance.record(&accumulated, deployment)?;
+                // Provenance loss never rewrites a committed execution as a
+                // rejected admission: the native result is delivered whole and
+                // future unverifiable continuity is refused instead.
+                let _ = self.provenance.record(&accumulated, deployment);
                 Ok((execution, accumulated))
             }
             Err(failure) => Err(crate::inference::mapping::map_failure(failure)),
@@ -89,11 +92,12 @@ impl<S: Store> InferenceView<S> {
         if request.request.model != *binding.reference() {
             return Err(InferenceError::ModelMismatch);
         }
+        // Structural bounds run before any capability walk over the request.
+        crate::inference::bounds::bounded(&request.request)?;
         binding
             .capabilities()
             .check_request(binding.reference(), &request.request)
             .map_err(|_| InferenceError::InvalidRequest)?;
-        crate::inference::bounds::bounded(&request.request)?;
         Ok(binding)
     }
 }

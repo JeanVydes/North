@@ -143,32 +143,46 @@ pub(super) fn proposal(
     })
 }
 
-fn collect_tokens(parts: &[norte_core::Part], out: &mut Vec<norte_core::ContinuityToken>) {
+fn walk_tokens<'a>(
+    parts: &'a [norte_core::Part],
+    out: &mut Vec<&'a norte_core::ContinuityToken>,
+    limit: usize,
+) {
     for part in parts {
+        if out.len() >= limit {
+            return;
+        }
         if let Some(token) = part.continuity() {
-            out.push(token.clone());
+            out.push(token);
         }
         if let norte_core::Part::ToolResult(result) = part {
-            collect_tokens(&result.parts, out);
+            walk_tokens(&result.parts, out, limit);
         }
     }
 }
 
-/// Continuity tokens carried by a request.
-pub(super) fn request_tokens(request: &ModelRequest) -> Vec<norte_core::ContinuityToken> {
+/// Continuity tokens carried by a request, borrowed and bounded.
+pub(super) fn request_tokens(
+    request: &ModelRequest,
+    limit: usize,
+) -> Vec<&norte_core::ContinuityToken> {
     let mut out = Vec::new();
     for message in &request.messages {
-        collect_tokens(&message.parts, &mut out);
+        if out.len() >= limit {
+            break;
+        }
+        walk_tokens(&message.parts, &mut out, limit);
     }
     out
 }
 
-/// Continuity tokens produced by a settled result.
+/// Continuity tokens produced by a settled result, borrowed and bounded.
 pub(super) fn result_tokens(
     accumulated: &norte_core::Accumulated,
-) -> Vec<norte_core::ContinuityToken> {
+    limit: usize,
+) -> Vec<&norte_core::ContinuityToken> {
     let mut out = Vec::new();
-    collect_tokens(&accumulated.parts, &mut out);
+    walk_tokens(&accumulated.parts, &mut out, limit);
     out
 }
 
@@ -231,6 +245,35 @@ pub(super) fn map_failure(failure: north_runtime::supervisor::GenerationFailure)
         GenerationFailure::Committed(source) => InferenceError::ExecutionFailed { source },
         GenerationFailure::Unknown => InferenceError::ExecutionFailed {
             source: Box::new(UncertainCause),
+        },
+        GenerationFailure::Reported(category) => match category {
+            north_runtime::supervisor::FailureCategory::Integrity => {
+                InferenceError::ExecutionFailed {
+                    source: Box::new(CorruptCause),
+                }
+            }
+            north_runtime::supervisor::FailureCategory::Cancelled => InferenceError::Cancelled,
+            north_runtime::supervisor::FailureCategory::Capacity => {
+                InferenceError::CapacityExceeded
+            }
+            north_runtime::supervisor::FailureCategory::InvalidRequest => {
+                InferenceError::InvalidRequest
+            }
+            north_runtime::supervisor::FailureCategory::Unauthorized => {
+                InferenceError::Unauthorized
+            }
+            north_runtime::supervisor::FailureCategory::Conflict => {
+                InferenceError::ExecutionFailed {
+                    source: Box::new(ConflictCause),
+                }
+            }
+            north_runtime::supervisor::FailureCategory::Provider
+            | north_runtime::supervisor::FailureCategory::Indeterminate
+            | north_runtime::supervisor::FailureCategory::Storage => {
+                InferenceError::ExecutionFailed {
+                    source: Box::new(UncertainCause),
+                }
+            }
         },
     }
 }

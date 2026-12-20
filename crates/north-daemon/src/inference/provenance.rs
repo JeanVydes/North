@@ -8,6 +8,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Maximum retained token identities per service instance.
 const MAX_ENTRIES: usize = 4096;
+/// Maximum tokens processed from one request or result.
+const MAX_TOKENS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Origin {
@@ -52,7 +54,7 @@ impl Provenance {
         request: &ModelRequest,
         deployment: [u8; 32],
     ) -> Result<(), InferenceError> {
-        let tokens = request_tokens(request);
+        let tokens = request_tokens(request, MAX_TOKENS);
         if tokens.is_empty() {
             return Ok(());
         }
@@ -80,7 +82,7 @@ impl Provenance {
         accumulated: &Accumulated,
         deployment: [u8; 32],
     ) -> Result<(), InferenceError> {
-        let tokens = result_tokens(accumulated);
+        let tokens = result_tokens(accumulated, MAX_TOKENS);
         if tokens.is_empty() {
             return Ok(());
         }
