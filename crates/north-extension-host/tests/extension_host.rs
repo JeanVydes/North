@@ -10,10 +10,14 @@ mod config_cases;
 mod end_to_end;
 #[path = "eh/graph_cases.rs"]
 mod graph_cases;
+#[path = "eh/identity_cases.rs"]
+mod identity_cases;
 #[path = "eh/lock_cases.rs"]
 mod lock_cases;
 #[path = "eh/process.rs"]
 mod process;
+#[path = "eh/process_cases.rs"]
+mod process_cases;
 #[path = "eh/profile_cases.rs"]
 mod profile_cases;
 #[path = "eh/publication_cases.rs"]

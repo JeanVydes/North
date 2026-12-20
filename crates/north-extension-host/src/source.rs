@@ -41,6 +41,8 @@ pub struct ResolvedPackage {
     pub package_dir: PathBuf,
     /// Package manifest path.
     pub manifest_path: PathBuf,
+    /// `extension.toml` contents read from the exact requested revision.
+    pub extension_manifest: Vec<u8>,
     /// Exact Cargo package version.
     pub version: Version,
 }

@@ -37,6 +37,24 @@ fn is_canonical(name: &str) -> bool {
         || name.starts_with("raep-")
 }
 
+/// Maps resolved Cargo metadata packages to canonical source identities.
+///
+/// A path package has no `source`; its resolved package identifier is the
+/// actual identity, so distinct local packages with equal names and versions
+/// remain distinguishable instead of collapsing into a placeholder.
+#[must_use]
+pub fn source_identities(metadata: &crate::source::CargoMetadata) -> Vec<SourceIdentity> {
+    metadata
+        .packages
+        .iter()
+        .map(|package| SourceIdentity {
+            name: package.name.clone(),
+            version: package.version.to_string(),
+            source: package.source.clone().unwrap_or_else(|| package.id.clone()),
+        })
+        .collect()
+}
+
 /// Rejects split package identities for crates with shared contracts.
 ///
 /// Identity is the complete resolved `(version, source)` pair: the same

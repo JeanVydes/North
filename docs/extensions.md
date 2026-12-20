@@ -255,8 +255,11 @@ target, compiler identity and each enabled extension's resolved origin and
 manifest digest. `extensions list` reports each declaration as resolved,
 unresolved or disabled by matching the canonical origin (never the alias),
 and `extensions graph` refuses to present an outdated graph as current.
-Synchronization holds an exclusive lock, validates the graph, generates the
-project from typed structures, compiles with Cargo `--locked`, verifies one
+Synchronization holds an exclusive operating-system file lock (released
+automatically on process exit, including SIGKILL), validates the graph,
+reads `Cargo.toml` and `extension.toml` only as tracked regular files from the
+exact requested Git revision (an ignored or locally substituted working-tree
+manifest never participates), generates the project from typed structures, compiles with Cargo `--locked`, verifies one
 canonical identity per shared crate, publishes the artifact only after
 successful compilation and digest verification, and atomically replaces the
 lockfile. A failed synchronization preserves the previous artifact and

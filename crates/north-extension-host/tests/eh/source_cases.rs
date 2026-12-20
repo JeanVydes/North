@@ -1,12 +1,12 @@
-//! EH-A03, EH-A04 and EH-A09: exact sources, OS locking and bounded I/O.
+//! EH-A03 and EH-A04: exact sources, OS locking and manifest provenance.
 
 use super::process::init_git_repo;
 use super::support::{R, private_tempdir, read, write};
 use north_extension_api::PackageName;
 use north_extension_host::error::HostError;
-use north_extension_host::layout::{InstanceRoot, SyncLock, read_bounded, sha256_file};
+use north_extension_host::layout::{InstanceRoot, SyncLock};
 use north_extension_host::source::{
-    GitRevision, RepositoryUrl, ResolvedGitOrigin, resolve_package, run_command,
+    GitRevision, RepositoryUrl, ResolvedGitOrigin, resolve_package,
 };
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -187,40 +187,6 @@ fn multiple_packages_select_exactly_one() -> R {
 }
 
 #[test]
-fn bounded_output_truncates_without_deadlock() -> R {
-    let output = run_command(
-        "head",
-        &["-c", "200000", "/dev/zero"],
-        None,
-        1024,
-        Duration::from_secs(10),
-    )?;
-    assert!(output.status.success());
-    assert!(output.truncated);
-    assert_eq!(output.stdout.len(), 1024);
-    Ok(())
-}
-
-#[test]
-fn command_timeout_is_bounded_and_reaped() {
-    let started = Instant::now();
-    let result = run_command("sleep", &["5"], None, 1024, Duration::from_millis(50));
-    assert!(result.is_err());
-    assert!(started.elapsed() < Duration::from_secs(3));
-}
-
-#[test]
-fn oversized_files_are_rejected_while_reading() -> R {
-    let (_tmp, dir) = private_tempdir()?;
-    let path = dir.join("big.bin");
-    write(&path, &"x".repeat(100 * 1024))?;
-    assert!(read_bounded(&path, 1024).is_err());
-    assert!(sha256_file(&path, 1024).is_err());
-    assert!(sha256_file(&path, 200 * 1024).is_ok());
-    Ok(())
-}
-
-#[test]
 fn sigkill_releases_the_os_sync_lock() -> R {
     let (_tmp, dir) = private_tempdir()?;
     let config = dir.join("north.toml");
@@ -249,5 +215,59 @@ fn sigkill_releases_the_os_sync_lock() -> R {
     let _ = holder.wait();
     let acquired = SyncLock::acquire(&root)?;
     drop(acquired);
+    Ok(())
+}
+
+#[test]
+fn ignored_or_untracked_manifests_do_not_participate() -> R {
+    let (_tmp, dir) = private_tempdir()?;
+    let repo = dir.join("ignored");
+    write(&repo.join(".gitignore"), "extension.toml\n")?;
+    write(
+        &repo.join("Cargo.toml"),
+        "[package]\nname = \"ignore-pkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(&repo.join("src/lib.rs"), "pub fn marker() {}\n")?;
+    // Present on disk, ignored, and absent from the committed tree.
+    write(
+        &repo.join("extension.toml"),
+        &extension_toml("example.ignored", "0.1.0"),
+    )?;
+    let rev = init_git_repo(&repo)?;
+    let ignored_origin = origin(&repo, &rev, "ignore-pkg")?;
+    let error = resolve_package(&ignored_origin, &dir.join("cache-ignored"));
+    assert!(
+        matches!(
+            error,
+            Err(HostError::Source(
+                north_extension_host::error::SourceError::ManifestNotTracked
+            ))
+        ),
+        "{error:?}"
+    );
+
+    let repo = dir.join("untracked-cargo");
+    write(&repo.join(".gitignore"), "Cargo.toml\n")?;
+    write(
+        &repo.join("Cargo.toml"),
+        "[package]\nname = \"untracked-pkg\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(&repo.join("src/lib.rs"), "pub fn marker() {}\n")?;
+    write(
+        &repo.join("extension.toml"),
+        &extension_toml("example.untracked", "0.1.0"),
+    )?;
+    let rev = init_git_repo(&repo)?;
+    let untracked_origin = origin(&repo, &rev, "untracked-pkg")?;
+    let error = resolve_package(&untracked_origin, &dir.join("cache-untracked"));
+    assert!(
+        matches!(
+            error,
+            Err(HostError::Source(
+                north_extension_host::error::SourceError::ManifestNotTracked
+            ))
+        ),
+        "{error:?}"
+    );
     Ok(())
 }

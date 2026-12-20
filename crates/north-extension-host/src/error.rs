@@ -85,6 +85,9 @@ pub enum SourceError {
     /// The selected manifest resolves outside the managed checkout.
     #[error("package manifest escapes the managed source")]
     ManifestOutsideSource,
+    /// A required manifest is not a tracked regular file at the revision.
+    #[error("manifest is not tracked at the requested revision")]
+    ManifestNotTracked,
     /// A source bound was exceeded.
     #[error("extension source limit exceeded")]
     LimitExceeded,

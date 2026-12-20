@@ -1,7 +1,7 @@
 //! Generated composed-host project construction and compilation.
 
 use crate::error::{BuildError, HostError};
-use crate::graph::{SourceIdentity, validate_canonical_identities};
+use crate::graph::validate_canonical_identities;
 use crate::layout::GENERATED_LIMIT;
 use crate::source::{ResolvedGitOrigin, cargo_metadata};
 use north_extension_api::ExtensionManifest;
@@ -230,15 +230,7 @@ pub fn build_project(project: &Path, profile: BuildProfile) -> Result<PathBuf, H
         )));
     }
     let metadata = cargo_metadata(&manifest_path, false)?;
-    let identities: Vec<SourceIdentity> = metadata
-        .packages
-        .iter()
-        .map(|package| SourceIdentity {
-            name: package.name.clone(),
-            version: package.version.to_string(),
-            source: package.source.clone().unwrap_or_else(|| "path".to_owned()),
-        })
-        .collect();
+    let identities = crate::graph::source_identities(&metadata);
     validate_canonical_identities(&identities)?;
     let built = crate::source::run_command(
         "cargo",

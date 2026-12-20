@@ -109,18 +109,27 @@ pub fn resolve_package(
     cache_dir: &Path,
 ) -> Result<ResolvedPackage, HostError> {
     ensure_checkout(origin, cache_dir)?;
-    let root_manifest = cache_dir.join("Cargo.toml");
+    let canonical_cache = std::fs::canonicalize(cache_dir)
+        .map_err(|_| HostError::Source(SourceError::PackageNotFound))?;
+    let revision = origin.revision().as_str();
+    let root_manifest = canonical_cache.join("Cargo.toml");
     let manifest_path = if root_manifest.is_file() {
         root_manifest
     } else {
         // Multi-package repositories without a root workspace manifest are
         // resolved through the explicitly selected package directory.
-        cache_dir.join(origin.package().as_str()).join("Cargo.toml")
+        canonical_cache
+            .join(origin.package().as_str())
+            .join("Cargo.toml")
     };
+    let relative = manifest_path
+        .strip_prefix(&canonical_cache)
+        .map_err(|_| HostError::Source(SourceError::ManifestOutsideSource))?;
+    // Both manifests must be tracked regular files at the exact revision
+    // before their contents can influence selection.
+    tracked_regular_file(cache_dir, revision, relative)?;
     let metadata = crate::process::cargo_metadata(&manifest_path, true)?;
     let selected = select_package(&metadata, origin.package())?;
-    let canonical_cache = std::fs::canonicalize(cache_dir)
-        .map_err(|_| HostError::Source(SourceError::PackageNotFound))?;
     let canonical_manifest = std::fs::canonicalize(&selected.manifest_path)
         .map_err(|_| HostError::Source(SourceError::PackageNotFound))?;
     if !canonical_manifest.starts_with(&canonical_cache) {
@@ -130,11 +139,59 @@ pub fn resolve_package(
         .parent()
         .map(Path::to_path_buf)
         .ok_or(HostError::Source(SourceError::PackageNotFound))?;
+    let cargo_relative = canonical_manifest
+        .strip_prefix(&canonical_cache)
+        .map_err(|_| HostError::Source(SourceError::ManifestOutsideSource))?;
+    tracked_regular_file(cache_dir, revision, cargo_relative)?;
+    let extension_relative = package_dir
+        .strip_prefix(&canonical_cache)
+        .map_err(|_| HostError::Source(SourceError::ManifestOutsideSource))?
+        .join("extension.toml");
+    let extension_manifest = tracked_regular_file(cache_dir, revision, &extension_relative)?;
     Ok(ResolvedPackage {
         package_dir,
         manifest_path: canonical_manifest,
+        extension_manifest,
         version: selected.version,
     })
+}
+
+/// Reads one path as a tracked regular file at the exact revision.
+///
+/// The Git object database is the only source: an ignored, untracked or
+/// locally substituted working-tree file can never participate.
+fn tracked_regular_file(
+    cache_dir: &Path,
+    revision: &str,
+    relative: &Path,
+) -> Result<Vec<u8>, HostError> {
+    let relative_text = relative
+        .to_str()
+        .ok_or(HostError::Source(SourceError::ManifestNotTracked))?;
+    let tree = git_text(
+        cache_dir,
+        &["ls-tree", "-z", revision, "--", relative_text],
+        "ls-tree",
+    )?;
+    let entry = tree.trim_end_matches('\0');
+    if entry.is_empty() || entry.contains('\0') {
+        return Err(HostError::Source(SourceError::ManifestNotTracked));
+    }
+    let (meta, listed) = entry
+        .split_once('\t')
+        .ok_or(HostError::Source(SourceError::ManifestNotTracked))?;
+    let mut fields = meta.split(' ');
+    let (Some(mode), Some(kind), Some(object), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return Err(HostError::Source(SourceError::ManifestNotTracked));
+    };
+    if kind != "blob" || !matches!(mode, "100644" | "100755") || listed != relative_text {
+        return Err(HostError::Source(SourceError::ManifestNotTracked));
+    }
+    let contents = git_text(cache_dir, &["cat-file", "blob", object], "cat-file")
+        .map_err(|_| HostError::Source(SourceError::ManifestNotTracked))?;
+    Ok(contents.into_bytes())
 }
 
 fn select_package(
