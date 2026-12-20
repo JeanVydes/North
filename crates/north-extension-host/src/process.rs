@@ -48,7 +48,7 @@ fn allowed_env() -> Vec<(&'static str, String)> {
 /// On Unix the child owns a new process group, so its descendants stay
 /// grouped with it. Output is drained by bounded workers that communicate
 /// through a channel: when a descendant keeps a pipe open past the direct
-/// child's end (or a timeout), the caller waits at most [`DRAIN_BOUND`] and
+/// child's end (or a timeout), the caller waits at most the drain bound and
 /// returns instead of joining indefinitely.
 ///
 /// # Errors
