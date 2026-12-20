@@ -273,7 +273,7 @@ pub(super) fn deliver<E: Error + Send + Sync + 'static>(
             let _ = child.output.send(Err(GenerationFailure::from(error)));
             Ok(())
         }
-        (None, Ok(Some(super::execution::Delivery::Inference(_))) | Ok(None)) => Ok(()),
+        (None, Ok(Some(super::execution::Delivery::Inference(_)) | None)) => Ok(()),
         (None, Err(error)) => Err(error),
     }
 }
