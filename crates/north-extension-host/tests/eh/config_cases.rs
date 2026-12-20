@@ -48,7 +48,8 @@ fn eh03_enabled_registry_source_is_rejected() -> R {
         };
         assert!(
             matches!(error, HostError::Config(ConfigError::UnsupportedSource)),
-            "{error:?}"
+            "document {document:?} in {}: {error:?}",
+            dir.display()
         );
     }
     Ok(())

@@ -257,6 +257,14 @@ pub struct SyncLock {
 }
 
 impl SyncLock {
+    /// Longest bounded retry window for a transient inherited lock.
+    ///
+    /// A concurrently forked child briefly shares the process's open file
+    /// descriptions until it execs, which can surface as a transient
+    /// `WouldBlock`. A genuine concurrent synchronization keeps the lock
+    /// beyond this window and still receives the busy error.
+    const RETRY_BOUND: std::time::Duration = std::time::Duration::from_millis(200);
+
     /// Acquires the instance synchronization lock or fails as in progress.
     ///
     /// # Errors
@@ -271,13 +279,18 @@ impl SyncLock {
             options.mode(0o600);
         }
         let file = options.open(&path).map_err(|_| HostError::Io)?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { path, _file: file }),
-            Err(error) => Err(if matches!(error, std::fs::TryLockError::WouldBlock) {
-                HostError::SyncInProgress
-            } else {
-                HostError::Io
-            }),
+        let started = std::time::Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { path, _file: file }),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    if started.elapsed() >= Self::RETRY_BOUND {
+                        return Err(HostError::SyncInProgress);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => return Err(HostError::Io),
+            }
         }
     }
 
