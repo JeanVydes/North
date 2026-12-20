@@ -2,7 +2,7 @@
 use std::{future::Future, io, sync::Arc, time::Duration};
 use std::{path::PathBuf, process::ExitCode};
 use thiserror::Error;
-use tokio::{net::TcpListener, task, time};
+use tokio::{net::TcpListener, task};
 use tokio_util::sync::CancellationToken;
 
 use crate::{config::Instance, provider::ProviderError};
@@ -35,6 +35,8 @@ enum DaemonError<E: std::error::Error + 'static> {
     Settings(#[from] crate::config::ConfigError),
     #[error("operation composition failed")]
     Composition,
+    #[error("extension composition failed")]
+    Extensions(Box<dyn std::error::Error + Send + Sync>),
 }
 
 /// Run the standard command-line daemon without contributed operations.
@@ -114,6 +116,12 @@ struct LoadedInstance {
     runtime: RuntimeSettings,
     protocol: raep_server::ServerConfig,
     text: Option<wire::TextServices>,
+    bindings: std::collections::BTreeMap<north_selection::BindingAlias, BoundModel>,
+    default: Option<north_selection::BindingAlias>,
+    grants: std::collections::BTreeMap<
+        north_extension_api::ExtensionId,
+        std::collections::BTreeSet<north_selection::BindingAlias>,
+    >,
     #[cfg(feature = "stock-sqlite")]
     database: Option<PathBuf>,
 }
@@ -126,24 +134,37 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
         database,
         provider,
         text,
+        extension_grants,
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
-    let text = task::spawn_blocking(move || match (provider, text) {
-        (None, None) => Ok(None),
-        (Some(config), Some(text)) => {
+    // Bindings are installed independently of the stock RAEP text endpoint:
+    // a configuration may expose native inference services to extensions
+    // without enabling the public text projection.
+    let (bindings, text, default) = task::spawn_blocking(move || match provider {
+        Some(config) => {
             let bindings = config.open()?;
-            Ok(Some(wire::TextServices::new(
-                text.descriptor,
-                text.binding,
-                bindings,
-            )))
+            match text {
+                Some(text) => {
+                    let default = text.binding.clone();
+                    let services =
+                        wire::TextServices::new(text.descriptor, text.binding, bindings.clone());
+                    Ok((bindings, Some(services), Some(default)))
+                }
+                None => Ok((bindings, None, None)),
+            }
         }
-        _ => Err(ProviderError::Configuration),
+        None => match text {
+            Some(_) => Err(ProviderError::Configuration),
+            None => Ok((std::collections::BTreeMap::new(), None, None)),
+        },
     })
     .await??;
     Ok(LoadedInstance {
         runtime,
         protocol,
         text,
+        bindings,
+        default,
+        grants: extension_grants,
         #[cfg(feature = "stock-sqlite")]
         database,
     })
@@ -152,6 +173,7 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
 async fn serve_loaded<F>(
     loaded: LoadedInstance,
     shutdown: F,
+    extensions: Option<ExtensionSetup>,
 ) -> Result<(), Box<dyn std::error::Error>>
 where
     F: Future<Output = ()> + Send + 'static,
@@ -160,15 +182,29 @@ where
         runtime,
         protocol,
         text,
+        bindings,
+        default,
+        grants,
         #[cfg(feature = "stock-sqlite")]
         database,
     } = loaded;
     #[cfg(feature = "stock-sqlite")]
     if let Some(database) = database {
         north_store_sql::sqlite_open::run(database, move |store| {
-            serve_bound(runtime, protocol, store, text, shutdown, |_| {
-                Ok(stock_operations())
-            })
+            serve_bound(
+                runtime,
+                protocol,
+                store,
+                ComposedInput {
+                    text,
+                    bindings,
+                    default,
+                    grants,
+                    extensions,
+                },
+                shutdown,
+                |_| Ok(stock_operations()),
+            )
         })
         .await??;
         return Ok(());
@@ -177,7 +213,13 @@ where
         runtime,
         protocol,
         north_store_memory::Memory::new(),
-        text,
+        ComposedInput {
+            text,
+            bindings,
+            default,
+            grants,
+            extensions,
+        },
         shutdown,
         |_| Ok(stock_operations()),
     )
@@ -188,7 +230,7 @@ where
 async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     let shutdown = shutdown_signal()?;
     let loaded = load_instance(path).await?;
-    serve_loaded(loaded, shutdown).await
+    serve_loaded(loaded, shutdown, None).await
 }
 
 fn stock_operations() -> (OperationRegistry, fn(&ScopeCheck) -> bool) {
@@ -197,7 +239,10 @@ fn stock_operations() -> (OperationRegistry, fn(&ScopeCheck) -> bool) {
 
 mod admin;
 mod composed;
+mod drain;
+mod extensions;
 mod runner;
 pub use composed::{CompiledComposition, CompiledExtension, start_composed};
+use extensions::ExtensionSetup;
 pub use runner::run;
-use runner::{serve_bound, shutdown_signal};
+use runner::{ComposedInput, serve_bound, shutdown_signal};

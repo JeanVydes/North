@@ -122,6 +122,19 @@ chooses a binding for one execution and is not conversational continuity. A
 binding that does not resolve, an unknown deployment reference, a mismatched
 service or an unavailable credential stops startup before Ready.
 
+Native extensions may consume the host inference services
+`north.inference.catalog` and `north.inference.execute` when their manifests
+declare them. Which installed bindings each extension may use is explicit
+operator authority, keyed by canonical extension identity:
+
+```toml
+[extension_grants."example.consumer"]
+bindings = ["primary", "secondary"]
+```
+
+Absence of a grant authorizes nothing; the grant never changes the extension
+alias and never grants a binding that is not installed.
+
 Both supervisor fields are required integers. `parallelism` (1–32) sets a
 separate limit for each of inference, behavior, and cancellation. The
 shared inference and behavior admission queue has that same capacity.

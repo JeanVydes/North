@@ -15,7 +15,7 @@ RAEP_REV = "5c42b87a85cf28968bc4d3cbe611d9690a373d70"
 ICR_REV = "50eb304147ee9cbc47db578ea43c54fbcdc3d8dc"
 RAEP_SOURCE = f"git+https://github.com/JeanVydes/RAEP?rev={RAEP_REV}#{RAEP_REV}"
 ICR_SOURCE = f"git+https://github.com/JeanVydes/ICR?rev={ICR_REV}#{ICR_REV}"
-REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon", "north-store-memory", "north-store-sql", "north-selection", "north-extension-api", "north-extension-host"}
+REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon", "north-store-memory", "north-store-sql", "north-selection", "north-extension-api", "north-extension-host", "north-inference-api"}
 LINUX = 'cfg(target_os = "linux")'
 
 
@@ -49,7 +49,7 @@ def check(graph, stock_sqlite=True):
     for member, required in {
         "north-cli": {"raep-client", "raep-net", "north-selection"},
         "north-runtime": {"norte-core"},
-        "north-daemon": {"icr", "norte", "raep-http", "raep-server", "north-selection", "north-extension-api", "north-extension-host"},
+        "north-daemon": {"icr", "norte", "raep-http", "raep-server", "north-selection", "north-extension-api", "north-extension-host", "north-inference-api"},
         "north-extension-host": {"north-extension-api"},
     }.items():
         node = nodes.get(members.get(member), {})
@@ -189,6 +189,16 @@ def check(graph, stock_sqlite=True):
     daemon_closure = closure(daemon, include_dev=False)
     if any(name.startswith("north-conversations") for name in daemon_closure):
         errors.append("Stock daemon links a concrete NorthExtensions package")
+    inference = closure(members.get("north-inference-api"))
+    for forbidden in {"north-daemon", "north-extension-host", "icr"}:
+        if forbidden in inference:
+            errors.append(f"Inference API closure reached {forbidden}")
+    for name in inference:
+        if storage_implementation(name):
+            errors.append(f"Inference API reached storage: {name}")
+    api = closure(members.get("north-extension-api"))
+    if "north-inference-api" in api:
+        errors.append("Generic extension API must not know inference contracts")
     return errors
 
 

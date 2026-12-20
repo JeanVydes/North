@@ -11,7 +11,10 @@ mod error;
 mod identity;
 mod lifecycle;
 
-pub use context::{CompositionAccess, ExtensionContext, ResolveMode};
+pub use context::{
+    CompositionAccess, ExtensionContext, ProvidedServiceRef, ResolveMode, ResolvedService,
+    ServiceOrigin,
+};
 pub use contract::{
     ApiCompatibility, Cardinality, EXTENSION_API_VERSION, ExtensionIdentity, ExtensionManifest,
     ProvidedService, RequiredService, ServiceContract, extension_api_version,

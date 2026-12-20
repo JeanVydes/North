@@ -1463,6 +1463,7 @@ dependencies = [
  "norte-core",
  "north-extension-api",
  "north-extension-host",
+ "north-inference-api",
  "north-runtime",
  "north-selection",
  "north-store-memory",
@@ -1515,6 +1516,18 @@ dependencies = [
  "tokio",
  "toml",
  "url",
+]
+
+[[package]]
+name = "north-inference-api"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "norte-core",
+ "north-extension-api",
+ "north-runtime",
+ "north-selection",
+ "thiserror",
 ]
 
 [[package]]

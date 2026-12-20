@@ -1,0 +1,53 @@
+//! Reader of the multi-provider contract with authentic provenance.
+//!
+//! Fixture code under `tests/`; it is never installed as a production plugin.
+
+use async_trait::async_trait;
+use example_fixture_contracts::MultiContract;
+use north_extension_api::{Extension, ExtensionContext, ExtensionError};
+use std::fmt::Write as _;
+
+struct Reader;
+
+async fn report(directory: &std::path::Path, context: &mut ExtensionContext<'_>) {
+    let mut out = String::new();
+    let single = context
+        .require::<MultiContract>()
+        .map(|_| "unexpected".to_owned())
+        .map_err(|error| format!("{error:?}"));
+    let _ = writeln!(out, "single={single:?}");
+    let all = context
+        .require_all_with_origin::<MultiContract>()
+        .map(|services| {
+            let mut lines: Vec<String> = services
+                .iter()
+                .map(|service| format!("{}:{}", service.provider, service.service.label()))
+                .collect();
+            lines.sort();
+            lines.join(",")
+        })
+        .map_err(|error| format!("{error:?}"));
+    let _ = writeln!(out, "all={all:?}");
+    let _ = std::fs::write(directory.join("result.txt"), out);
+}
+
+#[async_trait]
+impl Extension for Reader {
+    async fn initialize(
+        &mut self,
+        context: &mut ExtensionContext<'_>,
+    ) -> Result<(), ExtensionError> {
+        let directory = context.directory().root().to_path_buf();
+        report(&directory, context).await;
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) -> Result<(), ExtensionError> {
+        Ok(())
+    }
+}
+
+/// Fixed conventional factory for this package.
+pub fn extension() -> Box<dyn Extension> {
+    Box::new(Reader)
+}

@@ -1,0 +1,33 @@
+//! Fixture-owned contracts shared by the inference test extensions.
+
+use north_extension_api::ServiceContract;
+
+/// Marker published by the probe so a later extension can depend on it.
+pub trait Marker: Send + Sync {
+    /// Returns a stable marker value.
+    fn value(&self) -> u64;
+}
+
+/// Marker contract.
+pub struct MarkerContract;
+
+impl ServiceContract for MarkerContract {
+    type Service = dyn Marker;
+    const ID: &'static str = "example.probe.marker";
+    const VERSION: &'static str = "0.1.0";
+}
+
+/// One contribution of a multi-provider contract.
+pub trait Multi: Send + Sync {
+    /// Returns the contributor label.
+    fn label(&self) -> &str;
+}
+
+/// Multi-provider contract.
+pub struct MultiContract;
+
+impl ServiceContract for MultiContract {
+    type Service = dyn Multi;
+    const ID: &'static str = "example.multi";
+    const VERSION: &'static str = "0.1.0";
+}

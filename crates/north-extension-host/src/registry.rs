@@ -9,7 +9,8 @@ use north_extension_api::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::access::{ErasedService, InitAccess};
+use crate::access::{ErasedService, InitAccess, OriginKey};
+use crate::host_services::{HostServiceSet, HostServiceSource};
 use crate::source::ResolvedGitOrigin;
 
 /// One validated registration ready for composition.
@@ -94,7 +95,9 @@ impl RunningExtensions {
                 });
             }
             self.services.retain(|_, entries| {
-                entries.retain(|entry| entry.provider != id);
+                entries.retain(
+                    |entry| !matches!(&entry.origin, OriginKey::Extension(owner) if owner == &id),
+                );
                 !entries.is_empty()
             });
         }
@@ -182,6 +185,8 @@ async fn initialize_one(
     registration: &Registration,
     root: &InstanceRoot,
     visible: &BTreeMap<ServiceId, Vec<ErasedService>>,
+    host: &HostServiceSet,
+    reserved: &BTreeSet<ServiceId>,
     id: &ExtensionId,
 ) -> InitOutcome {
     let dir = root.ensure_extension_dir(id).map_err(|_| {
@@ -206,6 +211,8 @@ async fn initialize_one(
     let mut access = InitAccess {
         manifest: registration.manifest(),
         visible,
+        host: &host.entries,
+        reserved,
         staged: Vec::new(),
     };
     let init_result = {
@@ -252,10 +259,12 @@ async fn initialize_one(
 pub async fn initialize_all(
     registrations: Vec<Registration>,
     root: &InstanceRoot,
+    host: &dyn HostServiceSource,
 ) -> Result<RunningExtensions, HostError> {
     let manifests: Vec<ExtensionManifest> =
         registrations.iter().map(|r| r.manifest().clone()).collect();
-    let order = validate_and_order(&manifests)?;
+    let reserved = host.provided();
+    let order = validate_and_order(&manifests, &reserved)?;
     let mut by_id: BTreeMap<ExtensionId, Registration> = BTreeMap::new();
     for registration in registrations {
         by_id.insert(registration.manifest.id().clone(), registration);
@@ -270,7 +279,8 @@ pub async fn initialize_all(
         let registration = by_id
             .get(id)
             .ok_or_else(|| HostError::Graph(crate::error::GraphError::Cycle(id.clone())))?;
-        match initialize_one(registration, root, &visible, id).await {
+        let host_set = host.services_for(id)?;
+        match initialize_one(registration, root, &visible, &host_set, &reserved, id).await {
             Ok((instance, staged)) => {
                 for (service, erased) in staged {
                     visible.entry(service).or_default().push(erased);

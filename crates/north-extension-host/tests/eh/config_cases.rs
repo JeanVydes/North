@@ -15,6 +15,7 @@ fn options() -> R<SyncOptions> {
         north_source: RepositoryUrl::new("https://github.com/JeanVydes/North")?,
         features: Vec::new(),
         profile: BuildProfile::Dev,
+        reserved_services: std::collections::BTreeSet::new(),
     })
 }
 

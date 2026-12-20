@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/north-runtime", "crates/north-daemon", "crates/north-cli", "crates/north-store-memory", "crates/north-store-sql", "crates/north-selection", "crates/north-extension-api", "crates/north-extension-host"]
+members = ["crates/north-runtime", "crates/north-daemon", "crates/north-cli", "crates/north-store-memory", "crates/north-store-sql", "crates/north-selection", "crates/north-extension-api", "crates/north-extension-host", "crates/north-inference-api"]
 resolver = "3"
 
 [workspace.package]
@@ -13,6 +13,7 @@ north-runtime = { path = "crates/north-runtime", version = "=0.1.0" }
 north-selection = { path = "crates/north-selection", version = "=0.1.0" }
 north-extension-api = { path = "crates/north-extension-api", version = "=0.1.0" }
 north-extension-host = { path = "crates/north-extension-host", version = "=0.1.0" }
+north-inference-api = { path = "crates/north-inference-api", version = "=0.1.0" }
 async-trait = "0.1"
 semver = { version = "1", features = ["serde"] }
 norte = { git = "https://github.com/JeanVydes/Norte", rev = "e9a9aebf177cfa7b9b7362bec2ae09851ef3a54d", version = "=0.1.0", default-features = false, features = ["openai"] }

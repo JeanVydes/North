@@ -1,7 +1,8 @@
 //! Initialization-only erased service access behind the registry boundary.
 
 use north_extension_api::{
-    CompositionAccess, CompositionError, ExtensionId, ExtensionManifest, ResolveMode, ServiceId,
+    CompositionAccess, CompositionError, ExtensionId, ExtensionManifest, ResolveMode,
+    ResolvedService, ServiceId, ServiceOrigin,
 };
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
@@ -11,16 +12,41 @@ type ErasedValue = Arc<dyn Any + Send + Sync>;
 
 #[derive(Clone)]
 pub(super) struct ErasedService {
-    pub(super) provider: ExtensionId,
+    pub(super) origin: OriginKey,
     pub(super) version: semver::Version,
     pub(super) contract_type: TypeId,
     pub(super) service_type: TypeId,
     pub(super) value: ErasedValue,
 }
 
+/// Registry-local origin, converted to the public origin at the boundary.
+#[derive(Clone)]
+pub(super) enum OriginKey {
+    Extension(ExtensionId),
+    Host,
+}
+
+impl OriginKey {
+    fn public(&self) -> ServiceOrigin {
+        match self {
+            Self::Extension(id) => ServiceOrigin::Extension(id.clone()),
+            Self::Host => ServiceOrigin::Host,
+        }
+    }
+
+    fn sort_key(&self) -> &str {
+        match self {
+            Self::Extension(id) => id.as_str(),
+            Self::Host => "",
+        }
+    }
+}
+
 pub(super) struct InitAccess<'a> {
     pub(super) manifest: &'a ExtensionManifest,
     pub(super) visible: &'a BTreeMap<ServiceId, Vec<ErasedService>>,
+    pub(super) host: &'a BTreeMap<ServiceId, Vec<ErasedService>>,
+    pub(super) reserved: &'a std::collections::BTreeSet<ServiceId>,
     pub(super) staged: Vec<(ServiceId, ErasedService)>,
 }
 
@@ -33,6 +59,9 @@ impl CompositionAccess for InitAccess<'_> {
         version: &str,
         value: ErasedValue,
     ) -> Result<(), CompositionError> {
+        if self.reserved.contains(service) {
+            return Err(CompositionError::ReservedService(service.clone()));
+        }
         let Some(provided) = self.manifest.provides().get(service) else {
             return Err(CompositionError::UndeclaredPublication(service.clone()));
         };
@@ -47,7 +76,7 @@ impl CompositionAccess for InitAccess<'_> {
         self.staged.push((
             service.clone(),
             ErasedService {
-                provider: self.manifest.id().clone(),
+                origin: OriginKey::Extension(self.manifest.id().clone()),
                 version: provided.version().clone(),
                 contract_type,
                 service_type,
@@ -63,17 +92,25 @@ impl CompositionAccess for InitAccess<'_> {
         contract_type: TypeId,
         service_type: TypeId,
         mode: ResolveMode,
-    ) -> Result<Vec<ErasedValue>, CompositionError> {
+    ) -> Result<Vec<ResolvedService>, CompositionError> {
         let Some(required) = self.manifest.requires().get(service) else {
             return Err(CompositionError::UndeclaredDependency(service.clone()));
         };
-        let candidates = compatible(self.visible, service, required.version_requirement());
+        let host: Vec<&ErasedService> = self
+            .host
+            .get(service)
+            .map(|entries| entries.iter().collect())
+            .unwrap_or_default();
+        let mut candidates = compatible(self.visible, service, required.version_requirement());
+        candidates.extend(host);
+        candidates.sort_by(|a, b| a.origin.sort_key().cmp(b.origin.sort_key()));
+        let cardinality = required.cardinality();
         match mode {
             ResolveMode::Single => {
-                if !required.cardinality().permits_multiple() && candidates.len() > 1 {
+                if !cardinality.permits_multiple() && candidates.len() > 1 {
                     return Err(CompositionError::AmbiguousService(service.clone()));
                 }
-                if required.cardinality().permits_multiple() {
+                if cardinality.permits_multiple() {
                     // require asks for one value; multi-provider declarations
                     // must use require_all instead of an arbitrary choice.
                     return Err(CompositionError::CardinalityMisuse(service.clone()));
@@ -81,21 +118,18 @@ impl CompositionAccess for InitAccess<'_> {
                 checked_values(candidates, service, contract_type, service_type)
             }
             ResolveMode::Optional => {
-                if required.cardinality().permits_multiple() {
+                if cardinality.permits_multiple() {
                     return Err(CompositionError::CardinalityMisuse(service.clone()));
                 }
                 if candidates.is_empty()
-                    && matches!(
-                        required.cardinality(),
-                        north_extension_api::Cardinality::ExactlyOne
-                    )
+                    && matches!(cardinality, north_extension_api::Cardinality::ExactlyOne)
                 {
                     return Err(CompositionError::MissingService(service.clone()));
                 }
                 checked_values(candidates, service, contract_type, service_type)
             }
             ResolveMode::All => {
-                if !required.cardinality().permits_multiple() {
+                if !cardinality.permits_multiple() {
                     return Err(CompositionError::CardinalityMisuse(service.clone()));
                 }
                 checked_values(candidates, service, contract_type, service_type)
@@ -109,7 +143,7 @@ fn compatible<'a>(
     service: &ServiceId,
     requirement: &semver::VersionReq,
 ) -> Vec<&'a ErasedService> {
-    let mut found: Vec<&ErasedService> = visible
+    visible
         .get(service)
         .map(|entries| {
             entries
@@ -117,9 +151,7 @@ fn compatible<'a>(
                 .filter(|entry| requirement.matches(&entry.version))
                 .collect()
         })
-        .unwrap_or_default();
-    found.sort_by(|a, b| a.provider.cmp(&b.provider));
-    found
+        .unwrap_or_default()
 }
 
 fn checked_values(
@@ -127,13 +159,16 @@ fn checked_values(
     service: &ServiceId,
     contract_type: TypeId,
     service_type: TypeId,
-) -> Result<Vec<ErasedValue>, CompositionError> {
+) -> Result<Vec<ResolvedService>, CompositionError> {
     let mut out = Vec::with_capacity(candidates.len());
     for candidate in candidates {
         if candidate.contract_type != contract_type || candidate.service_type != service_type {
             return Err(CompositionError::ContractTypeMismatch(service.clone()));
         }
-        out.push(candidate.value.clone());
+        out.push(ResolvedService::new(
+            candidate.origin.public(),
+            candidate.value.clone(),
+        ));
     }
     Ok(out)
 }

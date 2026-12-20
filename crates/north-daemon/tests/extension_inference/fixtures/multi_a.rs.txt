@@ -1,0 +1,36 @@
+//! One multi-provider contributor.
+//!
+//! Fixture code under `tests/`; it is never installed as a production plugin.
+
+use async_trait::async_trait;
+use example_fixture_contracts::{Multi, MultiContract};
+use north_extension_api::{Extension, ExtensionContext, ExtensionError};
+use std::sync::Arc;
+
+struct Contributor;
+
+impl Multi for Contributor {
+    fn label(&self) -> &str {
+        "multi-a"
+    }
+}
+
+#[async_trait]
+impl Extension for Contributor {
+    async fn initialize(
+        &mut self,
+        context: &mut ExtensionContext<'_>,
+    ) -> Result<(), ExtensionError> {
+        context.publish::<MultiContract>(Arc::new(Contributor))?;
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) -> Result<(), ExtensionError> {
+        Ok(())
+    }
+}
+
+/// Fixed conventional factory for this package.
+pub fn extension() -> Box<dyn Extension> {
+    Box::new(Contributor)
+}

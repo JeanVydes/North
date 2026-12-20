@@ -35,7 +35,12 @@ async fn eh11_eh16_same_instance_order_and_reverse_shutdown() -> R {
             observer_factory,
         )?,
     ];
-    let running = north_extension_host::initialize_all(registrations, &root).await?;
+    let running = north_extension_host::initialize_all(
+        registrations,
+        &root,
+        &north_extension_host::NoHostServices,
+    )
+    .await?;
     assert_eq!(
         read(
             &root
@@ -89,7 +94,12 @@ async fn eh10_multi_provider_order_is_deterministic() -> R {
             multi_factory,
         )?,
     ];
-    let running = north_extension_host::initialize_all(registrations, &root).await?;
+    let running = north_extension_host::initialize_all(
+        registrations,
+        &root,
+        &north_extension_host::NoHostServices,
+    )
+    .await?;
     assert_eq!(
         read(
             &root
@@ -118,7 +128,13 @@ async fn eh12_contract_type_mismatch_is_rejected() -> R {
             mismatch_factory,
         )?,
     ];
-    let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
+    let Err(error) = north_extension_host::initialize_all(
+        registrations,
+        &root,
+        &north_extension_host::NoHostServices,
+    )
+    .await
+    else {
         return Err("mismatch must fail".into());
     };
     assert!(
@@ -137,7 +153,13 @@ async fn eh13_undeclared_publication_is_rejected() -> R {
         manifest("test.rogue", &[], &[])?,
         rogue_factory,
     )?];
-    let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
+    let Err(error) = north_extension_host::initialize_all(
+        registrations,
+        &root,
+        &north_extension_host::NoHostServices,
+    )
+    .await
+    else {
         return Err("undeclared publication must fail".into());
     };
     assert!(
@@ -156,7 +178,13 @@ async fn eh14_missing_publication_is_rejected() -> R {
         provider_manifest("test.silent")?,
         silent_factory,
     )?];
-    let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
+    let Err(error) = north_extension_host::initialize_all(
+        registrations,
+        &root,
+        &north_extension_host::NoHostServices,
+    )
+    .await
+    else {
         return Err("missing publication must fail".into());
     };
     assert!(
@@ -187,7 +215,13 @@ async fn eh15_initialization_failure_cleans_up_in_order() -> R {
             failing_factory,
         )?,
     ];
-    let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
+    let Err(error) = north_extension_host::initialize_all(
+        registrations,
+        &root,
+        &north_extension_host::NoHostServices,
+    )
+    .await
+    else {
         return Err("failure must abort composition".into());
     };
     assert!(
@@ -231,7 +265,13 @@ async fn eh13_undeclared_dependency_is_rejected() -> R {
         registration(provider_manifest("test.alpha")?, alpha_factory)?,
         registration(manifest("test.greedy", &[], &[])?, greedy_factory)?,
     ];
-    let Err(error) = north_extension_host::initialize_all(registrations, &root).await else {
+    let Err(error) = north_extension_host::initialize_all(
+        registrations,
+        &root,
+        &north_extension_host::NoHostServices,
+    )
+    .await
+    else {
         return Err("undeclared dependency must fail".into());
     };
     assert!(

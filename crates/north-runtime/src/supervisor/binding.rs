@@ -33,6 +33,12 @@ impl BoundModel {
         &self.reference
     }
 
+    /// Effective generation capabilities of the authorized binding.
+    #[must_use]
+    pub fn capabilities(&self) -> &norte_core::GenerationCapabilities {
+        self.port.capabilities()
+    }
+
     /// Continuity adapter contained in the authorized model binding.
     ///
     /// This accessor exposes only replay policy. It does not expose the model
