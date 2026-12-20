@@ -17,6 +17,9 @@ path = "src/main.rs"
 async-trait = "0.1"
 north-runtime.workspace = true
 north-selection.workspace = true
+north-extension-api.workspace = true
+north-extension-host.workspace = true
+semver.workspace = true
 north-store-memory = { path = "../north-store-memory", version = "=0.1.0" }
 norte.workspace = true
 icr.workspace = true

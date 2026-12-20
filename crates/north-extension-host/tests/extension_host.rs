@@ -1,0 +1,22 @@
+//! Stage A acceptance suite for the native extension host (EH-01..EH-30).
+//!
+//! Cases run the real host registry, real Git sources, the generated Cargo
+//! composition, the real daemon process and real process signals. Fixture
+//! provider contact is a synthetic local service; no live provider is called.
+
+#[path = "eh/config_cases.rs"]
+mod config_cases;
+#[path = "eh/end_to_end.rs"]
+mod end_to_end;
+#[path = "eh/graph_cases.rs"]
+mod graph_cases;
+#[path = "eh/process.rs"]
+mod process;
+#[path = "eh/registry_cases.rs"]
+mod registry_cases;
+#[path = "eh/registry_extras.rs"]
+mod registry_extras;
+#[path = "eh/registry_types.rs"]
+mod registry_types;
+#[path = "eh/support.rs"]
+mod support;

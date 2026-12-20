@@ -15,7 +15,7 @@ RAEP_REV = "5c42b87a85cf28968bc4d3cbe611d9690a373d70"
 ICR_REV = "50eb304147ee9cbc47db578ea43c54fbcdc3d8dc"
 RAEP_SOURCE = f"git+https://github.com/JeanVydes/RAEP?rev={RAEP_REV}#{RAEP_REV}"
 ICR_SOURCE = f"git+https://github.com/JeanVydes/ICR?rev={ICR_REV}#{ICR_REV}"
-REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon", "north-store-memory", "north-store-sql", "north-selection"}
+REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon", "north-store-memory", "north-store-sql", "north-selection", "north-extension-api", "north-extension-host"}
 LINUX = 'cfg(target_os = "linux")'
 
 
@@ -49,7 +49,8 @@ def check(graph, stock_sqlite=True):
     for member, required in {
         "north-cli": {"raep-client", "raep-net", "north-selection"},
         "north-runtime": {"norte-core"},
-        "north-daemon": {"icr", "norte", "raep-http", "raep-server", "north-selection"},
+        "north-daemon": {"icr", "norte", "raep-http", "raep-server", "north-selection", "north-extension-api", "north-extension-host"},
+        "north-extension-host": {"north-extension-api"},
     }.items():
         node = nodes.get(members.get(member), {})
         linked = {
@@ -169,7 +170,7 @@ def check(graph, stock_sqlite=True):
             ):
                 errors.append(f"Concrete dependency reached Memory: {name}")
     cli = closure(members.get("north-cli"))
-    for forbidden in {"north-runtime", "north-daemon", "raep-server", "raep-http", "icr", "rusqlite"}:
+    for forbidden in {"north-runtime", "north-daemon", "north-extension-api", "north-extension-host", "raep-server", "raep-http", "icr", "rusqlite"}:
         if forbidden in cli:
             errors.append(f"Communication closure reached {forbidden}")
     for name in sorted(set(cli)):
@@ -177,6 +178,17 @@ def check(graph, stock_sqlite=True):
             errors.append(f"Concrete storage reached CLI: {name}")
     if any(name == "norte" or name.startswith("norte-") for name in cli):
         errors.append("CLI directly or transitively links SDK")
+    api = closure(members.get("north-extension-api"))
+    for forbidden in {"north-runtime", "north-daemon", "north-extension-host", "north-cli", "icr", "raep-types", "raep-client", "raep-server"}:
+        if forbidden in api:
+            errors.append(f"Extension API closure reached {forbidden}")
+    host = closure(members.get("north-extension-host"))
+    for forbidden in {"north-daemon", "north-runtime", "north-cli", "icr"}:
+        if forbidden in host:
+            errors.append(f"Extension host closure reached {forbidden}")
+    daemon_closure = closure(daemon, include_dev=False)
+    if any(name.startswith("north-conversations") for name in daemon_closure):
+        errors.append("Stock daemon links a concrete NorthExtensions package")
     return errors
 
 

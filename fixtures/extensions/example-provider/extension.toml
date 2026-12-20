@@ -1,0 +1,12 @@
+[extension]
+id = "example.provider"
+name = "Example Provider"
+version = "0.1.0"
+description = "Channel-backed example service provider"
+license = "MIT"
+
+[compatibility]
+extension_api = "0.1.0"
+
+[provides."example.service"]
+version = "0.1.0"

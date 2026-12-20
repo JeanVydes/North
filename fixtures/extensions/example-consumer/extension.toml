@@ -1,0 +1,13 @@
+[extension]
+id = "example.consumer"
+name = "Example Consumer"
+version = "0.1.0"
+description = "Consumes the example service exactly once"
+license = "MIT"
+
+[compatibility]
+extension_api = "0.1.0"
+
+[requires."example.service"]
+version = "0.1.0"
+cardinality = "exactly-one"

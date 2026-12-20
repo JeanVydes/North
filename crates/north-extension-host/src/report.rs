@@ -1,0 +1,167 @@
+//! Extension listing and graph reporting from locked state.
+
+use crate::commands::CANONICAL_NORTH_SOURCE;
+use crate::config::Activation;
+use crate::error::HostError;
+use crate::layout::InstanceRoot;
+use crate::lockfile;
+use crate::source::RepositoryUrl;
+use north_extension_api::{ExtensionId, ServiceId};
+use semver::VersionReq;
+use std::fmt::Write as _;
+use std::path::Path;
+use std::str::FromStr;
+
+/// One configured extension as reported by `list`.
+#[derive(Clone, Debug)]
+pub struct ListEntry {
+    /// Local alias.
+    pub alias: north_extension_api::ExtensionAlias,
+    /// Activation state.
+    pub activation: Activation,
+    /// Canonical identity when synchronization resolved it.
+    pub identity: Option<ExtensionId>,
+    /// Resolved revision text when synchronization resolved it.
+    pub revision: Option<String>,
+    /// Declared source description.
+    pub source: String,
+}
+
+/// Lists configured extensions without initializing any of them.
+///
+/// # Errors
+/// Returns an error when the documented preconditions are not met.
+pub fn list(config_path: &Path) -> Result<Vec<ListEntry>, HostError> {
+    let config = crate::config::load(config_path)?;
+    let root = InstanceRoot::for_config(config_path)?;
+    let lock = lockfile::load_optional(&root.lockfile())?;
+    let mut entries = Vec::with_capacity(config.declarations().len());
+    for declaration in config.declarations() {
+        let locked = lock.as_ref().and_then(|lock| {
+            lock.extensions()
+                .iter()
+                .find(|item| item.alias() == declaration.alias())
+        });
+        let source = match declaration.source() {
+            crate::config::ExtensionSource::Git(git) => format!(
+                "git {}@{} package {}",
+                git.repository(),
+                git.revision(),
+                git.package()
+            ),
+            crate::config::ExtensionSource::Registry(registry) => {
+                format!("registry {}", registry.name())
+            }
+        };
+        entries.push(ListEntry {
+            alias: declaration.alias().clone(),
+            activation: declaration.activation(),
+            identity: locked.map(|item| item.identity().clone()),
+            revision: locked.map(|item| item.origin().revision().as_str().to_owned()),
+            source,
+        });
+    }
+    Ok(entries)
+}
+
+/// Renders list entries as stable tab-separated lines.
+#[must_use]
+pub fn render_list(entries: &[ListEntry]) -> String {
+    let mut out = String::new();
+    for entry in entries {
+        let activation = match entry.activation {
+            Activation::Enabled => "enabled",
+            Activation::Disabled => "disabled",
+        };
+        let identity = entry
+            .identity
+            .as_ref()
+            .map_or("unresolved", |id| id.as_str());
+        let revision = entry.revision.as_deref().unwrap_or("-");
+        let _ = writeln!(
+            out,
+            "{}\t{activation}\t{identity}\t{revision}\t{}",
+            entry.alias, entry.source
+        );
+    }
+    out
+}
+
+/// One resolved dependency edge.
+#[derive(Clone, Debug)]
+pub struct GraphEdge {
+    /// Providing extension.
+    pub provider: ExtensionId,
+    /// Requiring extension.
+    pub consumer: ExtensionId,
+    /// Service identity.
+    pub service: ServiceId,
+    /// Declared cardinality.
+    pub cardinality: north_extension_api::Cardinality,
+}
+
+/// Reports resolved dependency edges from the lockfile.
+///
+/// # Errors
+/// Returns an error when the documented preconditions are not met.
+pub fn graph(config_path: &Path) -> Result<Vec<GraphEdge>, HostError> {
+    let root = InstanceRoot::for_config(config_path)?;
+    let lock = lockfile::load_optional(&root.lockfile())?.ok_or(crate::error::HostError::Lock(
+        crate::error::LockError::Missing,
+    ))?;
+    let mut edges = Vec::new();
+    for consumer in lock.extensions() {
+        for required in consumer.requires() {
+            let requirement = VersionReq::parse(required.version())
+                .map_err(|_| HostError::Lock(crate::error::LockError::Format))?;
+            for provider in lock.extensions() {
+                for provided in provider.provides() {
+                    if provided.id() == required.id() && requirement.matches(provided.version()) {
+                        edges.push(GraphEdge {
+                            provider: provider.identity().clone(),
+                            consumer: consumer.identity().clone(),
+                            service: required.id().clone(),
+                            cardinality: required.cardinality(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    edges.sort_by(|a, b| {
+        a.provider
+            .cmp(&b.provider)
+            .then_with(|| a.consumer.cmp(&b.consumer))
+            .then_with(|| a.service.cmp(&b.service))
+    });
+    Ok(edges)
+}
+
+/// Renders graph edges as stable tab-separated lines.
+#[must_use]
+pub fn render_graph(edges: &[GraphEdge]) -> String {
+    let mut out = String::new();
+    for edge in edges {
+        let cardinality = match edge.cardinality {
+            north_extension_api::Cardinality::ExactlyOne => "exactly-one",
+            north_extension_api::Cardinality::ZeroOrOne => "zero-or-one",
+            north_extension_api::Cardinality::OneOrMore => "one-or-more",
+            north_extension_api::Cardinality::ZeroOrMore => "zero-or-more",
+        };
+        let _ = writeln!(
+            out,
+            "{}\t->\t{}\t{}\t{cardinality}",
+            edge.provider, edge.consumer, edge.service
+        );
+    }
+    out
+}
+
+/// Canonical North source URL used when none is selected.
+///
+/// # Errors
+/// Returns an error when the documented preconditions are not met.
+pub fn canonical_north_source() -> Result<RepositoryUrl, HostError> {
+    RepositoryUrl::from_str(CANONICAL_NORTH_SOURCE)
+        .map_err(|_| HostError::Source(crate::error::SourceError::InvalidUrl))
+}

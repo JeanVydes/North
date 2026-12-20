@@ -241,3 +241,23 @@ async fn run<C: Carrier>(
     let binding = create(client, &catalog, owned).await?;
     prompt::submit(client, &binding, text, selected, output).await
 }
+
+/// Forwards local extension administration to the sibling daemon process.
+pub(super) fn forward_extensions(
+    args: &[std::ffi::OsString],
+) -> Result<std::process::ExitCode, std::io::Error> {
+    let exe = std::env::current_exe()?;
+    let northd = exe
+        .parent()
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, "northd sibling not found")
+        })?
+        .join("northd");
+    let status = std::process::Command::new(&northd).args(args).status()?;
+    Ok(
+        match status.code().and_then(|code| u8::try_from(code).ok()) {
+            Some(code) => std::process::ExitCode::from(code),
+            None => std::process::ExitCode::FAILURE,
+        },
+    )
+}

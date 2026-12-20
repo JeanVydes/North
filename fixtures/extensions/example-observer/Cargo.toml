@@ -1,0 +1,11 @@
+[package]
+name = "example-observer"
+version = "0.1.0"
+edition = "2021"
+
+[workspace]
+
+[dependencies]
+example-provider = { path = "../example-provider" }
+north-extension-api = { path = "../../../crates/north-extension-api" }
+async-trait = "0.1"

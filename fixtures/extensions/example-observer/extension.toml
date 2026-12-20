@@ -1,0 +1,13 @@
+[extension]
+id = "example.observer"
+name = "Example Observer"
+version = "0.1.0"
+description = "Observes the same example service instance"
+license = "MIT"
+
+[compatibility]
+extension_api = "0.1.0"
+
+[requires."example.service"]
+version = "0.1.0"
+cardinality = "zero-or-one"

@@ -57,14 +57,25 @@ pub fn start() -> ExitCode {
     }
 }
 
-const USAGE: &str = "usage: northd --config <path> | northd --provision-sqlite <absolute-path>";
+const USAGE: &str = "usage: northd --config <path> | northd --provision-sqlite <absolute-path> | northd extensions <sync|list|graph> --config <path>";
 async fn entry() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = std::env::args_os().skip(1);
-    let (Some(flag), Some(path), None) = (args.next(), args.next(), args.next()) else {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(action) = admin::parse(&args)? {
+        let output = task::spawn_blocking(move || admin::run(action)).await??;
+        print!("{output}");
+        return Ok(());
+    }
+    let [flag, path] = args.as_slice() else {
         return Err(USAGE.into());
     };
     if flag == "--config" {
-        return serve(path.into()).await;
+        let path: PathBuf = path.into();
+        return match north_extension_host::artifact_for(&path)? {
+            north_extension_host::LauncherDecision::Stock => serve(path).await,
+            north_extension_host::LauncherDecision::Composed(artifact) => {
+                composed::exec(&artifact, &path)
+            }
+        };
     }
     if flag != "--provision-sqlite" {
         return Err(USAGE.into());
@@ -98,8 +109,16 @@ enum End<E> {
     Carrier(Result<io::Result<()>, task::JoinError>),
     Worker(Result<Result<(), SupervisionError<E>>, task::JoinError>),
 }
-async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
-    let shutdown = shutdown_signal()?;
+
+struct LoadedInstance {
+    runtime: RuntimeSettings,
+    protocol: raep_server::ServerConfig,
+    text: Option<wire::TextServices>,
+    #[cfg(feature = "stock-sqlite")]
+    database: Option<PathBuf>,
+}
+
+async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::error::Error>> {
     let Instance {
         runtime,
         protocol,
@@ -121,6 +140,29 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         _ => Err(ProviderError::Configuration),
     })
     .await??;
+    Ok(LoadedInstance {
+        runtime,
+        protocol,
+        text,
+        #[cfg(feature = "stock-sqlite")]
+        database,
+    })
+}
+
+async fn serve_loaded<F>(
+    loaded: LoadedInstance,
+    shutdown: F,
+) -> Result<(), Box<dyn std::error::Error>>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let LoadedInstance {
+        runtime,
+        protocol,
+        text,
+        #[cfg(feature = "stock-sqlite")]
+        database,
+    } = loaded;
     #[cfg(feature = "stock-sqlite")]
     if let Some(database) = database {
         north_store_sql::sqlite_open::run(database, move |store| {
@@ -143,10 +185,19 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+    let shutdown = shutdown_signal()?;
+    let loaded = load_instance(path).await?;
+    serve_loaded(loaded, shutdown).await
+}
+
 fn stock_operations() -> (OperationRegistry, fn(&ScopeCheck) -> bool) {
     (OperationRegistry::new(0, 16_384, 16_384), |_| false)
 }
 
+mod admin;
+mod composed;
 mod runner;
+pub use composed::{CompiledComposition, CompiledExtension, start_composed};
 pub use runner::run;
 use runner::{serve_bound, shutdown_signal};
