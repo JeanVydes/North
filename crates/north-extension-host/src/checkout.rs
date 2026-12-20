@@ -95,9 +95,25 @@ fn clone_fresh(origin: &ResolvedGitOrigin, cache_dir: &Path) -> Result<(), HostE
 /// Returns a typed host error when the exact revision cannot be checked out and verified.
 pub fn ensure_checkout(origin: &ResolvedGitOrigin, cache_dir: &Path) -> Result<(), HostError> {
     if cache_dir.join(".git").exists() && checkout_valid(origin, cache_dir) {
+        // A clean status still permits ignored leftovers; the managed cache
+        // must contain exactly the revision so no substituted file can
+        // influence Cargo's manifest reading.
+        git_text(cache_dir, &["clean", "-ffdxq"], "clean")?;
         return Ok(());
     }
     clone_fresh(origin, cache_dir)
+}
+
+/// Requires the working-tree manifest to be byte-identical to its committed
+/// blob at the validated revision.
+fn working_matches_blob(path: &Path, committed: &[u8]) -> Result<(), HostError> {
+    let working = crate::layout::read_bounded(path, crate::layout::MANIFEST_LIMIT)
+        .map_err(|_| HostError::Source(SourceError::ManifestNotTracked))?;
+    if working == committed {
+        Ok(())
+    } else {
+        Err(HostError::Source(SourceError::ManifestNotTracked))
+    }
 }
 
 /// Resolves the selected package and its manifest path in a checkout.
@@ -127,7 +143,8 @@ pub fn resolve_package(
         .map_err(|_| HostError::Source(SourceError::ManifestOutsideSource))?;
     // Both manifests must be tracked regular files at the exact revision
     // before their contents can influence selection.
-    tracked_regular_file(cache_dir, revision, relative)?;
+    let committed = tracked_regular_file(cache_dir, revision, relative)?;
+    working_matches_blob(&manifest_path, &committed)?;
     let metadata = crate::process::cargo_metadata(&manifest_path, true)?;
     let selected = select_package(&metadata, origin.package())?;
     let canonical_manifest = std::fs::canonicalize(&selected.manifest_path)
@@ -142,7 +159,8 @@ pub fn resolve_package(
     let cargo_relative = canonical_manifest
         .strip_prefix(&canonical_cache)
         .map_err(|_| HostError::Source(SourceError::ManifestOutsideSource))?;
-    tracked_regular_file(cache_dir, revision, cargo_relative)?;
+    let committed_cargo = tracked_regular_file(cache_dir, revision, cargo_relative)?;
+    working_matches_blob(&canonical_manifest, &committed_cargo)?;
     let extension_relative = package_dir
         .strip_prefix(&canonical_cache)
         .map_err(|_| HostError::Source(SourceError::ManifestOutsideSource))?

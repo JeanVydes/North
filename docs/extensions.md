@@ -258,8 +258,9 @@ and `extensions graph` refuses to present an outdated graph as current.
 Synchronization holds an exclusive operating-system file lock (released
 automatically on process exit, including SIGKILL), validates the graph,
 reads `Cargo.toml` and `extension.toml` only as tracked regular files from the
-exact requested Git revision (an ignored or locally substituted working-tree
-manifest never participates), generates the project from typed structures, compiles with Cargo `--locked`, verifies one
+exact requested Git revision, parses the committed blob bytes and requires the
+working-tree manifests to be byte-identical to them (an ignored, untracked or
+locally substituted manifest never participates), generates the project from typed structures, compiles with Cargo `--locked`, verifies one
 canonical identity per shared crate, publishes the artifact only after
 successful compilation and digest verification, and atomically replaces the
 lockfile. A failed synchronization preserves the previous artifact and

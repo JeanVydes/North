@@ -215,10 +215,9 @@ fn resolve_enabled(
         );
         let cache_dir = root.sources().join(origin.cache_key());
         let package = crate::source::resolve_package(&origin, &cache_dir)?;
-        let manifest_path = package.package_dir.join("extension.toml");
-        let manifest_bytes =
-            crate::layout::read_bounded(&manifest_path, crate::layout::MANIFEST_LIMIT)
-                .map_err(|_| HostError::Manifest(ManifestError::Io))?;
+        // These are the exact committed blob bytes verified at the requested
+        // revision; the working tree is never consulted again.
+        let manifest_bytes = package.extension_manifest;
         let manifest = crate::manifest::parse(&manifest_bytes)?;
         if *manifest.identity().version() != package.version {
             return Err(HostError::Manifest(ManifestError::VersionMismatch));

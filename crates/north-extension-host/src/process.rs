@@ -7,6 +7,15 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+fn terminate_group(pid: u32) -> bool {
+    use rustix::process::{Pid, Signal};
+    match i32::try_from(pid).ok().and_then(Pid::from_raw) {
+        Some(group) => rustix::process::kill_process_group(group, Signal::KILL).is_ok(),
+        None => false,
+    }
+}
+
 /// Bounded output captured from one external command.
 #[derive(Clone, Debug)]
 pub struct CommandOutput {
@@ -99,6 +108,11 @@ pub fn run_command(
             Ok(None) => {
                 let expired = deadline.is_some_and(|limit| Instant::now() >= limit);
                 if expired {
+                    // The child leads its own group: terminate the whole
+                    // administrative subprocess tree, then settle readers
+                    // within the bound.
+                    #[cfg(unix)]
+                    let _ = terminate_group(child.id());
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = collect(&receiver, 2);
@@ -119,6 +133,10 @@ pub fn run_command(
     // they are never joined indefinitely.
     drop(stdout_worker);
     drop(stderr_worker);
+    if collected.len() < 2 {
+        // Incomplete collection is an explicit failure, never empty success.
+        return Err(HostError::Source(SourceError::CommandFailed("output")));
+    }
     let stdout = collected
         .iter()
         .find(|(stream, _, _)| *stream == Stream::Out)
