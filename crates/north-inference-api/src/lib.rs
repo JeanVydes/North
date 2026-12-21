@@ -17,6 +17,7 @@ pub use catalog::{ModelCatalog, ModelCatalogContract, ModelSelection};
 pub use continuity::{ContinuityProof, EvidenceError, InferenceResult, MessageProof};
 pub use error::{InferenceError, SelectionError};
 pub use inference::{InferenceContract, InferenceRequest, InferenceService};
+pub use north_runtime::ExecutionId;
 pub use stream::{InferenceFailure, InferenceStream};
 
 /// One host-owned service declaration: identity and semantic version.
