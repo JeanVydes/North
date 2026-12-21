@@ -97,7 +97,6 @@ pub(super) async fn serve_bound<
     } = settings;
     let provenance = crate::inference::provenance::Provenance::open(
         input.extensions.as_ref().map(|setup| setup.root.root()),
-        &bearer,
     )?;
     let listener = TcpListener::bind(listen).await?;
     let address = listener.local_addr()?;

@@ -1457,9 +1457,11 @@ dependencies = [
  "async-trait",
  "axum",
  "futures-util",
+ "getrandom 0.3.4",
  "hmac 0.12.1",
  "icr",
  "jiff",
+ "libc",
  "norte",
  "norte-core",
  "north-extension-api",
@@ -1529,6 +1531,7 @@ dependencies = [
  "north-extension-api",
  "north-runtime",
  "north-selection",
+ "serde",
  "thiserror",
 ]
 

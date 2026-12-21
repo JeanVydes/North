@@ -4,7 +4,6 @@
     reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
 )]
 
-use crate::inference::mapping::request_tokens;
 use norte_core::ModelRequest;
 use north_inference_api::InferenceError;
 
@@ -21,7 +20,6 @@ pub(super) fn bounded(request: &ModelRequest) -> Result<(), InferenceError> {
     const MAX_DEPTH: u8 = 64;
     const MAX_TEXT_BYTES: usize = 8 * 1024 * 1024;
     const MAX_TOOL_SCHEMA_BYTES: usize = 4 * 1024 * 1024;
-    const MAX_CONTINUITY_TOKENS: usize = 256;
 
     if request.messages.len() > MAX_MESSAGES
         || request.tools.len() > MAX_TOOLS
@@ -52,11 +50,6 @@ pub(super) fn bounded(request: &ModelRequest) -> Result<(), InferenceError> {
         if !json_within(&tool.parameters, &mut schema_budget, 0) {
             return Err(InferenceError::InvalidRequest);
         }
-    }
-    if request_tokens(request, MAX_CONTINUITY_TOKENS.saturating_add(1)).len()
-        > MAX_CONTINUITY_TOKENS
-    {
-        return Err(InferenceError::InvalidRequest);
     }
     Ok(())
 }

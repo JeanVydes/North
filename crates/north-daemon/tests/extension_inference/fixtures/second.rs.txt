@@ -51,12 +51,13 @@ async fn settle(
         match inference
             .infer(InferenceRequest {
                 binding: alias("secondary"),
+                continuity: Vec::new(),
                 request: native,
             })
             .await
         {
             Err(InferenceError::NotReady) => tokio::time::sleep(Duration::from_millis(20)).await,
-            Ok((_, accumulated)) => return Ok(text(&accumulated)),
+            Ok(result) => return Ok(text(&result.accumulated)),
             Err(error) => return Err(format!("{error:?}")),
         }
     }
@@ -84,6 +85,7 @@ async fn work(
     let unauthorized = inference
         .infer(InferenceRequest {
             binding: alias("primary"),
+            continuity: Vec::new(),
             request: ModelRequest::new(
                 catalog
                     .resolve(&ModelSelection::Binding(alias("secondary")))
@@ -93,7 +95,7 @@ async fn work(
             ),
         })
         .await
-        .map(|(_, value)| text(&value))
+        .map(|result| text(&result.accumulated))
         .map_err(|error| format!("{error:?}"));
     let _ = writeln!(out, "primary={unauthorized:?}");
     let settled = settle(&*inference, &*catalog).await;
@@ -112,12 +114,14 @@ async fn work(
         match inference
             .infer(InferenceRequest {
                 binding: alias("secondary"),
+                continuity: Vec::new(),
                 request: native,
             })
             .await
         {
             Err(InferenceError::NotReady) => tokio::time::sleep(Duration::from_millis(20)).await,
-            Ok((_, accumulated)) => {
+            Ok(result) => {
+                let accumulated = result.accumulated;
                 let _ = writeln!(out, "concurrent={:?}", text(&accumulated));
                 break;
             }

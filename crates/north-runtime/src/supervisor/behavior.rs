@@ -67,7 +67,7 @@ where
     F: Future<Output = R> + Send + 'static,
     R: Send + 'static,
 {
-    admit(supervisor, owner, request, bind, false).await
+    admit(supervisor, owner, request, bind, CancellationPolicy::Drop).await
 }
 
 /// Admit a behavior whose future must settle after cancellation.
@@ -92,7 +92,12 @@ where
     F: Future<Output = R> + Send + 'static,
     R: Send + 'static,
 {
-    admit(supervisor, owner, request, bind, true).await
+    admit(supervisor, owner, request, bind, CancellationPolicy::Settle).await
+}
+
+enum CancellationPolicy {
+    Drop,
+    Settle,
 }
 
 async fn admit<S, B, F, E, R>(
@@ -100,7 +105,7 @@ async fn admit<S, B, F, E, R>(
     owner: &Owner,
     request: impl Into<BehaviorRequest<R>>,
     bind: B,
-    settle_on_cancel: bool,
+    cancellation: CancellationPolicy,
 ) -> Supervised<(Admission, Option<oneshot::Receiver<R>>), S::Error>
 where
     S: Store + Send + Sync + 'static,
@@ -170,8 +175,9 @@ where
             let value = tokio::select! {
                 biased;
                 () = token.cancelled() => {
-                    if settle_on_cancel {
-                        drop(future.await);
+                    match cancellation {
+                        CancellationPolicy::Drop => {}
+                        CancellationPolicy::Settle => drop(future.await),
                     }
                     return (Terminal::Outcome(Outcome::Indeterminate), None);
                 }

@@ -7,6 +7,7 @@ mod host;
 mod mapping;
 pub(crate) mod provenance;
 mod service;
+mod signing_key;
 
 pub(crate) use activation::Activation;
 pub(crate) use host::{InferenceLifetime, InferenceServices, reserved_declarations};

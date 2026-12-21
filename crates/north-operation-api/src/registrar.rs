@@ -1,49 +1,161 @@
-//! The bounded registration surface handed to one operation source.
+//! Host-owned adapters for bounded read-only and supervised operations.
 
-use crate::{Behavior, OperationError};
-use raep_ports::OperationHandler;
+use crate::{Behavior, InvocationView, OperationError};
+use raep_ports::{InvocationContext, OperationHandler, OperationSpec, RuntimeFuture};
 use raep_server::OperationRegistry;
+use raep_types::{InvocationOutcome, ResourceRef, SideEffect};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 
-/// Host-authorized registration handle passed to one operation source.
-///
-/// The handle exposes typed registration and a bounded behavior capability.
-/// It never exposes the registry, its installed contracts or the runtime
-/// supervisor behind admission.
+/// Typed cooperative work whose lifecycle is owned by the host.
+pub trait SupervisedWork: OperationSpec + Send + Sync {
+    /// Executes only after admission, with the authorized invocation and stop signal.
+    fn execute(
+        &self,
+        invocation: InvocationView,
+        cancellation: CancellationToken,
+        input: Self::Input,
+    ) -> RuntimeFuture<'_, InvocationOutcome<Self::Output>>;
+}
+
+/// A bounded registration capability for one contributor.
 pub struct OperationRegistrar<'a> {
     registry: &'a mut OperationRegistry,
     behavior: Behavior,
+    failed: bool,
 }
 
 impl<'a> OperationRegistrar<'a> {
-    /// Host-only construction of the capability.
+    /// Constructs the host's registration capability.
     #[doc(hidden)]
     #[must_use]
     pub fn new(registry: &'a mut OperationRegistry, behavior: Behavior) -> Self {
-        Self { registry, behavior }
+        Self {
+            registry,
+            behavior,
+            failed: false,
+        }
     }
 
-    /// Registers one typed operation, deriving its wire schemas from its
-    /// associated input and output types.
+    /// Whether any registration attempt failed, including errors ignored by a source.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Registers a bounded query. Mutating descriptors are rejected.
     ///
     /// # Errors
-    /// Returns a typed error when RAEP rejects the declaration.
-    pub fn register<H>(&mut self, handler: H) -> Result<(), OperationError>
+    /// Returns an error for a mutating or invalid declaration.
+    pub fn register_read_only<H>(&mut self, handler: H) -> Result<(), OperationError>
     where
         H: OperationHandler + 'static,
         H::Input: DeserializeOwned + Send + JsonSchema,
         H::Output: Serialize + JsonSchema,
     {
-        self.registry
-            .register(handler)
-            .map_err(OperationError::from)
+        let descriptor = handler.descriptor();
+        let result = if descriptor.side_effect == SideEffect::ReadOnly {
+            self.registry
+                .register(ReadOnlyAdapter {
+                    handler,
+                    descriptor,
+                })
+                .map_err(OperationError::from)
+        } else {
+            Err(OperationError::Unauthorized)
+        };
+        self.failed |= result.is_err();
+        result
     }
 
-    /// The host admission capability for this source.
-    #[must_use]
-    pub fn behavior(&self) -> Behavior {
-        self.behavior.clone()
+    /// Registers work with mandatory host admission and physical settlement.
+    ///
+    /// # Errors
+    /// Returns an error when the declaration cannot be installed.
+    pub fn register_supervised<H>(&mut self, work: H) -> Result<(), OperationError>
+    where
+        H: SupervisedWork + 'static,
+        H::Input: DeserializeOwned + Send + JsonSchema + 'static,
+        H::Output: Serialize + JsonSchema + Send + 'static,
+    {
+        let adapter = SupervisedAdapter {
+            work: Arc::new(work),
+            behavior: self.behavior.clone(),
+        };
+        let result = self
+            .registry
+            .register(adapter)
+            .map_err(OperationError::from);
+        self.failed |= result.is_err();
+        result
+    }
+}
+
+struct ReadOnlyAdapter<H> {
+    handler: H,
+    descriptor: raep_types::OperationDescriptor,
+}
+
+impl<H: OperationHandler> OperationSpec for ReadOnlyAdapter<H> {
+    type Input = H::Input;
+    type Output = H::Output;
+
+    fn descriptor(&self) -> raep_types::OperationDescriptor {
+        self.descriptor.clone()
+    }
+}
+
+impl<H: OperationHandler> OperationHandler for ReadOnlyAdapter<H> {
+    fn invoke<'a>(
+        &'a self,
+        context: &'a InvocationContext,
+        resource: &'a ResourceRef,
+        input: H::Input,
+    ) -> RuntimeFuture<'a, InvocationOutcome<H::Output>> {
+        self.handler.invoke(context, resource, input)
+    }
+}
+
+struct SupervisedAdapter<H> {
+    work: Arc<H>,
+    behavior: Behavior,
+}
+
+impl<H: SupervisedWork> OperationSpec for SupervisedAdapter<H> {
+    type Input = H::Input;
+    type Output = H::Output;
+
+    fn descriptor(&self) -> raep_types::OperationDescriptor {
+        self.work.descriptor()
+    }
+}
+
+impl<H> OperationHandler for SupervisedAdapter<H>
+where
+    H: SupervisedWork + 'static,
+    H::Input: Send + 'static,
+    H::Output: Send + 'static,
+{
+    fn invoke<'a>(
+        &'a self,
+        context: &'a InvocationContext,
+        _resource: &'a ResourceRef,
+        input: H::Input,
+    ) -> RuntimeFuture<'a, InvocationOutcome<H::Output>> {
+        Box::pin(async move {
+            let invocation = InvocationView::from_context(context);
+            let cancellation = CancellationToken::new();
+            let stop = cancellation.clone();
+            let work = Arc::clone(&self.work);
+            self.behavior
+                .admit(context, cancellation, async move {
+                    work.execute(invocation, stop, input).await
+                })
+                .await?
+        })
     }
 }

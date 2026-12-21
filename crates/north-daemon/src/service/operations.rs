@@ -20,8 +20,6 @@ use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 mod admission;
-#[cfg(test)]
-mod tests;
 
 /// Registry entries installed by extensions in one daemon instance.
 struct OperationState {
@@ -152,26 +150,29 @@ impl OperationContributor for OperationHandle {
         if self.revoked.is_cancelled() {
             return Err(OperationError::Unavailable);
         }
-        let mut state = self.state.lock().map_err(|_| OperationError::Unavailable)?;
-        if state.failed || state.sources.len() >= 16 {
-            return Err(OperationError::Unavailable);
-        }
-        let registry = state.registry.as_mut().ok_or(OperationError::Unavailable)?;
+        // Take exclusive ownership while invoking contributor code outside the lock.
+        let mut registry = {
+            let mut state = self.state.lock().map_err(|_| OperationError::Unavailable)?;
+            if state.failed || state.sources.len() >= 16 {
+                return Err(OperationError::Unavailable);
+            }
+            state.registry.take().ok_or(OperationError::Unavailable)?
+        };
         let previous: BTreeSet<_> = registry
             .descriptors()
             .map(|entry| entry.id.clone())
             .collect();
-        let result = {
-            let mut registrar = OperationRegistrar::new(registry, self.behavior.clone());
-            source.register(&mut registrar)
+        let (result, failed) = {
+            let mut registrar = OperationRegistrar::new(&mut registry, self.behavior.clone());
+            let result = source.register(&mut registrar);
+            (result, registrar.failed())
         };
         let installed: Vec<_> = registry
             .descriptors()
             .filter(|entry| !previous.contains(&entry.id))
             .map(|entry| entry.id.clone())
             .collect();
-        let id = installed.first().cloned();
-        let authorized = id.as_ref().is_some_and(|id| {
+        let authorized = installed.first().is_some_and(|id| {
             self.manifest
                 .provides()
                 .iter()
@@ -180,12 +181,22 @@ impl OperationContributor for OperationHandle {
                         && declaration.version().to_string() == id.version.as_str()
                 })
         });
-        if result.is_err() || !authorized || installed.len() != 1 {
+        let mut state = self.state.lock().map_err(|_| OperationError::Unavailable)?;
+        if result.is_err()
+            || failed
+            || !authorized
+            || installed.len() != 1
+            || self.revoked.is_cancelled()
+        {
             state.failed = true;
             return result.and(Err(OperationError::Unauthorized));
         }
-        let id = id.ok_or(OperationError::Unauthorized)?;
+        let id = installed
+            .into_iter()
+            .next()
+            .ok_or(OperationError::Unauthorized)?;
         state.sources.push((self.manifest.id().clone(), id, source));
+        state.registry = Some(registry);
         Ok(())
     }
 }

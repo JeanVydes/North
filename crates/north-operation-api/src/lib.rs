@@ -16,7 +16,7 @@ mod registrar;
 pub use behavior::{Admission, Behavior, InvocationView};
 pub use contribution::{OperationContract, OperationContributor, OperationSource};
 pub use error::OperationError;
-pub use registrar::OperationRegistrar;
+pub use registrar::{OperationRegistrar, SupervisedWork};
 
 pub use raep_ports::{
     InvocationContext, OperationHandler, OperationSpec, RuntimeError, RuntimeFuture, ScopeCheck,

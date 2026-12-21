@@ -3,9 +3,8 @@
 use crate::inference::activation::Activation;
 use crate::inference::mapping::{map_supervision, proposal};
 use crate::inference::provenance::Provenance;
-use norte_core::Accumulated;
 use north_extension_api::ExtensionId;
-use north_inference_api::{InferenceError, InferenceRequest, InferenceService};
+use north_inference_api::{InferenceError, InferenceRequest, InferenceResult, InferenceService};
 use north_runtime::supervisor::BoundModel;
 use north_runtime::supervisor::{Supervisor, generate_supervised};
 use north_runtime::{ExecutionId, Owner, Store};
@@ -28,15 +27,16 @@ pub(super) struct InferenceView<S: Store> {
 
 #[async_trait::async_trait]
 impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
-    async fn infer(
-        &self,
-        request: InferenceRequest,
-    ) -> Result<(ExecutionId, Accumulated), InferenceError> {
+    async fn infer(&self, request: InferenceRequest) -> Result<InferenceResult, InferenceError> {
         self.activation.check()?;
         let binding = self.validate(&request)?;
         let deployment = binding.deployment();
-        self.provenance
-            .verify(&self.extension, &request.request, deployment)?;
+        self.provenance.verify(
+            &self.extension,
+            &request.request,
+            &request.continuity,
+            &deployment,
+        )?;
         let request_digest = crate::inference::mapping::request_digest(&request.request)?;
         let outer = ExecutionId::new(raep_types::ExecutionId::generate().to_string())
             .map_err(|_| InferenceError::InvalidRequest)?;
@@ -69,19 +69,14 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
             })?;
         match outcome {
             Ok(accumulated) => {
-                // Provenance loss never rewrites a committed execution as a
-                // rejected admission: the native result is delivered whole and
-                // future unverifiable continuity is refused instead.
-                let keys = crate::inference::provenance::result_keys(&accumulated);
-                if !keys.is_empty() {
-                    let provenance = Arc::clone(&self.provenance);
-                    let extension = self.extension.clone();
-                    let _recorded = tokio::task::spawn_blocking(move || {
-                        provenance.record(&extension, keys, deployment)
-                    })
-                    .await;
-                }
-                Ok((execution, accumulated))
+                let continuity = self
+                    .provenance
+                    .issue(&self.extension, &accumulated, &deployment);
+                Ok(InferenceResult {
+                    execution,
+                    accumulated,
+                    continuity,
+                })
             }
             Err(failure) => Err(crate::inference::mapping::map_failure(failure)),
         }

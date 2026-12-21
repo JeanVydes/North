@@ -146,7 +146,7 @@ North also provides two host-owned services to extensions that declare them:
 capabilities, selection by alias or independent provider/model identity,
 explicit default) and `north.inference.execute` (`InferenceService`: one
 supervised native `ModelRequest` returning the execution identity and the
-complete `Accumulated` result). They are owned by North, never by an
+complete `Accumulated` result and optional continuity evidence). They are owned by North, never by an
 extension; extension manifests may not provide those identities.
 
 Installed bindings are exposed per consumer only through explicit operator
@@ -164,6 +164,15 @@ configured default binding is exposed only when authorized. The catalog is
 deterministic and performs no network or ICR work; inference rechecks
 authority and runs through the existing supervisor admission, model binding
 and settlement.
+
+When a result contains native continuity tokens, North issues an opaque
+HMAC-SHA256 proof bound to the consuming extension and exact effective
+deployment. Consumers retain the proof with its native message and submit
+indexed proofs on subsequent requests. North verifies them before admission.
+The proof authenticates token issuance and grants no model authority. The
+composed instance stores a private signing key in its instance directory.
+Embedded hosts without a persistent instance directory use an ephemeral key,
+so their proofs cannot be verified after restart. No token ledger is kept.
 
 ## Typed services and injection
 
@@ -371,12 +380,11 @@ that exact identity. Duplicate identities and incomplete or unauthorized
 registration fail composition before readiness. Contributions cannot be added
 after the registry is closed.
 
-`Behavior::admit` runs cooperative work under the existing runtime supervisor:
-North derives the execution identity from the authenticated invocation,
-performs behavior admission, preserves observations and settles the result
-through the existing lifecycle. The extension never receives the registry, the
-supervisor, the owner or a parent scope. The operation adapter uses
-`admit_settling_behavior` to signal cancellation and wait for the trusted body
-before reclaiming behavior capacity. An uncooperative body can delay shutdown.
-Other callers of `admit_behavior` retain its cancellation-by-drop semantics.
+Read-only registration rejects mutating descriptors. Supervised registration
+installs a host-owned RAEP adapter around the contributor's typed work.
+North derives the execution identity from the authenticated invocation and
+uses the existing supervisor to admit work, preserve observations and settle
+the result. The adapter signals cancellation and waits for physical settlement
+before reclaiming capacity. An uncooperative body can delay shutdown.
+Other callers of `admit_behavior` retain cancellation-by-drop semantics.
 An interruption after a possible effect remains indeterminate.

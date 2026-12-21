@@ -38,6 +38,18 @@ impl InvocationView {
         }
     }
 
+    /// Projects the authenticated RAEP invocation without exposing mutable state.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_context(context: &InvocationContext) -> Self {
+        Self::new(
+            context.principal().clone(),
+            context.key().resource().clone(),
+            context.invocation().clone(),
+            *context.fingerprint().as_bytes(),
+        )
+    }
+
     /// Authenticated principal of the invocation.
     #[must_use]
     pub fn principal(&self) -> &Principal {

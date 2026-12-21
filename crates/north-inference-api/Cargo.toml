@@ -12,6 +12,7 @@ north-extension-api.workspace = true
 north-runtime.workspace = true
 north-selection.workspace = true
 norte-core.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [lints]
