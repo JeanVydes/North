@@ -2,6 +2,7 @@
 
 use crate::continuity::{InferenceResult, MessageProof};
 use crate::error::InferenceError;
+use crate::stream::InferenceStream;
 use norte_core::ModelRequest;
 use north_extension_api::ServiceContract;
 use north_selection::BindingAlias;
@@ -26,6 +27,20 @@ pub trait InferenceService: Send + Sync {
     /// invalid input, continuity, capacity, cancellation and execution
     /// failure.
     async fn infer(&self, request: InferenceRequest) -> Result<InferenceResult, InferenceError>;
+
+    /// Starts one supervised streaming inference under North's authority.
+    ///
+    /// # Errors
+    /// Distinguishes lifecycle state, binding authority, model mismatch,
+    /// invalid input, continuity, capacity, cancellation and execution
+    /// failure.
+    async fn infer_stream(
+        &self,
+        request: InferenceRequest,
+    ) -> Result<InferenceStream, InferenceError> {
+        let _ = request;
+        Err(InferenceError::InvalidRequest)
+    }
 }
 
 /// Marker for the host-owned inference service.

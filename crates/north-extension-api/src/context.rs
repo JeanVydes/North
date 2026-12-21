@@ -63,6 +63,12 @@ pub struct ProvidedServiceRef<C: ServiceContract> {
     pub service: Arc<C::Service>,
 }
 
+/// Host-invoked factory producing a consumer-scoped service instance.
+///
+/// The host passes the consuming extension's authentic [`ExtensionId`].
+pub type ScopedServiceFactory =
+    Arc<dyn Fn(&ExtensionId) -> Arc<dyn Any + Send + Sync> + Send + Sync>;
+
 /// Host-only bridge behind [`ExtensionContext`].
 ///
 /// Implementations live in the trusted host composition root. Extension
@@ -80,6 +86,19 @@ pub trait CompositionAccess: Send {
         service_type: TypeId,
         version: &str,
         value: Arc<dyn Any + Send + Sync>,
+    ) -> Result<(), CompositionError>;
+
+    /// Stages one consumer-scoped published service for the initializing extension.
+    ///
+    /// # Errors
+    /// Returns `CompositionError` when the service is undeclared, duplicated, or its contract version does not match the manifest.
+    fn publish_scoped(
+        &mut self,
+        service: &ServiceId,
+        contract_type: TypeId,
+        service_type: TypeId,
+        version: &str,
+        factory: ScopedServiceFactory,
     ) -> Result<(), CompositionError>;
 
     /// Resolves services visible to the initializing extension.
@@ -133,6 +152,32 @@ impl<'a> ExtensionContext<'a> {
             TypeId::of::<C::Service>(),
             C::VERSION,
             value,
+        )
+    }
+
+    /// Publishes one declared service whose instances are scoped per consumer.
+    ///
+    /// When a dependent extension resolves `C`, the host invokes `factory`
+    /// with that consumer's authentic [`ExtensionId`].
+    ///
+    /// # Errors
+    /// Returns `CompositionError` when the service is undeclared, duplicated, or its contract version does not match the manifest.
+    pub fn publish_scoped<C, F>(&mut self, factory: F) -> Result<(), CompositionError>
+    where
+        C: ServiceContract,
+        F: Fn(&ExtensionId) -> Arc<C::Service> + Send + Sync + 'static,
+    {
+        let id = contract_id::<C>()?;
+        let erased: ScopedServiceFactory = Arc::new(move |consumer: &ExtensionId| {
+            let service: Arc<C::Service> = factory(consumer);
+            Arc::new(service) as Arc<dyn Any + Send + Sync>
+        });
+        self.access.publish_scoped(
+            &id,
+            TypeId::of::<C>(),
+            TypeId::of::<C::Service>(),
+            C::VERSION,
+            erased,
         )
     }
 

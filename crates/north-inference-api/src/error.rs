@@ -75,6 +75,19 @@ impl InferenceError {
             source: Box::new(source),
         }
     }
+
+    /// Returns the normalized provider error when this failure came from a
+    /// provider transport or wire error.
+    #[must_use]
+    pub fn provider_error(&self) -> Option<&norte_core::ProviderError> {
+        let Self::ExecutionFailed { source } = self else {
+            return None;
+        };
+        match source.downcast_ref::<norte_core::Error>() {
+            Some(norte_core::Error::Provider(provider)) => Some(provider.as_ref()),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Debug for InferenceError {

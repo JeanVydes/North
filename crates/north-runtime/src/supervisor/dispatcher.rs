@@ -1,7 +1,7 @@
 //! Drives bounded ingress and drains each owned execution at shutdown.
 
 use crate::{Admission, ExecutionId, Owner, Store, Submission};
-use norte_core::{ModelRequest, StreamLimits};
+use norte_core::ModelRequest;
 use std::sync::Arc;
 use tokio::{
     sync::{mpsc, oneshot},
@@ -11,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     BoundModel, Shared, Submit, Supervised, SupervisionError, Supervisor, Work, execution,
-    store_error,
+    store_error, stream::stream_within_bounds,
 };
 
 impl<S: Store + Send + Sync + 'static> Supervisor<S> {
@@ -130,14 +130,6 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             .map(Admission::Replay)
             .ok_or(SupervisionError::Limit)
     }
-}
-
-fn stream_within_bounds(requested: StreamLimits) -> bool {
-    let ceiling = StreamLimits::default();
-    requested.max_part_bytes <= ceiling.max_part_bytes
-        && requested.max_total_bytes <= ceiling.max_total_bytes
-        && requested.max_parts <= ceiling.max_parts
-        && requested.max_continuity_bytes <= ceiling.max_continuity_bytes
 }
 
 struct ActiveRun<S> {
@@ -277,12 +269,22 @@ async fn dispatch<S: Store + Send + Sync + 'static>(
             id: id.clone(),
             run,
         };
+        let mut link = link;
         running.spawn(async move {
-            let result =
-                execution::run(&guard.owner, &owner, &guard.id, work, &guard.run.stop).await;
-            drop(guard);
-            drop(lease);
-            super::inference::deliver(link, result)
+            let events = link.as_mut().and_then(|child| child.events.take());
+            let mut partial = None;
+            let result = execution::run(
+                &guard.owner,
+                &owner,
+                &guard.id,
+                work,
+                &guard.run.stop,
+                events.as_ref(),
+                &mut partial,
+            )
+            .await;
+            drop((events, guard, lease));
+            super::inference::deliver(link, result, partial)
         });
         Ok(Admission::Fresh(id))
     }

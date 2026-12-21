@@ -9,12 +9,14 @@ mod failure;
 mod inference;
 mod observe;
 mod retained;
+mod stream;
 pub use behavior::{admit_behavior, admit_settling_behavior};
 pub use binding::BoundModel;
-pub use failure::{FailureCategory, GenerationFailure, GenerationOutcome};
+pub use failure::{FailureCategory, GenerationFailure, GenerationOutcome, StreamOutcome};
 pub use inference::{Inference, ParentScope, generate_supervised};
 pub use observe::ObservationReader;
 pub use retained::{BehaviorRequest, RetainedReader};
+pub use stream::{SupervisedStream, generate_supervised_stream};
 
 use crate::{
     Admission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store, StoreError,

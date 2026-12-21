@@ -1,16 +1,15 @@
 //! Reserve one attempt, run its authorized body and commit the outcome.
 
 use crate::{Change, ExecutionId, Outcome, Owner, State, Store, StoreError};
-use futures_util::StreamExt;
-use norte_core::{Accumulated, FinishReason, Model, ModelRequest, StreamAccumulator, StreamEvent};
+use norte_core::{Accumulated, Model, ModelRequest, StreamAccumulator, StreamEvent};
 use std::{sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
 use super::behavior::Terminal;
+use super::stream::{EventSink, drive_stream, recover_partial, translate};
 use super::{Shared, Supervised, SupervisionError, Work, store_error};
 
-const MAX_EVENTS: usize = 16_384;
 const MAX_GENERATION_TIME: Duration = Duration::from_secs(120);
 
 pub(super) enum Delivery {
@@ -24,6 +23,8 @@ pub(super) async fn run<S: Store + Send + Sync + 'static>(
     id: &ExecutionId,
     work: Work,
     stop: &CancellationToken,
+    events: Option<&EventSink>,
+    partial: &mut Option<Accumulated>,
 ) -> Supervised<Option<Delivery>, S::Error> {
     if !begin(shared, owner, id, stop).await? {
         return Ok(None);
@@ -34,13 +35,18 @@ pub(super) async fn run<S: Store + Send + Sync + 'static>(
         return Ok(None);
     }
     let completion = match work {
-        Work::Generation(binding, request, _) => {
-            generation(shared, binding.port.as_ref(), owner, id, *request, stop)
-                .await
-                .map(|(outcome, output)| {
-                    (Terminal::Outcome(outcome), output.map(Delivery::Inference))
-                })
-        }
+        Work::Generation(binding, request, _) => generation(
+            shared,
+            binding.port.as_ref(),
+            owner,
+            id,
+            *request,
+            stop,
+            events,
+            partial,
+        )
+        .await
+        .map(|(outcome, output)| (Terminal::Outcome(outcome), output.map(Delivery::Inference))),
         Work::Behavior(body) => {
             let (outcome, deliver) = super::behavior::execute(body, id.clone(), stop).await;
             Ok((outcome, deliver.map(Delivery::Behavior)))
@@ -103,6 +109,10 @@ async fn settle_retained<S: Store + Send + Sync + 'static>(
     Err(SupervisionError::Conflict)
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "generation executes with optional live event sink and partial accumulator recovery"
+)]
 async fn generation<S: Store + Send + Sync + 'static>(
     shared: &Arc<Shared<S>>,
     model: &dyn Model,
@@ -110,6 +120,8 @@ async fn generation<S: Store + Send + Sync + 'static>(
     id: &ExecutionId,
     request: ModelRequest,
     stop: &CancellationToken,
+    events: Option<&EventSink>,
+    partial: &mut Option<Accumulated>,
 ) -> Supervised<(Outcome, Option<Accumulated>), S::Error> {
     if model.reference() != &request.model {
         return Ok((Outcome::Failed, None));
@@ -118,74 +130,38 @@ async fn generation<S: Store + Send + Sync + 'static>(
         .checked_add(MAX_GENERATION_TIME)
         .ok_or(SupervisionError::IncompleteInference)?;
     let mut fold = StreamAccumulator::new(request.limits);
-    // Opening a stream can send a request before the future resolves.
-    // Cancellation after entering this race cannot prove no dispatch.
     let mut stream = tokio::select! {
         biased;
         () = stop.cancelled() => return Ok((Outcome::Indeterminate, None)),
         result = timeout_at(deadline, model.stream(request)) => translate(result)?,
     };
-    let mut finished = false;
-    for received in 0..=MAX_EVENTS {
-        let event = tokio::select! {
-            biased;
-            () = stop.cancelled() => return Ok((Outcome::Indeterminate, None)),
-            result = timeout_at(deadline, stream.next()) => result
-                .map_err(|_| SupervisionError::IncompleteInference)?,
-        };
-        let Some(event) = event else {
-            if !finished {
-                return Err(SupervisionError::IncompleteInference);
-            }
-            let result = fold.finish().map_err(SupervisionError::Inference)?;
-            return match result.finish_reason {
-                Some(FinishReason::Cancelled) => Ok((Outcome::Cancelled, None)),
-                Some(_) => Ok((Outcome::Completed, Some(result))),
-                None => Err(SupervisionError::IncompleteInference),
-            };
-        };
-        if received == MAX_EVENTS {
-            return Err(SupervisionError::IncompleteInference);
+    let result = drive_stream(
+        shared,
+        model,
+        owner,
+        id,
+        &mut stream,
+        &mut fold,
+        deadline,
+        stop,
+        events,
+    )
+    .await;
+    match result {
+        Ok((Outcome::Completed, Some(done))) => Ok((Outcome::Completed, Some(done))),
+        Ok((outcome, None)) => {
+            recover_partial(fold, partial);
+            Ok((outcome, None))
         }
-        let event = event.map_err(SupervisionError::Inference)?;
-        accept(&mut fold, model, &event, &mut finished)?;
-        // FinishReason belongs to the SDK event. Tool calls, truncation and
-        // refusals do not imply a failed supervisor or schedule another attempt.
-        record(shared, owner, id, event).await?;
-    }
-    Err(SupervisionError::IncompleteInference)
-}
-
-fn translate<T, E>(
-    result: Result<norte_core::Result<T>, tokio::time::error::Elapsed>,
-) -> Supervised<T, E> {
-    result
-        .map_err(|_| SupervisionError::IncompleteInference)?
-        .map_err(SupervisionError::Inference)
-}
-
-fn accept<E>(
-    fold: &mut StreamAccumulator,
-    model: &dyn Model,
-    event: &StreamEvent,
-    finished: &mut bool,
-) -> Supervised<(), E> {
-    if matches!(event, StreamEvent::Finish(_)) {
-        if *finished {
-            return Err(SupervisionError::IncompleteInference);
+        Ok((outcome, Some(done))) => {
+            *partial = Some(done);
+            Ok((outcome, None))
         }
-        *finished = true;
-    }
-    match event.clone() {
-        StreamEvent::Continuity { index, fragment } => {
-            fold.merge_continuity(index, fragment, model.continuity())
-                .map_err(SupervisionError::Inference)?;
-        }
-        native => {
-            fold.apply(native).map_err(SupervisionError::Inference)?;
+        Err(error) => {
+            recover_partial(fold, partial);
+            Err(error)
         }
     }
-    Ok(())
 }
 
 pub(super) async fn begin<S: Store + Send + Sync + 'static>(
@@ -226,7 +202,7 @@ async fn claim_start<S: Store + Send + Sync + 'static>(
     Ok(!cancelled)
 }
 
-async fn record<S: Store + Send + Sync + 'static>(
+pub(super) async fn record<S: Store + Send + Sync + 'static>(
     shared: &Arc<Shared<S>>,
     owner: &Owner,
     id: &ExecutionId,

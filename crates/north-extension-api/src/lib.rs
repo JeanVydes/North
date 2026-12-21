@@ -13,7 +13,7 @@ mod lifecycle;
 
 pub use context::{
     CompositionAccess, ExtensionContext, ProvidedServiceRef, ResolveMode, ResolvedService,
-    ServiceOrigin,
+    ScopedServiceFactory, ServiceOrigin,
 };
 pub use contract::{
     ApiCompatibility, Cardinality, EXTENSION_API_VERSION, ExtensionIdentity, ExtensionManifest,

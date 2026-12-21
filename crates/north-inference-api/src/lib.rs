@@ -10,12 +10,14 @@ pub mod catalog;
 pub mod continuity;
 pub mod error;
 pub mod inference;
+pub mod stream;
 
 pub use binding::BindingDescriptor;
 pub use catalog::{ModelCatalog, ModelCatalogContract, ModelSelection};
 pub use continuity::{ContinuityProof, EvidenceError, InferenceResult, MessageProof};
 pub use error::{InferenceError, SelectionError};
 pub use inference::{InferenceContract, InferenceRequest, InferenceService};
+pub use stream::{InferenceFailure, InferenceStream};
 
 /// One host-owned service declaration: identity and semantic version.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

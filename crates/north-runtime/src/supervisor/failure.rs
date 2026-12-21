@@ -150,3 +150,14 @@ impl<E: Error + Send + Sync + 'static> From<SupervisionError<E>> for GenerationF
 
 /// One locally delivered supervised generation result.
 pub type GenerationOutcome = Result<Accumulated, GenerationFailure>;
+
+/// Settled result of one supervised streaming generation, including any valid
+/// partial output and observed usage recovered before cancellation or error.
+#[derive(Debug)]
+pub struct StreamOutcome {
+    /// Final generation outcome.
+    pub result: GenerationOutcome,
+    /// Valid partial output and observed usage recovered when the stream ended
+    /// early.
+    pub partial: Option<Accumulated>,
+}

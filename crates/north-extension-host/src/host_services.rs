@@ -1,6 +1,6 @@
 //! Host-owned typed services provided to extensions during initialization.
 
-use crate::access::{ErasedService, OriginKey};
+use crate::access::{ErasedService, OriginKey, ServiceBinding};
 use crate::error::HostError;
 use north_extension_api::{CompositionError, ExtensionId, ServiceContract, ServiceId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,7 +45,7 @@ impl HostServiceSet {
             version,
             contract_type: std::any::TypeId::of::<C>(),
             service_type: std::any::TypeId::of::<C::Service>(),
-            value: Arc::new(service),
+            binding: ServiceBinding::Shared(Arc::new(service)),
         });
         Ok(())
     }
