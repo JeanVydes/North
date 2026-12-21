@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
+#[path = "operations/admission.rs"]
 mod admission;
 
 /// Registry entries installed by extensions in one daemon instance.

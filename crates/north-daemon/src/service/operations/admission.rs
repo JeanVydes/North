@@ -1,6 +1,6 @@
 //! Admission of an authenticated operation into the host supervisor.
 use north_operation_api::{Admission, InvocationView, RuntimeError};
-use north_runtime::supervisor::{Supervisor, admit_settling_behavior};
+use north_runtime::supervisor::{SupervisionError, Supervisor, admit_settling_behavior};
 use north_runtime::{
     Admission as RuntimeAdmission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store,
     Submission,
@@ -44,7 +44,7 @@ impl<S: Store + Send + Sync + 'static> Admission for Admit<S> {
                 && !supervisor
                     .exists(&owner, session)
                     .await
-                    .map_err(|_| RuntimeError::NotFound)?
+                    .map_err(|error| admission_error(&error))?
             {
                 return Err(RuntimeError::NotFound);
             }
@@ -70,10 +70,7 @@ impl<S: Store + Send + Sync + 'static> Admission for Admit<S> {
                 },
             )
             .await
-            .map_err(|error| RuntimeError::Failed {
-                message: bounded(&format!("behavior admission failed: {error}")),
-                retryable: false,
-            })?;
+            .map_err(|error| admission_error(&error))?;
             match admission {
                 RuntimeAdmission::Fresh(_) => {}
                 RuntimeAdmission::Replay(_) => {
@@ -89,15 +86,47 @@ impl<S: Store + Send + Sync + 'static> Admission for Admit<S> {
             };
             match receiver.await {
                 Ok(Some(value)) => Ok(value),
-                Ok(None) => Err(RuntimeError::Failed {
-                    message: "the admitted behavior was cancelled".to_owned(),
-                    retryable: false,
+                Ok(None) => Err(RuntimeError::Conflict {
+                    reason: "cancelled".to_owned(),
                 }),
                 Err(_) => Err(RuntimeError::OutcomeUnknown {
                     message: "the admitted behavior did not deliver a result".to_owned(),
                 }),
             }
         })
+    }
+}
+
+/// Preserve admission categories within RAEP's transport-neutral errors.
+fn admission_error<E>(error: &SupervisionError<E>) -> RuntimeError {
+    let reason = match error {
+        SupervisionError::Limit | SupervisionError::CancellationLimit => "capacity-exhausted",
+        SupervisionError::Closed | SupervisionError::CancellationClosed => "shutdown",
+        SupervisionError::Cancelled => "cancelled",
+        SupervisionError::Conflict => "conflict",
+        SupervisionError::Binding => "binding-mismatch",
+        SupervisionError::Limits => "limits-exceeded",
+        SupervisionError::Unsupported => return RuntimeError::Unsupported,
+        SupervisionError::Missing => return RuntimeError::NotFound,
+        SupervisionError::Unknown
+        | SupervisionError::ObservationLimit
+        | SupervisionError::Task(_) => {
+            return RuntimeError::OutcomeUnknown {
+                message: "the operation outcome is unknown".to_owned(),
+            };
+        }
+        SupervisionError::Corrupt
+        | SupervisionError::Store(_)
+        | SupervisionError::Inference(_)
+        | SupervisionError::IncompleteInference => {
+            return RuntimeError::Failed {
+                message: "operation supervision failed".to_owned(),
+                retryable: false,
+            };
+        }
+    };
+    RuntimeError::Conflict {
+        reason: reason.to_owned(),
     }
 }
 
@@ -135,13 +164,4 @@ fn digest(fields: &[&[u8]]) -> String {
         hash.update(field);
     }
     format!("{:x}", hash.finalize())
-}
-
-fn bounded(text: &str) -> String {
-    let safe: String = text.chars().filter(|c| !c.is_control()).take(256).collect();
-    if safe.is_empty() {
-        "behavior admission failed".to_owned()
-    } else {
-        safe
-    }
 }
