@@ -336,8 +336,7 @@ Builds run with an explicit environment allowlist: provider credentials and
 the daemon token are not inherited. This does not claim filesystem isolation
 or sandboxing from trusted native code; the assigned directory is an
 ownership convention. License, display name and repository metadata confer
-no trust. There is no marketplace, hot reload, ABI stability promise or
-external RAEP operation contributed by extensions in this increment.
+no trust. There is no marketplace, hot reload or ABI stability promise.
 
 ## Writing an independent extension
 
@@ -355,3 +354,21 @@ external RAEP operation contributed by extensions in this increment.
 The packages under `fixtures/extensions/` are a complete working provider,
 consumer and observer example and run through the acceptance suite in
 `crates/north-extension-host/tests/`.
+
+## Operation contribution
+
+An extension that needs to expose behavior over RAEP requires the host-owned
+`north.operations.contribute` service (0.1.0). It implements
+`north_operation_api::OperationSource`: `register` receives a bounded
+`OperationRegistrar` exposing typed RAEP registration and a `Behavior`
+capability, and `authorize` states which exact scope checks it is willing to
+serve. Registration alone grants nothing: the daemon asks the source for each
+invocation and independently enforces its grants and revocation.
+
+`Behavior::admit` runs cooperative work under the existing runtime supervisor:
+North derives the execution identity from the authenticated invocation,
+performs behavior admission, preserves observations and settles the result
+through the existing lifecycle. The extension never receives the registry, the
+supervisor, the owner or a parent scope. Cancellation is cooperative: the
+supplied token is cancelled when the admitted execution stops, and an
+interruption after a possible effect remains indeterminate.
