@@ -36,8 +36,9 @@ pub(super) type Body = Box<
 /// Failed without running a body. Revoking a grant does not cancel the parent.
 ///
 /// The body must cooperate with the executor, own no detached work and enforce
-/// its own input, time and resource limits. Cancellation can drop a pending
-/// future; interruption after a possible effect is indeterminate. A normal
+/// its own input, time and resource limits. Cancellation is signalled to the
+/// body and supervision waits for its return. Interruption after a possible
+/// effect is indeterminate. A normal
 /// return completes the computation, not necessarily an external effect.
 ///
 /// With an explicit retained request, the consuming codec fills its authorized
@@ -123,10 +124,14 @@ where
             }
             // Cancelling a parent can wake a child and make the body ready in
             // the same poll. Never turn that interruption into a success.
+            let mut future = std::pin::pin!(future);
             let value = tokio::select! {
                 biased;
-                () = token.cancelled() => return (Terminal::Outcome(Outcome::Indeterminate), None),
-                result = future => result,
+                () = token.cancelled() => {
+                    drop(future.await);
+                    return (Terminal::Outcome(Outcome::Indeterminate), None);
+                }
+                result = &mut future => result,
             };
             if token.is_cancelled() {
                 return (Terminal::Outcome(Outcome::Indeterminate), None);

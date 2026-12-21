@@ -217,7 +217,12 @@ where
         operations,
     } = services;
     drop(inference);
-    let (ops, permits) = operations.finish(permits);
+    let Ok((ops, permits)) = operations.finish(permits) else {
+        if let Some(running) = running {
+            let _ = running.shutdown().await;
+        }
+        return Err(DaemonError::Composition);
+    };
     Ok((ops, Box::new(permits), running, text))
 }
 

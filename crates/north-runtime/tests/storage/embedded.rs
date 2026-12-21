@@ -17,6 +17,8 @@ use tokio_util::sync::CancellationToken;
 type Check<T = ()> = Result<T, Box<dyn Error>>;
 const DEADLINE: Duration = Duration::from_secs(5);
 
+#[path = "embedded/behavior_settlement.rs"]
+mod behavior_settlement;
 #[path = "embedded/incomplete.rs"]
 mod incomplete;
 #[path = "embedded/model.rs"]

@@ -101,6 +101,17 @@ pub trait HostServiceSource: Send + Sync {
     /// # Errors
     /// Returns a typed host error when the view cannot be constructed.
     fn services_for(&self, extension: &ExtensionId) -> Result<HostServiceSet, HostError>;
+
+    /// Supplies services using the host-validated manifest of the recipient.
+    ///
+    /// # Errors
+    /// Returns an error when the authorized view cannot be constructed.
+    fn services_for_manifest(
+        &self,
+        manifest: &north_extension_api::ExtensionManifest,
+    ) -> Result<HostServiceSet, HostError> {
+        self.services_for(manifest.identity().id())
+    }
 }
 
 /// Host services that provide nothing; used where no host service exists.

@@ -12,6 +12,10 @@ pub enum OperationError {
     /// The operation capability is closed or no longer available.
     #[error("operation contribution is unavailable")]
     Unavailable,
+    /// The contributor tried to register outside its own namespace or more
+    /// than one operation through a single source.
+    #[error("operation contribution is not authorized")]
+    Unauthorized,
 }
 
 impl From<raep_server::OperationError> for OperationError {

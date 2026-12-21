@@ -6,11 +6,12 @@
 //! administrative registry handle or a supervisor.
 
 use crate::inference::InferenceServices;
-use north_extension_api::{CompositionError, ExtensionId};
+use north_extension_api::{CompositionError, ExtensionId, ExtensionManifest};
 use north_extension_host::{HostError, HostServiceDeclaration, HostServiceSet, HostServiceSource};
 use north_operation_api::{
-    Admission, Behavior, InvocationView, OperationContract, OperationContributor, OperationError,
-    OperationRegistrar, OperationSource, RuntimeError, ScopeCheck,
+    Admission, Behavior, InvocationView, OperationContract, OperationContractId,
+    OperationContributor, OperationError, OperationRegistrar, OperationSource, RuntimeError,
+    ScopeCheck,
 };
 use north_runtime::supervisor::{Supervisor, admit_behavior};
 use north_runtime::{
@@ -28,7 +29,8 @@ use tokio_util::sync::CancellationToken;
 /// Registry entries installed by extensions in one daemon instance.
 struct OperationState {
     registry: Option<OperationRegistry>,
-    sources: Vec<Arc<dyn OperationSource>>,
+    sources: Vec<(ExtensionId, OperationContractId, Arc<dyn OperationSource>)>,
+    failed: bool,
 }
 
 /// Host-owned operation capability for one daemon instance.
@@ -60,6 +62,7 @@ impl<S: Store + Send + Sync + 'static> OperationServices<S> {
             state: Arc::new(Mutex::new(OperationState {
                 registry: Some(registry),
                 sources: Vec::new(),
+                failed: false,
             })),
             behavior,
             revoked,
@@ -69,11 +72,12 @@ impl<S: Store + Send + Sync + 'static> OperationServices<S> {
         })
     }
 
-    fn handle(&self) -> OperationHandle {
+    fn handle(&self, manifest: &ExtensionManifest) -> OperationHandle {
         OperationHandle {
             state: Arc::clone(&self.state),
             behavior: self.behavior.clone(),
             revoked: self.revoked.clone(),
+            manifest: manifest.clone(),
         }
     }
 
@@ -81,30 +85,41 @@ impl<S: Store + Send + Sync + 'static> OperationServices<S> {
     pub(crate) fn finish(
         self,
         composed: impl Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
-    ) -> (
-        OperationRegistry,
-        impl Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
-    ) {
-        let registry = match self.state.lock() {
-            Ok(mut state) => state.registry.take(),
-            Err(poisoned) => poisoned.into_inner().registry.take(),
+    ) -> Result<
+        (
+            OperationRegistry,
+            impl Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
+        ),
+        OperationError,
+    > {
+        let mut state = self.state.lock().map_err(|_| OperationError::Unavailable)?;
+        if state.failed {
+            return Err(OperationError::Unauthorized);
         }
-        .unwrap_or_else(|| OperationRegistry::new(0, 16_384, 16_384));
+        let registry = state.registry.take().ok_or(OperationError::Unavailable)?;
+        drop(state);
         let state = Arc::clone(&self.state);
         let revoked = self.revoked;
         let permits = move |check: &ScopeCheck| {
             if revoked.is_cancelled() {
                 return false;
             }
-            if composed(check) {
-                return true;
-            }
             let Ok(state) = state.lock() else {
                 return false;
             };
-            state.sources.iter().any(|source| source.authorize(check))
+            let source = state
+                .sources
+                .iter()
+                .find(|(_, id, _)| check.operation.as_ref() == Some(id))
+                .map(|(_, _, source)| Arc::clone(source));
+            drop(state);
+            if let Some(source) = source {
+                source.authorize(check)
+            } else {
+                composed(check)
+            }
         };
-        (registry, permits)
+        Ok((registry, permits))
     }
 }
 
@@ -114,8 +129,15 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for OperationServices<S
     }
 
     fn services_for(&self, _extension: &ExtensionId) -> Result<HostServiceSet, HostError> {
+        Ok(HostServiceSet::new())
+    }
+
+    fn services_for_manifest(
+        &self,
+        manifest: &ExtensionManifest,
+    ) -> Result<HostServiceSet, HostError> {
         let mut set = HostServiceSet::new();
-        set.provide::<OperationContract>(Arc::new(self.handle()))?;
+        set.provide::<OperationContract>(Arc::new(self.handle(manifest)))?;
         Ok(set)
     }
 }
@@ -125,6 +147,7 @@ struct OperationHandle {
     state: Arc<Mutex<OperationState>>,
     behavior: Behavior,
     revoked: CancellationToken,
+    manifest: ExtensionManifest,
 }
 
 impl OperationContributor for OperationHandle {
@@ -133,12 +156,39 @@ impl OperationContributor for OperationHandle {
             return Err(OperationError::Unavailable);
         }
         let mut state = self.state.lock().map_err(|_| OperationError::Unavailable)?;
-        {
-            let registry = state.registry.as_mut().ok_or(OperationError::Unavailable)?;
-            let mut registrar = OperationRegistrar::new(registry, self.behavior.clone());
-            source.register(&mut registrar)?;
+        if state.failed || state.sources.len() >= 16 {
+            return Err(OperationError::Unavailable);
         }
-        state.sources.push(source);
+        let registry = state.registry.as_mut().ok_or(OperationError::Unavailable)?;
+        let previous: BTreeSet<_> = registry
+            .descriptors()
+            .map(|entry| entry.id.clone())
+            .collect();
+        let result = {
+            let mut registrar = OperationRegistrar::new(registry, self.behavior.clone());
+            source.register(&mut registrar)
+        };
+        let installed: Vec<_> = registry
+            .descriptors()
+            .filter(|entry| !previous.contains(&entry.id))
+            .map(|entry| entry.id.clone())
+            .collect();
+        let id = installed.first().cloned();
+        let authorized = id.as_ref().is_some_and(|id| {
+            self.manifest
+                .provides()
+                .iter()
+                .any(|(service, declaration)| {
+                    service.as_str() == id.name.as_str()
+                        && declaration.version().to_string() == id.version.as_str()
+                })
+        });
+        if result.is_err() || !authorized || installed.len() != 1 {
+            state.failed = true;
+            return result.and(Err(OperationError::Unauthorized));
+        }
+        let id = id.ok_or(OperationError::Unauthorized)?;
+        state.sources.push((self.manifest.id().clone(), id, source));
         Ok(())
     }
 }
@@ -159,6 +209,15 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for HostServices<S> {
     fn services_for(&self, extension: &ExtensionId) -> Result<HostServiceSet, HostError> {
         let mut set = self.inference.services_for(extension)?;
         set.merge(self.operations.services_for(extension)?);
+        Ok(set)
+    }
+
+    fn services_for_manifest(
+        &self,
+        manifest: &ExtensionManifest,
+    ) -> Result<HostServiceSet, HostError> {
+        let mut set = self.inference.services_for(manifest.id())?;
+        set.merge(self.operations.services_for_manifest(manifest)?);
         Ok(set)
     }
 }
@@ -193,6 +252,14 @@ impl<S: Store + Send + Sync + 'static> Admission for Admit<S> {
                 north_operation_api::ResourceRef::Server => None,
                 _ => return Err(RuntimeError::InvalidIdentifier),
             };
+            if let Some(session) = &session
+                && !supervisor
+                    .exists(&owner, session)
+                    .await
+                    .map_err(|_| RuntimeError::NotFound)?
+            {
+                return Err(RuntimeError::NotFound);
+            }
             let submission = submission(&invocation, session)?;
             let (admission, receiver) = admit_behavior(
                 &supervisor,
@@ -201,13 +268,15 @@ impl<S: Store + Send + Sync + 'static> Admission for Admit<S> {
                 move |_id, stopped, _scope| {
                     let cancellation = cancellation.clone();
                     Ok::<_, std::convert::Infallible>(async move {
+                        let mut work = std::pin::pin!(work);
                         tokio::select! {
                             biased;
                             () = stopped => {
                                 cancellation.cancel();
+                                drop(work.await);
                                 None
                             }
-                            value = work => Some(value),
+                            value = &mut work => Some(value),
                         }
                     })
                 },

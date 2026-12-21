@@ -365,10 +365,18 @@ capability, and `authorize` states which exact scope checks it is willing to
 serve. Registration alone grants nothing: the daemon asks the source for each
 invocation and independently enforces its grants and revocation.
 
+The contributed operation identity and version must be provided by the
+contributing extension's validated manifest. The host binds authorization to
+that exact identity. Duplicate identities and incomplete or unauthorized
+registration fail composition before readiness. Contributions cannot be added
+after the registry is closed.
+
 `Behavior::admit` runs cooperative work under the existing runtime supervisor:
 North derives the execution identity from the authenticated invocation,
 performs behavior admission, preserves observations and settles the result
 through the existing lifecycle. The extension never receives the registry, the
 supervisor, the owner or a parent scope. Cancellation is cooperative: the
-supplied token is cancelled when the admitted execution stops, and an
+supplied token is cancelled when the admitted execution stops. The supervisor
+waits for the trusted body to return before reclaiming behavior capacity. An
+uncooperative body can therefore delay shutdown. An
 interruption after a possible effect remains indeterminate.

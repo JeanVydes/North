@@ -144,7 +144,7 @@ pub async fn initialize_all(
         let registration = by_id
             .get(id)
             .ok_or_else(|| HostError::Graph(crate::error::GraphError::Cycle(id.clone())))?;
-        let host_set = match host.services_for(id) {
+        let host_set = match host.services_for_manifest(registration.manifest()) {
             Ok(host_set) => host_set,
             Err(error) => {
                 let mut instances = std::mem::take(&mut running.instances);
