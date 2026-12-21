@@ -35,7 +35,8 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
         self.activation.check()?;
         let binding = self.validate(&request)?;
         let deployment = binding.deployment();
-        self.provenance.verify(&request.request, deployment)?;
+        self.provenance
+            .verify(&self.extension, &request.request, deployment)?;
         let request_digest = crate::inference::mapping::request_digest(&request.request)?;
         let outer = ExecutionId::new(raep_types::ExecutionId::generate().to_string())
             .map_err(|_| InferenceError::InvalidRequest)?;
@@ -71,7 +72,15 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
                 // Provenance loss never rewrites a committed execution as a
                 // rejected admission: the native result is delivered whole and
                 // future unverifiable continuity is refused instead.
-                let _ = self.provenance.record(&accumulated, deployment);
+                let keys = crate::inference::provenance::result_keys(&accumulated);
+                if !keys.is_empty() {
+                    let provenance = Arc::clone(&self.provenance);
+                    let extension = self.extension.clone();
+                    let _recorded = tokio::task::spawn_blocking(move || {
+                        provenance.record(&extension, keys, deployment)
+                    })
+                    .await;
+                }
                 Ok((execution, accumulated))
             }
             Err(failure) => Err(crate::inference::mapping::map_failure(failure)),

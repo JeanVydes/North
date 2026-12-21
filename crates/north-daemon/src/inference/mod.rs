@@ -5,8 +5,8 @@ pub(super) mod bounds;
 mod catalog;
 mod host;
 mod mapping;
-mod provenance;
+pub(crate) mod provenance;
 mod service;
 
 pub(crate) use activation::Activation;
-pub(crate) use host::{InferenceServices, reserved_declarations};
+pub(crate) use host::{InferenceLifetime, InferenceServices, reserved_declarations};

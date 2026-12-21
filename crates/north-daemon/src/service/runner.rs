@@ -97,6 +97,10 @@ pub(super) async fn serve_bound<
         parallelism,
         recovery_bound,
     } = settings;
+    let provenance = crate::inference::provenance::Provenance::open(
+        input.extensions.as_ref().map(|setup| setup.root.root()),
+        &bearer,
+    )?;
     let listener = TcpListener::bind(listen).await?;
     let address = listener.local_addr()?;
     let stop = CancellationToken::new();
@@ -111,6 +115,7 @@ pub(super) async fn serve_bound<
         &mut input,
         activation.clone(),
         revoked.clone(),
+        Arc::new(provenance),
         compose,
     );
     let started = start_host(
@@ -232,6 +237,7 @@ fn prepare_services<S: Store, P>(
     input: &mut ComposedInput,
     activation: Arc<crate::inference::Activation>,
     revoked: CancellationToken,
+    provenance: Arc<crate::inference::provenance::Provenance>,
     compose: impl FnOnce(&Supervisor<S>) -> Result<(OperationRegistry, P), Box<dyn std::error::Error>>,
 ) -> Result<PreparedServices<S, P>, DaemonError<S::Error>> {
     let ops = compose(supervisor).map_err(|_| DaemonError::Composition)?;
@@ -242,8 +248,11 @@ fn prepare_services<S: Store, P>(
         std::mem::take(&mut input.grants),
         supervisor.clone(),
         owner.clone(),
-        activation,
-        revoked,
+        crate::inference::InferenceLifetime {
+            activation,
+            revoked,
+            provenance,
+        },
     )
     .map_err(|_| DaemonError::Composition)?;
     Ok((ops, source, text))

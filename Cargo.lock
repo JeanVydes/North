@@ -1457,6 +1457,7 @@ dependencies = [
  "async-trait",
  "axum",
  "futures-util",
+ "hmac 0.12.1",
  "icr",
  "jiff",
  "norte",
