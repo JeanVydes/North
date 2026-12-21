@@ -375,8 +375,8 @@ after the registry is closed.
 North derives the execution identity from the authenticated invocation,
 performs behavior admission, preserves observations and settles the result
 through the existing lifecycle. The extension never receives the registry, the
-supervisor, the owner or a parent scope. Cancellation is cooperative: the
-supplied token is cancelled when the admitted execution stops. The supervisor
-waits for the trusted body to return before reclaiming behavior capacity. An
-uncooperative body can therefore delay shutdown. An
-interruption after a possible effect remains indeterminate.
+supervisor, the owner or a parent scope. The operation adapter uses
+`admit_settling_behavior` to signal cancellation and wait for the trusted body
+before reclaiming behavior capacity. An uncooperative body can delay shutdown.
+Other callers of `admit_behavior` retain its cancellation-by-drop semantics.
+An interruption after a possible effect remains indeterminate.

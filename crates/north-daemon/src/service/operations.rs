@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 mod admission;
+#[cfg(test)]
+mod tests;
 
 /// Registry entries installed by extensions in one daemon instance.
 struct OperationState {

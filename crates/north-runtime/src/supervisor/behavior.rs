@@ -36,9 +36,8 @@ pub(super) type Body = Box<
 /// Failed without running a body. Revoking a grant does not cancel the parent.
 ///
 /// The body must cooperate with the executor, own no detached work and enforce
-/// its own input, time and resource limits. Cancellation is signalled to the
-/// body and supervision waits for its return. Interruption after a possible
-/// effect is indeterminate. A normal
+/// its own input, time and resource limits. Cancellation can drop a pending
+/// future; interruption after a possible effect is indeterminate. A normal
 /// return completes the computation, not necessarily an external effect.
 ///
 /// With an explicit retained request, the consuming codec fills its authorized
@@ -59,6 +58,49 @@ pub async fn admit_behavior<S, B, F, E, R>(
     owner: &Owner,
     request: impl Into<BehaviorRequest<R>>,
     bind: B,
+) -> Supervised<(Admission, Option<oneshot::Receiver<R>>), S::Error>
+where
+    S: Store + Send + Sync + 'static,
+    B: FnOnce(ExecutionId, WaitForCancellationFutureOwned, ParentScope<'_, S>) -> Result<F, E>
+        + Send
+        + 'static,
+    F: Future<Output = R> + Send + 'static,
+    R: Send + 'static,
+{
+    admit(supervisor, owner, request, bind, false).await
+}
+
+/// Admit a behavior whose future must settle after cancellation.
+///
+/// This uses the same admission and result delivery as [`admit_behavior`].
+/// The trusted body must observe cancellation and eventually return.
+/// An uncooperative body retains its capacity and delays shutdown.
+///
+/// # Errors
+/// Returns the same admission errors as [`admit_behavior`].
+pub async fn admit_settling_behavior<S, B, F, E, R>(
+    supervisor: &Supervisor<S>,
+    owner: &Owner,
+    request: impl Into<BehaviorRequest<R>>,
+    bind: B,
+) -> Supervised<(Admission, Option<oneshot::Receiver<R>>), S::Error>
+where
+    S: Store + Send + Sync + 'static,
+    B: FnOnce(ExecutionId, WaitForCancellationFutureOwned, ParentScope<'_, S>) -> Result<F, E>
+        + Send
+        + 'static,
+    F: Future<Output = R> + Send + 'static,
+    R: Send + 'static,
+{
+    admit(supervisor, owner, request, bind, true).await
+}
+
+async fn admit<S, B, F, E, R>(
+    supervisor: &Supervisor<S>,
+    owner: &Owner,
+    request: impl Into<BehaviorRequest<R>>,
+    bind: B,
+    settle_on_cancel: bool,
 ) -> Supervised<(Admission, Option<oneshot::Receiver<R>>), S::Error>
 where
     S: Store + Send + Sync + 'static,
@@ -128,7 +170,9 @@ where
             let value = tokio::select! {
                 biased;
                 () = token.cancelled() => {
-                    drop(future.await);
+                    if settle_on_cancel {
+                        drop(future.await);
+                    }
                     return (Terminal::Outcome(Outcome::Indeterminate), None);
                 }
                 result = &mut future => result,

@@ -1,6 +1,6 @@
 //! Admission of an authenticated operation into the host supervisor.
 use north_operation_api::{Admission, InvocationView, RuntimeError};
-use north_runtime::supervisor::{Supervisor, admit_behavior};
+use north_runtime::supervisor::{Supervisor, admit_settling_behavior};
 use north_runtime::{
     Admission as RuntimeAdmission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store,
     Submission,
@@ -49,7 +49,7 @@ impl<S: Store + Send + Sync + 'static> Admission for Admit<S> {
                 return Err(RuntimeError::NotFound);
             }
             let submission = submission(&invocation, session)?;
-            let (admission, receiver) = admit_behavior(
+            let (admission, receiver) = admit_settling_behavior(
                 &supervisor,
                 &owner,
                 submission,

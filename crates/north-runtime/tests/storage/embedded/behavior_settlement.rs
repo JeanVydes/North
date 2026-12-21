@@ -2,7 +2,7 @@
 use super::{Check, DEADLINE, Memory, State, Store, Supervisor, owner, request};
 use north_runtime::{
     Cursor, Observation, Outcome,
-    supervisor::{SupervisionError, admit_behavior},
+    supervisor::{SupervisionError, admit_settling_behavior},
 };
 use std::{convert::Infallible, num::NonZeroUsize};
 use tokio::sync::oneshot;
@@ -21,7 +21,7 @@ async fn cancellation_waits_for_the_behavior_to_settle() -> Check {
         let (entered, running) = oneshot::channel();
         let (observed, cancelled) = oneshot::channel();
         let (release, held) = oneshot::channel();
-        let (_, output) = admit_behavior(&runtime, &user, work, |_, cancellation, _| {
+        let (_, output) = admit_settling_behavior(&runtime, &user, work, |_, cancellation, _| {
             Ok::<_, Infallible>(async move {
                 let _ = entered.send(());
                 cancellation.await;
@@ -34,7 +34,7 @@ async fn cancellation_waits_for_the_behavior_to_settle() -> Check {
         runtime.cancel(&user, &id).await?;
         cancelled.await?;
         assert_eq!(db.snapshot(&user, &id).await?.state(), State::Cancelling);
-        let saturated = admit_behavior(
+        let saturated = admit_settling_behavior(
             &runtime,
             &user,
             request("second", "second", "second")?,
