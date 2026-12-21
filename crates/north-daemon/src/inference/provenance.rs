@@ -59,8 +59,8 @@ impl Provenance {
         if tokens.is_empty() {
             return Ok(None);
         }
-        let tag = self.signature(extension, deployment, &tokens)?.finalize();
-        Ok(Some(ContinuityProof::from_tag(tag.into_bytes().into())))
+        let signature = self.signature(extension, deployment, &tokens)?;
+        Ok(Some(ContinuityProof::sign(signature)))
     }
 
     pub(super) fn verify(
@@ -94,10 +94,12 @@ impl Provenance {
             match (tokens.is_empty(), indexed.remove(&index)) {
                 (true, None) => {}
                 (false, Some(proof)) => {
-                    self.signature(extension, deployment, &tokens)
-                        .map_err(|_| InferenceError::InvalidRequest)?
-                        .verify_slice(proof.tag())
-                        .map_err(|_| InferenceError::IncompatibleContinuity)?;
+                    let signature = self
+                        .signature(extension, deployment, &tokens)
+                        .map_err(|_| InferenceError::InvalidRequest)?;
+                    if !proof.verify(signature) {
+                        return Err(InferenceError::IncompatibleContinuity);
+                    }
                 }
                 _ => return Err(InferenceError::IncompatibleContinuity),
             }

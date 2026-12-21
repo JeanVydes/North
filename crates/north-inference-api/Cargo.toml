@@ -8,11 +8,13 @@ description = "Typed native inference and model catalog contracts for North exte
 
 [dependencies]
 async-trait.workspace = true
+hmac = "0.12"
 north-extension-api.workspace = true
 north-runtime.workspace = true
 north-selection.workspace = true
 norte-core.workspace = true
 serde.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 
 [lints]

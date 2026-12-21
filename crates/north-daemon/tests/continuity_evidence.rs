@@ -88,7 +88,7 @@ fn evidence_binds_extension_deployment_and_native_tokens_across_reopen() -> R {
     );
     let forged = MessageProof {
         index: 0,
-        proof: ContinuityProof::from_tag([0; 32]),
+        proof: serde_json::from_slice::<ContinuityProof>(&serde_json::to_vec(&[0_u8; 32])?)?,
     };
     assert!(verify(&host, &extension, &native, &[forged], &[1; 32]).is_err());
     for ordinal in 0_u32..4100 {

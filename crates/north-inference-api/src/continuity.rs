@@ -1,6 +1,8 @@
 //! Opaque evidence of native continuity issuance by a North instance.
 
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use std::fmt;
 
 /// An authenticated, fixed-size continuity tag. It grants no authority.
@@ -9,18 +11,18 @@ use std::fmt;
 pub struct ContinuityProof([u8; 32]);
 
 impl ContinuityProof {
-    /// Constructs a proof from the host's authentication tag.
+    /// Finalizes the host's authenticated continuity input.
     #[doc(hidden)]
     #[must_use]
-    pub fn from_tag(tag: [u8; 32]) -> Self {
-        Self(tag)
+    pub fn sign(mac: Hmac<Sha256>) -> Self {
+        Self(mac.finalize().into_bytes().into())
     }
 
-    /// Returns the opaque tag for host verification.
+    /// Verifies the host's authenticated continuity input in constant time.
     #[doc(hidden)]
     #[must_use]
-    pub fn tag(&self) -> &[u8; 32] {
-        &self.0
+    pub fn verify(&self, mac: Hmac<Sha256>) -> bool {
+        mac.verify_slice(&self.0).is_ok()
     }
 }
 
