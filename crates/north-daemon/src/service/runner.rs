@@ -6,6 +6,7 @@ use super::operations::{HostServices, OperationServices};
     reason = "module split keeps the parent scope explicit"
 )]
 use super::*;
+use north_runtime::Owner;
 
 /// Run a loopback daemon with operations explicitly supplied by a trusted host.
 ///
@@ -112,37 +113,22 @@ pub(super) async fn serve_bound<
         revoked.clone(),
         compose,
     );
-    let ((ops, permits), source, text) = match prepared {
-        Ok(prepared) => prepared,
+    let started = start_host(
+        &supervisor,
+        &owner,
+        revoked.clone(),
+        prepared,
+        input.extensions,
+    )
+    .await;
+    let (ops, permits, running, text) = match started {
+        Ok(started) => started,
         Err(error) => {
             stop.cancel();
             let _ = worker.await;
             return Err(error);
         }
     };
-    let Ok(operations) = OperationServices::new(ops, &supervisor, &owner, revoked.clone()) else {
-        stop.cancel();
-        let _ = worker.await;
-        return Err(DaemonError::Composition);
-    };
-    let services = HostServices {
-        inference: source,
-        operations,
-    };
-    let running = match start_extensions(input.extensions, &services).await {
-        Ok(running) => running,
-        Err(error) => {
-            stop.cancel();
-            let _ = worker.await;
-            return Err(DaemonError::Extensions(error));
-        }
-    };
-    let HostServices {
-        inference,
-        operations,
-    } = services;
-    drop(inference);
-    let (ops, permits) = operations.finish(permits);
     activation.activate();
     let router = (|| {
         let observations =
@@ -197,6 +183,43 @@ type PreparedServices<S, P> = (
     crate::inference::InferenceServices<S>,
     Option<wire::TextServices>,
 );
+
+type HostOps = (
+    OperationRegistry,
+    Box<dyn Fn(&ScopeCheck) -> bool + Send + Sync>,
+    Option<north_extension_host::RunningExtensions>,
+    Option<wire::TextServices>,
+);
+
+async fn start_host<S, P>(
+    supervisor: &Supervisor<S>,
+    owner: &Owner,
+    revoked: CancellationToken,
+    prepared: Result<PreparedServices<S, P>, DaemonError<S::Error>>,
+    extensions: Option<ExtensionSetup>,
+) -> Result<HostOps, DaemonError<S::Error>>
+where
+    S: Store + Send + Sync + 'static,
+    P: Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
+{
+    let ((ops, permits), source, text) = prepared?;
+    let operations = OperationServices::new(ops, supervisor, owner, revoked)
+        .map_err(|_| DaemonError::Composition)?;
+    let services = HostServices {
+        inference: source,
+        operations,
+    };
+    let running = start_extensions(extensions, &services)
+        .await
+        .map_err(DaemonError::Extensions)?;
+    let HostServices {
+        inference,
+        operations,
+    } = services;
+    drop(inference);
+    let (ops, permits) = operations.finish(permits);
+    Ok((ops, Box::new(permits), running, text))
+}
 
 fn prepare_services<S: Store, P>(
     supervisor: &Supervisor<S>,
