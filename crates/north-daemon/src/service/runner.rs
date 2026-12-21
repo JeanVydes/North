@@ -1,13 +1,13 @@
 //! The embeddable daemon entry point and its supervision binding.
 
+use super::operations::{HostServices, OperationServices};
 #[allow(
     clippy::wildcard_imports,
     reason = "module split keeps the parent scope explicit"
 )]
 use super::*;
-
+use north_runtime::Owner;
 /// Run a loopback daemon with operations explicitly supplied by a trusted host.
-///
 /// The host owns the store lease through shutdown. Compose synchronously, without
 /// effects, and give handlers only the capabilities they need. Operation grants
 /// apply only to discovery and matching session-scoped calls for the authenticated
@@ -95,6 +95,9 @@ pub(super) async fn serve_bound<
         parallelism,
         recovery_bound,
     } = settings;
+    let provenance = crate::inference::provenance::Provenance::open(
+        input.extensions.as_ref().map(|setup| setup.root.root()),
+    )?;
     let listener = TcpListener::bind(listen).await?;
     let address = listener.local_addr()?;
     let stop = CancellationToken::new();
@@ -109,32 +112,38 @@ pub(super) async fn serve_bound<
         &mut input,
         activation.clone(),
         revoked.clone(),
+        Arc::new(provenance),
         compose,
     );
-    let (ops, source, text) = match prepared {
-        Ok(prepared) => prepared,
+    let started = start_host(
+        &supervisor,
+        &owner,
+        revoked.clone(),
+        prepared,
+        input.extensions,
+    )
+    .await;
+    let (ops, permits, running, text) = match started {
+        Ok(started) => started,
         Err(error) => {
             stop.cancel();
             let _ = worker.await;
             return Err(error);
         }
     };
-    let running = match start_extensions(input.extensions, &source).await {
-        Ok(running) => running,
-        Err(error) => {
-            stop.cancel();
-            let _ = worker.await;
-            return Err(error);
-        }
-    };
-    drop(source);
     activation.activate();
     let router = (|| {
         let observations =
             Observations::new(owner.clone(), supervisor.observations(), gate.clone());
         let host = Host::new(owner, supervisor, text, gate.clone())?;
-        wire::prepare((address, bearer), protocol, host, observations, ops)
-            .map_err(DaemonError::from)
+        wire::prepare(
+            (address, bearer),
+            protocol,
+            host,
+            observations,
+            (ops, permits),
+        )
+        .map_err(DaemonError::from)
     })();
     let router = match router {
         Ok(router) => router,
@@ -170,12 +179,53 @@ pub(super) async fn serve_bound<
         super::drain::settle(super::drain::drain::<S>(end, carrier, worker, in_flight)).await;
     finish_extensions(running, outcome).await
 }
-
 type PreparedServices<S, P> = (
     (OperationRegistry, P),
     crate::inference::InferenceServices<S>,
     Option<wire::TextServices>,
 );
+
+type HostOps = (
+    OperationRegistry,
+    Box<dyn Fn(&ScopeCheck) -> bool + Send + Sync>,
+    Option<north_extension_host::RunningExtensions>,
+    Option<wire::TextServices>,
+);
+
+async fn start_host<S, P>(
+    supervisor: &Supervisor<S>,
+    owner: &Owner,
+    revoked: CancellationToken,
+    prepared: Result<PreparedServices<S, P>, DaemonError<S::Error>>,
+    extensions: Option<ExtensionSetup>,
+) -> Result<HostOps, DaemonError<S::Error>>
+where
+    S: Store + Send + Sync + 'static,
+    P: Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
+{
+    let ((ops, permits), source, text) = prepared?;
+    let operations = OperationServices::new(ops, supervisor, owner, revoked)
+        .map_err(|_| DaemonError::Composition)?;
+    let services = HostServices {
+        inference: source,
+        operations,
+    };
+    let running = start_extensions(extensions, &services)
+        .await
+        .map_err(DaemonError::Extensions)?;
+    let HostServices {
+        inference,
+        operations,
+    } = services;
+    drop(inference);
+    let Ok((ops, permits)) = operations.finish(permits) else {
+        if let Some(running) = running {
+            let _ = running.shutdown().await;
+        }
+        return Err(DaemonError::Composition);
+    };
+    Ok((ops, Box::new(permits), running, text))
+}
 
 fn prepare_services<S: Store, P>(
     supervisor: &Supervisor<S>,
@@ -183,6 +233,7 @@ fn prepare_services<S: Store, P>(
     input: &mut ComposedInput,
     activation: Arc<crate::inference::Activation>,
     revoked: CancellationToken,
+    provenance: Arc<crate::inference::provenance::Provenance>,
     compose: impl FnOnce(&Supervisor<S>) -> Result<(OperationRegistry, P), Box<dyn std::error::Error>>,
 ) -> Result<PreparedServices<S, P>, DaemonError<S::Error>> {
     let ops = compose(supervisor).map_err(|_| DaemonError::Composition)?;
@@ -193,24 +244,28 @@ fn prepare_services<S: Store, P>(
         std::mem::take(&mut input.grants),
         supervisor.clone(),
         owner.clone(),
-        activation,
-        revoked,
+        crate::inference::InferenceLifetime {
+            activation,
+            revoked,
+            provenance,
+        },
     )
     .map_err(|_| DaemonError::Composition)?;
     Ok((ops, source, text))
 }
 
-async fn start_extensions<S: Store + Send + Sync + 'static>(
+async fn start_extensions(
     extensions: Option<ExtensionSetup>,
-    source: &crate::inference::InferenceServices<S>,
-) -> Result<Option<north_extension_host::RunningExtensions>, DaemonError<S::Error>> {
+    source: &dyn north_extension_host::HostServiceSource,
+) -> Result<Option<north_extension_host::RunningExtensions>, Box<dyn std::error::Error + Send + Sync>>
+{
     let Some(setup) = extensions else {
         return Ok(None);
     };
     north_extension_host::initialize_all(setup.registrations, &setup.root, source)
         .await
         .map(Some)
-        .map_err(|error| DaemonError::Extensions(Box::new(error)))
+        .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
 }
 
 async fn finish_extensions<E: std::error::Error + 'static>(

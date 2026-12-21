@@ -67,6 +67,54 @@ where
     F: Future<Output = R> + Send + 'static,
     R: Send + 'static,
 {
+    admit(supervisor, owner, request, bind, CancellationPolicy::Drop).await
+}
+
+/// Admit a behavior whose future must settle after cancellation.
+///
+/// This uses the same admission and result delivery as [`admit_behavior`].
+/// The trusted body must observe cancellation and eventually return.
+/// An uncooperative body retains its capacity and delays shutdown.
+///
+/// # Errors
+/// Returns the same admission errors as [`admit_behavior`].
+pub async fn admit_settling_behavior<S, B, F, E, R>(
+    supervisor: &Supervisor<S>,
+    owner: &Owner,
+    request: impl Into<BehaviorRequest<R>>,
+    bind: B,
+) -> Supervised<(Admission, Option<oneshot::Receiver<R>>), S::Error>
+where
+    S: Store + Send + Sync + 'static,
+    B: FnOnce(ExecutionId, WaitForCancellationFutureOwned, ParentScope<'_, S>) -> Result<F, E>
+        + Send
+        + 'static,
+    F: Future<Output = R> + Send + 'static,
+    R: Send + 'static,
+{
+    admit(supervisor, owner, request, bind, CancellationPolicy::Settle).await
+}
+
+enum CancellationPolicy {
+    Drop,
+    Settle,
+}
+
+async fn admit<S, B, F, E, R>(
+    supervisor: &Supervisor<S>,
+    owner: &Owner,
+    request: impl Into<BehaviorRequest<R>>,
+    bind: B,
+    cancellation: CancellationPolicy,
+) -> Supervised<(Admission, Option<oneshot::Receiver<R>>), S::Error>
+where
+    S: Store + Send + Sync + 'static,
+    B: FnOnce(ExecutionId, WaitForCancellationFutureOwned, ParentScope<'_, S>) -> Result<F, E>
+        + Send
+        + 'static,
+    F: Future<Output = R> + Send + 'static,
+    R: Send + 'static,
+{
     let BehaviorRequest {
         submission: request,
         encode,
@@ -123,10 +171,17 @@ where
             }
             // Cancelling a parent can wake a child and make the body ready in
             // the same poll. Never turn that interruption into a success.
+            let mut future = std::pin::pin!(future);
             let value = tokio::select! {
                 biased;
-                () = token.cancelled() => return (Terminal::Outcome(Outcome::Indeterminate), None),
-                result = future => result,
+                () = token.cancelled() => {
+                    match cancellation {
+                        CancellationPolicy::Drop => {}
+                        CancellationPolicy::Settle => drop(future.await),
+                    }
+                    return (Terminal::Outcome(Outcome::Indeterminate), None);
+                }
+                result = &mut future => result,
             };
             if token.is_cancelled() {
                 return (Terminal::Outcome(Outcome::Indeterminate), None);

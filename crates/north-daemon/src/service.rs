@@ -234,13 +234,14 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn stock_operations() -> (OperationRegistry, fn(&ScopeCheck) -> bool) {
-    (OperationRegistry::new(0, 16_384, 16_384), |_| false)
+    (OperationRegistry::new(16, 16_384, 16_384), |_| false)
 }
 
 mod admin;
 mod composed;
 mod drain;
 mod extensions;
+mod operations;
 mod runner;
 pub use composed::{CompiledComposition, CompiledExtension, start_composed};
 use extensions::ExtensionSetup;

@@ -7,11 +7,13 @@
 
 pub mod binding;
 pub mod catalog;
+pub mod continuity;
 pub mod error;
 pub mod inference;
 
 pub use binding::BindingDescriptor;
 pub use catalog::{ModelCatalog, ModelCatalogContract, ModelSelection};
+pub use continuity::{ContinuityProof, EvidenceError, InferenceResult, MessageProof};
 pub use error::{InferenceError, SelectionError};
 pub use inference::{InferenceContract, InferenceRequest, InferenceService};
 

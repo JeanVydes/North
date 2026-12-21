@@ -201,6 +201,17 @@ agent host, bind each current turn to one actual deployment. Never infer
 provenance from the stamped receipt or from an SDK model name.
 Transform or remove incompatible material before fingerprinting, never after.
 
+The composed daemon records hashes of native continuity tokens against the
+extension and exact deployment in its private instance directory. A keyed
+MAC using the daemon credential authenticates the bounded ledger before it
+is loaded on restart. The ledger contains no token payloads. Its exclusive
+lock permits one daemon writer per instance. A changed credential, damaged
+ledger or invalid signature prevents startup; unknown, conflicting or
+different-deployment tokens are rejected. Preserve the instance directory
+and credential when reopening conversations. The ledger does not provide
+rollback protection against a local actor able to replace private instance
+files, and it is independent of execution recovery.
+
 For receipt matching, `BoundModel::commitment` computes SHA-256 over
 `north:inference:v1`, the fixed 32-byte deployment digest, then the native
 provider ID, model ID and original host fingerprint, each prefixed by its

@@ -1,111 +1,164 @@
-//! Bounded continuity provenance within one inference service instance.
+//! Self-contained authentication of native continuity issuance.
 
-use crate::inference::mapping::{request_tokens, result_tokens, token_key};
-use norte_core::{Accumulated, ModelRequest};
-use north_inference_api::InferenceError;
+use crate::inference::signing_key::SigningKey;
+use hmac::{Hmac, Mac};
+use norte_core::{Accumulated, ContinuityToken, ModelRequest, Part};
+use north_extension_api::ExtensionId;
+use north_inference_api::{ContinuityProof, EvidenceError, InferenceError, MessageProof};
+use sha2::Sha256;
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::io::{self, Write};
+use std::path::Path;
 
-/// Maximum retained token identities per service instance.
-const MAX_ENTRIES: usize = 4096;
-/// Maximum tokens processed from one request or result.
 const MAX_TOKENS: usize = 256;
+const MAX_TOKEN_BYTES: usize = 64 * 1024;
+const MAX_PARTS: usize = 65_536;
+const MAX_DEPTH: usize = 64;
+type Signature = Hmac<Sha256>;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Origin {
-    Deployment([u8; 32]),
-    Contradicted,
-}
-
-#[derive(Default)]
-struct Entries {
-    by_key: BTreeMap<String, Origin>,
-    saturated: bool,
-}
-
-/// Maps each opaque token identity to the deployment that produced it.
-///
-/// Guarantees, precisely: within one running service instance a token is
-/// accepted only when it was produced by the same deployment. Unknown tokens
-/// (including every token after a daemon restart, since nothing here is
-/// durable), contradictory tokens and tokens recorded for another deployment
-/// are rejected. Storage and per-request processing are bounded; once
-/// saturated, continuity is refused instead of evicting evidence. Complete
-/// native messages are never modified: only token identities are hashed.
-pub(super) struct Provenance {
-    entries: Mutex<Entries>,
-}
+/// Instance authority. Without an instance directory it is ephemeral.
+pub(crate) struct Provenance(SigningKey);
 
 impl Provenance {
-    pub(super) fn new() -> Self {
-        Self {
-            entries: Mutex::new(Entries::default()),
+    pub(crate) fn open(root: Option<&Path>) -> io::Result<Self> {
+        SigningKey::open(root).map(Self)
+    }
+
+    fn signature(
+        &self,
+        extension: &ExtensionId,
+        deployment: &[u8; 32],
+        tokens: &[&ContinuityToken],
+    ) -> Result<Signature, EvidenceError> {
+        if tokens.len() > MAX_TOKENS {
+            return Err(EvidenceError);
         }
+        let mut mac = Signature::new_from_slice(self.0.bytes()).map_err(|_| EvidenceError)?;
+        field(&mut mac, b"north:continuity-proof:v1");
+        field(&mut mac, extension.as_str().as_bytes());
+        field(&mut mac, deployment);
+        field(&mut mac, &(tokens.len() as u64).to_be_bytes());
+        for token in tokens {
+            if token.len() > MAX_TOKEN_BYTES {
+                return Err(EvidenceError);
+            }
+            let mut encoded = BoundedBytes(Vec::new());
+            serde_json::to_writer(&mut encoded, token).map_err(|_| EvidenceError)?;
+            field(&mut mac, &encoded.0);
+        }
+        Ok(mac)
     }
 
-    fn lock(&self) -> MutexGuard<'_, Entries> {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    pub(super) fn issue(
+        &self,
+        extension: &ExtensionId,
+        result: &Accumulated,
+        deployment: &[u8; 32],
+    ) -> Result<Option<ContinuityProof>, EvidenceError> {
+        let tokens = collect(&result.parts)?;
+        if tokens.is_empty() {
+            return Ok(None);
+        }
+        let signature = self.signature(extension, deployment, &tokens)?;
+        Ok(Some(ContinuityProof::sign(signature)))
     }
 
-    /// Accepts a request only when every carried token is known for the
-    /// selected deployment.
     pub(super) fn verify(
         &self,
+        extension: &ExtensionId,
         request: &ModelRequest,
-        deployment: [u8; 32],
+        proofs: &[MessageProof],
+        deployment: &[u8; 32],
     ) -> Result<(), InferenceError> {
-        let tokens = request_tokens(request, MAX_TOKENS);
-        if tokens.is_empty() {
-            return Ok(());
+        if proofs.len() > request.messages.len() {
+            return Err(InferenceError::IncompatibleContinuity);
         }
-        let entries = self.lock();
-        if entries.saturated {
-            return Err(InferenceError::CapacityExceeded);
+        let mut total = 0_usize;
+        for message in &request.messages {
+            let tokens = collect(&message.parts).map_err(|_| InferenceError::InvalidRequest)?;
+            total = total.saturating_add(tokens.len());
+            if total > MAX_TOKENS {
+                return Err(InferenceError::InvalidRequest);
+            }
         }
-        for token in &tokens {
-            let key = token_key(token).ok_or(InferenceError::IncompatibleContinuity)?;
-            match entries.by_key.get(&key) {
-                Some(Origin::Deployment(origin)) if *origin == deployment => {}
+        let mut indexed = BTreeMap::new();
+        for proof in proofs {
+            if proof.index >= request.messages.len()
+                || indexed.insert(proof.index, &proof.proof).is_some()
+            {
+                return Err(InferenceError::IncompatibleContinuity);
+            }
+        }
+        for (index, message) in request.messages.iter().enumerate() {
+            let tokens = collect(&message.parts).map_err(|_| InferenceError::InvalidRequest)?;
+            match (tokens.is_empty(), indexed.remove(&index)) {
+                (true, None) => {}
+                (false, Some(proof)) => {
+                    let signature = self
+                        .signature(extension, deployment, &tokens)
+                        .map_err(|_| InferenceError::InvalidRequest)?;
+                    if !proof.verify(signature) {
+                        return Err(InferenceError::IncompatibleContinuity);
+                    }
+                }
                 _ => return Err(InferenceError::IncompatibleContinuity),
             }
         }
         Ok(())
     }
+}
 
-    /// Records tokens produced by a settled inference.
-    ///
-    /// # Errors
-    /// Returns an error when provenance can no longer be recorded, so a
-    /// required record is never silently dropped.
-    pub(super) fn record(
-        &self,
-        accumulated: &Accumulated,
-        deployment: [u8; 32],
-    ) -> Result<(), InferenceError> {
-        let tokens = result_tokens(accumulated, MAX_TOKENS);
-        if tokens.is_empty() {
-            return Ok(());
+fn field(mac: &mut Signature, bytes: &[u8]) {
+    mac.update(&(bytes.len() as u64).to_be_bytes());
+    mac.update(bytes);
+}
+
+struct BoundedBytes(Vec<u8>);
+
+impl Write for BoundedBytes {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.0.len().saturating_add(bytes.len()) > MAX_TOKEN_BYTES {
+            return Err(io::Error::other("continuity token exceeds its bound"));
         }
-        let mut entries = self.lock();
-        for token in &tokens {
-            let Some(key) = token_key(token) else {
-                entries.saturated = true;
-                return Err(InferenceError::CapacityExceeded);
-            };
-            match entries.by_key.get(&key) {
-                Some(Origin::Deployment(origin)) if *origin == deployment => {}
-                Some(_) => {
-                    entries.by_key.insert(key, Origin::Contradicted);
-                }
-                None => {
-                    if entries.by_key.len() >= MAX_ENTRIES {
-                        entries.saturated = true;
-                        return Err(InferenceError::CapacityExceeded);
-                    }
-                    entries.by_key.insert(key, Origin::Deployment(deployment));
-                }
-            }
-        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+fn collect(parts: &[Part]) -> Result<Vec<&ContinuityToken>, EvidenceError> {
+    let mut tokens = Vec::new();
+    let mut count = 0;
+    walk(parts, 0, &mut count, &mut tokens)?;
+    Ok(tokens)
+}
+
+fn walk<'a>(
+    parts: &'a [Part],
+    depth: usize,
+    count: &mut usize,
+    tokens: &mut Vec<&'a ContinuityToken>,
+) -> Result<(), EvidenceError> {
+    if depth > MAX_DEPTH {
+        return Err(EvidenceError);
+    }
+    for part in parts {
+        *count = count.saturating_add(1);
+        if *count > MAX_PARTS {
+            return Err(EvidenceError);
+        }
+        if let Some(token) = part.continuity() {
+            if tokens.len() >= MAX_TOKENS {
+                return Err(EvidenceError);
+            }
+            tokens.push(token);
+        }
+        if let Part::ToolResult(result) = part {
+            walk(&result.parts, depth.saturating_add(1), count, tokens)?;
+        }
+    }
+    Ok(())
 }

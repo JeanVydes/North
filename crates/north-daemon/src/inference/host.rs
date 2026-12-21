@@ -16,6 +16,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
+/// Shared lifetime and continuity authority of the inference services.
+pub(crate) struct InferenceLifetime {
+    pub(crate) activation: Arc<Activation>,
+    pub(crate) revoked: CancellationToken,
+    pub(crate) provenance: Arc<crate::inference::provenance::Provenance>,
+}
+
 /// Host services for one daemon instance.
 pub(crate) struct InferenceServices<S: Store> {
     bindings: BTreeMap<BindingAlias, BoundModel>,
@@ -26,6 +33,7 @@ pub(crate) struct InferenceServices<S: Store> {
     activation: Arc<Activation>,
     revoked: CancellationToken,
     reserved: BTreeSet<HostServiceDeclaration>,
+    provenance: Arc<crate::inference::provenance::Provenance>,
 }
 
 impl<S: Store> InferenceServices<S> {
@@ -35,8 +43,7 @@ impl<S: Store> InferenceServices<S> {
         grants: BTreeMap<ExtensionId, BTreeSet<BindingAlias>>,
         supervisor: Supervisor<S>,
         owner: Owner,
-        activation: Arc<Activation>,
-        revoked: CancellationToken,
+        lifetime: InferenceLifetime,
     ) -> Result<Self, north_extension_api::CompositionError> {
         Ok(Self {
             bindings,
@@ -44,9 +51,10 @@ impl<S: Store> InferenceServices<S> {
             grants,
             supervisor,
             owner,
-            activation,
-            revoked,
+            activation: lifetime.activation,
+            revoked: lifetime.revoked,
             reserved: reserved_declarations()?,
+            provenance: lifetime.provenance,
         })
     }
 }
@@ -82,7 +90,7 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for InferenceServices<S
             owner: self.owner.clone(),
             activation: Arc::clone(&self.activation),
             revoked: self.revoked.clone(),
-            provenance: Arc::new(crate::inference::provenance::Provenance::new()),
+            provenance: Arc::clone(&self.provenance),
         }))?;
         Ok(set)
     }

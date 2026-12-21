@@ -9,7 +9,7 @@ mod failure;
 mod inference;
 mod observe;
 mod retained;
-pub use behavior::admit_behavior;
+pub use behavior::{admit_behavior, admit_settling_behavior};
 pub use binding::BoundModel;
 pub use failure::{FailureCategory, GenerationFailure, GenerationOutcome};
 pub use inference::{Inference, ParentScope, generate_supervised};

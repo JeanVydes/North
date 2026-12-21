@@ -1,0 +1,20 @@
+[package]
+name = "north-operation-api"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Typed RAEP operation contribution contract for North extensions"
+
+[dependencies]
+north-extension-api.workspace = true
+raep-ports.workspace = true
+raep-server.workspace = true
+raep-types.workspace = true
+schemars.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio-util.workspace = true
+
+[lints]
+workspace = true

@@ -1,9 +1,9 @@
 //! The supervised native inference service.
 
+use crate::continuity::{InferenceResult, MessageProof};
 use crate::error::InferenceError;
-use norte_core::{Accumulated, ModelRequest};
+use norte_core::ModelRequest;
 use north_extension_api::ServiceContract;
-use north_runtime::ExecutionId;
 use north_selection::BindingAlias;
 
 /// One native inference request against an installed binding.
@@ -12,6 +12,8 @@ pub struct InferenceRequest {
     pub binding: BindingAlias,
     /// Complete native SDK request, including its model identity.
     pub request: ModelRequest,
+    /// Evidence indexed into the native messages.
+    pub continuity: Vec<MessageProof>,
 }
 
 /// Executes one supervised inference under North's authority.
@@ -23,10 +25,7 @@ pub trait InferenceService: Send + Sync {
     /// Distinguishes lifecycle state, binding authority, model mismatch,
     /// invalid input, continuity, capacity, cancellation and execution
     /// failure.
-    async fn infer(
-        &self,
-        request: InferenceRequest,
-    ) -> Result<(ExecutionId, Accumulated), InferenceError>;
+    async fn infer(&self, request: InferenceRequest) -> Result<InferenceResult, InferenceError>;
 }
 
 /// Marker for the host-owned inference service.

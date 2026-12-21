@@ -113,6 +113,7 @@ async fn settle(
         match inference
             .infer(InferenceRequest {
                 binding: alias(binding),
+                continuity: Vec::new(),
                 request: request(catalog, binding, prompt),
             })
             .await
@@ -124,7 +125,8 @@ async fn settle(
                 last = "capacity-not-released".to_owned();
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
-            Ok((_, accumulated)) => {
+            Ok(result) => {
+                let accumulated = result.accumulated;
                 return Ok(format!(
                     "{}:{:?}:{:?}",
                     text(&accumulated),
@@ -193,19 +195,21 @@ async fn inference_report(inference: &dyn InferenceService, catalog: &dyn ModelC
     let unauthorized = inference
         .infer(InferenceRequest {
             binding: alias("ungranted"),
+            continuity: Vec::new(),
             request: request(catalog, "primary", "unauthorized"),
         })
         .await
-        .map(|(_, value)| text(&value))
+        .map(|result| text(&result.accumulated))
         .map_err(|error| inference_variant(&error).to_owned());
     let _ = writeln!(out, "unauthorized={unauthorized:?}");
     let mismatch = inference
         .infer(InferenceRequest {
             binding: alias("primary"),
+            continuity: Vec::new(),
             request: ModelRequest::new(reference("gpt-6.2-astra"), vec![Message::user("mismatch")]),
         })
         .await
-        .map(|(_, value)| text(&value))
+        .map(|result| text(&result.accumulated))
         .map_err(|error| inference_variant(&error).to_owned());
     let _ = writeln!(out, "mismatch={mismatch:?}");
     let mut continuity = ModelRequest::new(reference("gpt-6.3-astra"), vec![Message::user("continuity")]);
@@ -222,10 +226,11 @@ async fn inference_report(inference: &dyn InferenceService, catalog: &dyn ModelC
     let continuity_result = inference
         .infer(InferenceRequest {
             binding: alias("primary"),
+            continuity: Vec::new(),
             request: continuity,
         })
         .await
-        .map(|(_, value)| text(&value))
+        .map(|result| text(&result.accumulated))
         .map_err(|error| inference_variant(&error).to_owned());
     let _ = writeln!(out, "continuity={continuity_result:?}");
     let mut oversized = request(catalog, "primary", "oversized");
@@ -233,10 +238,11 @@ async fn inference_report(inference: &dyn InferenceService, catalog: &dyn ModelC
     let oversized = inference
         .infer(InferenceRequest {
             binding: alias("primary"),
+            continuity: Vec::new(),
             request: oversized,
         })
         .await
-        .map(|(_, value)| text(&value))
+        .map(|result| text(&result.accumulated))
         .map_err(|error| inference_variant(&error).to_owned());
     let _ = writeln!(out, "oversized={oversized:?}");
     let mut many = request(catalog, "primary", "many tokens");
@@ -257,10 +263,11 @@ async fn inference_report(inference: &dyn InferenceService, catalog: &dyn ModelC
     let tokens = inference
         .infer(InferenceRequest {
             binding: alias("primary"),
+            continuity: Vec::new(),
             request: many,
         })
         .await
-        .map(|(_, value)| text(&value))
+        .map(|result| text(&result.accumulated))
         .map_err(|error| inference_variant(&error).to_owned());
     let _ = writeln!(out, "tokens={tokens:?}");
     let second_wire = settle(inference, catalog, "custom-responses", "responses request").await;
@@ -275,12 +282,13 @@ async fn cancel_report(
     // Dropping the public call must cancel its execution, not leave it running.
     let held = inference.infer(InferenceRequest {
         binding: alias("primary"),
+        continuity: Vec::new(),
         request: request(catalog, "primary", "HOLD request"),
     });
     let cancellation = tokio::time::timeout(Duration::from_millis(500), held).await;
     let label = match cancellation {
         Err(_) => "timed-out".to_owned(),
-        Ok(Ok((_, value))) => format!("completed:{}", text(&value)),
+        Ok(Ok(result)) => format!("completed:{}", text(&result.accumulated)),
         Ok(Err(error)) => format!("failed:{}", inference_variant(&error)),
     };
     let _ = writeln!(out, "cancel={label}");
@@ -326,6 +334,7 @@ impl Extension for Probe {
         let not_ready = inference
             .infer(InferenceRequest {
                 binding: alias("primary"),
+                continuity: Vec::new(),
                 request: request(&*catalog, "primary", "before activation"),
             })
             .await

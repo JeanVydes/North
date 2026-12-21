@@ -146,7 +146,7 @@ North also provides two host-owned services to extensions that declare them:
 capabilities, selection by alias or independent provider/model identity,
 explicit default) and `north.inference.execute` (`InferenceService`: one
 supervised native `ModelRequest` returning the execution identity and the
-complete `Accumulated` result). They are owned by North, never by an
+complete `Accumulated` result and optional continuity evidence). They are owned by North, never by an
 extension; extension manifests may not provide those identities.
 
 Installed bindings are exposed per consumer only through explicit operator
@@ -164,6 +164,15 @@ configured default binding is exposed only when authorized. The catalog is
 deterministic and performs no network or ICR work; inference rechecks
 authority and runs through the existing supervisor admission, model binding
 and settlement.
+
+When a result contains native continuity tokens, North issues an opaque
+HMAC-SHA256 proof bound to the consuming extension and exact effective
+deployment. Consumers retain the proof with its native message and submit
+indexed proofs on subsequent requests. North verifies them before admission.
+The proof authenticates token issuance and grants no model authority. The
+composed instance stores a private signing key in its instance directory.
+Embedded hosts without a persistent instance directory use an ephemeral key,
+so their proofs cannot be verified after restart. No token ledger is kept.
 
 ## Typed services and injection
 
@@ -336,8 +345,7 @@ Builds run with an explicit environment allowlist: provider credentials and
 the daemon token are not inherited. This does not claim filesystem isolation
 or sandboxing from trusted native code; the assigned directory is an
 ownership convention. License, display name and repository metadata confer
-no trust. There is no marketplace, hot reload, ABI stability promise or
-external RAEP operation contributed by extensions in this increment.
+no trust. There is no marketplace, hot reload or ABI stability promise.
 
 ## Writing an independent extension
 
@@ -355,3 +363,28 @@ external RAEP operation contributed by extensions in this increment.
 The packages under `fixtures/extensions/` are a complete working provider,
 consumer and observer example and run through the acceptance suite in
 `crates/north-extension-host/tests/`.
+
+## Operation contribution
+
+An extension that needs to expose behavior over RAEP requires the host-owned
+`north.operations.contribute` service (0.1.0). It implements
+`north_operation_api::OperationSource`: `register` receives a bounded
+`OperationRegistrar` exposing typed RAEP registration and a `Behavior`
+capability, and `authorize` states which exact scope checks it is willing to
+serve. Registration alone grants nothing: the daemon asks the source for each
+invocation and independently enforces its grants and revocation.
+
+The contributed operation identity and version must be provided by the
+contributing extension's validated manifest. The host binds authorization to
+that exact identity. Duplicate identities and incomplete or unauthorized
+registration fail composition before readiness. Contributions cannot be added
+after the registry is closed.
+
+Read-only registration rejects mutating descriptors. Supervised registration
+installs a host-owned RAEP adapter around the contributor's typed work.
+North derives the execution identity from the authenticated invocation and
+uses the existing supervisor to admit work, preserve observations and settle
+the result. The adapter signals cancellation and waits for physical settlement
+before reclaiming capacity. An uncooperative body can delay shutdown.
+Other callers of `admit_behavior` retain cancellation-by-drop semantics.
+An interruption after a possible effect remains indeterminate.
