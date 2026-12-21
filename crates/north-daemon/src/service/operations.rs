@@ -9,22 +9,17 @@ use crate::inference::InferenceServices;
 use north_extension_api::{CompositionError, ExtensionId, ExtensionManifest};
 use north_extension_host::{HostError, HostServiceDeclaration, HostServiceSet, HostServiceSource};
 use north_operation_api::{
-    Admission, Behavior, InvocationView, OperationContract, OperationContractId,
-    OperationContributor, OperationError, OperationRegistrar, OperationSource, RuntimeError,
-    ScopeCheck,
+    Behavior, OperationContract, OperationContractId, OperationContributor, OperationError,
+    OperationRegistrar, OperationSource, ScopeCheck,
 };
-use north_runtime::supervisor::{Supervisor, admit_behavior};
-use north_runtime::{
-    Admission as RuntimeAdmission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store,
-    Submission,
-};
-use raep_ports::BoxFuture;
+use north_runtime::supervisor::Supervisor;
+use north_runtime::{Owner, Store};
 use raep_server::OperationRegistry;
-use sha2::{Digest, Sha256};
-use std::any::Any;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
+
+mod admission;
 
 /// Registry entries installed by extensions in one daemon instance.
 struct OperationState {
@@ -54,7 +49,7 @@ impl<S: Store + Send + Sync + 'static> OperationServices<S> {
         owner: &Owner,
         revoked: CancellationToken,
     ) -> Result<Self, CompositionError> {
-        let behavior = Behavior::new(Arc::new(Admit {
+        let behavior = Behavior::new(Arc::new(admission::Admit {
             supervisor: supervisor.clone(),
             owner: owner.clone(),
         }));
@@ -219,141 +214,5 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for HostServices<S> {
         let mut set = self.inference.services_for(manifest.id())?;
         set.merge(self.operations.services_for_manifest(manifest)?);
         Ok(set)
-    }
-}
-
-/// Runtime admission bound to one daemon supervisor and owner.
-struct Admit<S: Store> {
-    supervisor: Supervisor<S>,
-    owner: Owner,
-}
-
-impl<S: Store + Send + Sync + 'static> Admission for Admit<S> {
-    fn admit(
-        &self,
-        invocation: InvocationView,
-        cancellation: CancellationToken,
-        work: BoxFuture<'static, Box<dyn Any + Send>>,
-    ) -> BoxFuture<'static, Result<Box<dyn Any + Send>, RuntimeError>> {
-        let supervisor = self.supervisor.clone();
-        let owner = self.owner.clone();
-        Box::pin(async move {
-            if invocation.principal().tenant.is_some()
-                || invocation.principal().subject.as_str() != owner.principal().as_str()
-            {
-                return Err(RuntimeError::Denied {
-                    reason: "operation principal is not the host owner".to_owned(),
-                });
-            }
-            let session = match invocation.resource() {
-                north_operation_api::ResourceRef::Session(id) => {
-                    Some(SessionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)?)
-                }
-                north_operation_api::ResourceRef::Server => None,
-                _ => return Err(RuntimeError::InvalidIdentifier),
-            };
-            if let Some(session) = &session
-                && !supervisor
-                    .exists(&owner, session)
-                    .await
-                    .map_err(|_| RuntimeError::NotFound)?
-            {
-                return Err(RuntimeError::NotFound);
-            }
-            let submission = submission(&invocation, session)?;
-            let (admission, receiver) = admit_behavior(
-                &supervisor,
-                &owner,
-                submission,
-                move |_id, stopped, _scope| {
-                    let cancellation = cancellation.clone();
-                    Ok::<_, std::convert::Infallible>(async move {
-                        let mut work = std::pin::pin!(work);
-                        tokio::select! {
-                            biased;
-                            () = stopped => {
-                                cancellation.cancel();
-                                drop(work.await);
-                                None
-                            }
-                            value = &mut work => Some(value),
-                        }
-                    })
-                },
-            )
-            .await
-            .map_err(|error| RuntimeError::Failed {
-                message: bounded(&format!("behavior admission failed: {error}")),
-                retryable: false,
-            })?;
-            match admission {
-                RuntimeAdmission::Fresh(_) => {}
-                RuntimeAdmission::Replay(_) => {
-                    return Err(RuntimeError::OutcomeUnknown {
-                        message: "the invocation was already admitted and its transient result is not recoverable".to_owned(),
-                    });
-                }
-            }
-            let Some(receiver) = receiver else {
-                return Err(RuntimeError::OutcomeUnknown {
-                    message: "no result channel was reserved".to_owned(),
-                });
-            };
-            match receiver.await {
-                Ok(Some(value)) => Ok(value),
-                Ok(None) => Err(RuntimeError::Failed {
-                    message: "the admitted behavior was cancelled".to_owned(),
-                    retryable: false,
-                }),
-                Err(_) => Err(RuntimeError::OutcomeUnknown {
-                    message: "the admitted behavior did not deliver a result".to_owned(),
-                }),
-            }
-        })
-    }
-}
-
-/// Stable runtime identity for one RAEP invocation.
-///
-/// The key is scoped by the owner and derived from the caller's invocation
-/// identity; the fingerprint commits the request semantics RAEP validated.
-fn submission(
-    invocation: &InvocationView,
-    session: Option<SessionId>,
-) -> Result<Submission, RuntimeError> {
-    let key = digest(&[
-        b"north/host/operation/key/v1",
-        invocation.invocation().as_str().as_bytes(),
-    ]);
-    let fingerprint = digest(&[
-        b"north/host/operation/fingerprint/v1",
-        invocation.invocation().as_str().as_bytes(),
-        invocation.fingerprint(),
-    ]);
-    let execution = digest(&[
-        b"north/host/operation/execution/v1",
-        invocation.invocation().as_str().as_bytes(),
-    ]);
-    let key = RequestKey::new(key).map_err(|_| RuntimeError::InvalidIdentifier)?;
-    let fingerprint = Fingerprint::new(fingerprint).map_err(|_| RuntimeError::InvalidIdentifier)?;
-    let execution = ExecutionId::new(execution).map_err(|_| RuntimeError::InvalidIdentifier)?;
-    Ok(Submission::new(session, key, fingerprint, execution))
-}
-
-fn digest(fields: &[&[u8]]) -> String {
-    let mut hash = Sha256::new();
-    for field in fields {
-        hash.update(u64::try_from(field.len()).unwrap_or(u64::MAX).to_be_bytes());
-        hash.update(field);
-    }
-    format!("{:x}", hash.finalize())
-}
-
-fn bounded(text: &str) -> String {
-    let safe: String = text.chars().filter(|c| !c.is_control()).take(256).collect();
-    if safe.is_empty() {
-        "behavior admission failed".to_owned()
-    } else {
-        safe
     }
 }
