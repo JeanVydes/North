@@ -26,7 +26,20 @@ impl Admission for DenyAdmission {
     }
 }
 
-struct Query(SideEffect);
+struct Query {
+    effect: SideEffect,
+    id: OperationContractId,
+}
+
+fn query(effect: SideEffect) -> Result<Query, Box<dyn std::error::Error>> {
+    Ok(Query {
+        effect,
+        id: OperationContractId {
+            name: ExtensionName::new("example.query")?,
+            version: ContractVersion::new("0.1.0")?,
+        },
+    })
+}
 
 impl OperationSpec for Query {
     type Input = String;
@@ -37,10 +50,7 @@ impl OperationSpec for Query {
             .into_generator()
             .into_root_schema_for::<String>();
         OperationDescriptor {
-            id: OperationContractId {
-                name: ExtensionName::new("example.query").unwrap_or_else(|error| panic!("{error}")),
-                version: ContractVersion::new("0.1.0").unwrap_or_else(|error| panic!("{error}")),
-            },
+            id: self.id.clone(),
             title: "Query".into(),
             description: None,
             input_schema: schema.clone().into(),
@@ -48,7 +58,7 @@ impl OperationSpec for Query {
             scope: Scope::Standard(StandardScope::Discover),
             resources: vec![ResourceKind::Server],
             requires: CapabilitySet::new(),
-            side_effect: self.0,
+            side_effect: self.effect,
             mode: InvocationMode::Immediate,
             idempotency: Idempotency::Natural,
         }
@@ -67,24 +77,26 @@ impl OperationHandler for Query {
 }
 
 #[test]
-fn read_only_registration_rejects_mutations_and_duplicates() {
+fn read_only_registration_rejects_mutations_and_duplicates()
+-> Result<(), Box<dyn std::error::Error>> {
     let mut registry = OperationRegistry::new(8, 16_384, 16_384);
     let behavior = Behavior::new(Arc::new(DenyAdmission));
     let mut registrar = OperationRegistrar::new(&mut registry, behavior);
     assert!(
         registrar
-            .register_read_only(Query(SideEffect::Mutating))
+            .register_read_only(query(SideEffect::Mutating)?)
             .is_err()
     );
     assert!(registrar.failed());
     assert!(
         registrar
-            .register_read_only(Query(SideEffect::ReadOnly))
+            .register_read_only(query(SideEffect::ReadOnly)?)
             .is_ok()
     );
     assert!(
         registrar
-            .register_read_only(Query(SideEffect::ReadOnly))
+            .register_read_only(query(SideEffect::ReadOnly)?)
             .is_err()
     );
+    Ok(())
 }
