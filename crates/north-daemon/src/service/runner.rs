@@ -7,9 +7,7 @@ use super::operations::{HostServices, OperationServices};
 )]
 use super::*;
 use north_runtime::Owner;
-
 /// Run a loopback daemon with operations explicitly supplied by a trusted host.
-///
 /// The host owns the store lease through shutdown. Compose synchronously, without
 /// effects, and give handlers only the capabilities they need. Operation grants
 /// apply only to discovery and matching session-scoped calls for the authenticated
@@ -182,7 +180,6 @@ pub(super) async fn serve_bound<
         super::drain::settle(super::drain::drain::<S>(end, carrier, worker, in_flight)).await;
     finish_extensions(running, outcome).await
 }
-
 type PreparedServices<S, P> = (
     (OperationRegistry, P),
     crate::inference::InferenceServices<S>,
