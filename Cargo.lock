@@ -1464,6 +1464,7 @@ dependencies = [
  "north-extension-api",
  "north-extension-host",
  "north-inference-api",
+ "north-operation-api",
  "north-runtime",
  "north-selection",
  "north-store-memory",
@@ -1528,6 +1529,20 @@ dependencies = [
  "north-runtime",
  "north-selection",
  "thiserror",
+]
+
+[[package]]
+name = "north-operation-api"
+version = "0.1.0"
+dependencies = [
+ "north-extension-api",
+ "raep-ports",
+ "raep-server",
+ "raep-types",
+ "schemars",
+ "serde",
+ "thiserror",
+ "tokio-util",
 ]
 
 [[package]]

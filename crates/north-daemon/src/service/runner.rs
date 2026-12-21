@@ -1,5 +1,6 @@
 //! The embeddable daemon entry point and its supervision binding.
 
+use super::operations::{HostServices, OperationServices};
 #[allow(
     clippy::wildcard_imports,
     reason = "module split keeps the parent scope explicit"
@@ -111,7 +112,7 @@ pub(super) async fn serve_bound<
         revoked.clone(),
         compose,
     );
-    let (ops, source, text) = match prepared {
+    let ((ops, permits), source, text) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             stop.cancel();
@@ -119,22 +120,42 @@ pub(super) async fn serve_bound<
             return Err(error);
         }
     };
-    let running = match start_extensions(input.extensions, &source).await {
+    let Ok(operations) = OperationServices::new(ops, &supervisor, &owner, revoked.clone()) else {
+        stop.cancel();
+        let _ = worker.await;
+        return Err(DaemonError::Composition);
+    };
+    let services = HostServices {
+        inference: source,
+        operations,
+    };
+    let running = match start_extensions(input.extensions, &services).await {
         Ok(running) => running,
         Err(error) => {
             stop.cancel();
             let _ = worker.await;
-            return Err(error);
+            return Err(DaemonError::Extensions(error));
         }
     };
-    drop(source);
+    let HostServices {
+        inference,
+        operations,
+    } = services;
+    drop(inference);
+    let (ops, permits) = operations.finish(permits);
     activation.activate();
     let router = (|| {
         let observations =
             Observations::new(owner.clone(), supervisor.observations(), gate.clone());
         let host = Host::new(owner, supervisor, text, gate.clone())?;
-        wire::prepare((address, bearer), protocol, host, observations, ops)
-            .map_err(DaemonError::from)
+        wire::prepare(
+            (address, bearer),
+            protocol,
+            host,
+            observations,
+            (ops, permits),
+        )
+        .map_err(DaemonError::from)
     })();
     let router = match router {
         Ok(router) => router,
@@ -200,17 +221,18 @@ fn prepare_services<S: Store, P>(
     Ok((ops, source, text))
 }
 
-async fn start_extensions<S: Store + Send + Sync + 'static>(
+async fn start_extensions(
     extensions: Option<ExtensionSetup>,
-    source: &crate::inference::InferenceServices<S>,
-) -> Result<Option<north_extension_host::RunningExtensions>, DaemonError<S::Error>> {
+    source: &dyn north_extension_host::HostServiceSource,
+) -> Result<Option<north_extension_host::RunningExtensions>, Box<dyn std::error::Error + Send + Sync>>
+{
     let Some(setup) = extensions else {
         return Ok(None);
     };
     north_extension_host::initialize_all(setup.registrations, &setup.root, source)
         .await
         .map(Some)
-        .map_err(|error| DaemonError::Extensions(Box::new(error)))
+        .map_err(|error| Box::new(error) as Box<dyn std::error::Error + Send + Sync>)
 }
 
 async fn finish_extensions<E: std::error::Error + 'static>(

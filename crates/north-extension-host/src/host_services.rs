@@ -21,6 +21,13 @@ impl HostServiceSet {
         Self::default()
     }
 
+    /// Moves every service of another set into this one.
+    pub fn merge(&mut self, other: Self) {
+        for (id, mut entries) in other.entries {
+            self.entries.entry(id).or_default().append(&mut entries);
+        }
+    }
+
     /// Provides one typed host-owned service under its contract identity.
     ///
     /// # Errors

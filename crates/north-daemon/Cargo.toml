@@ -20,6 +20,7 @@ north-selection.workspace = true
 north-extension-api.workspace = true
 north-extension-host.workspace = true
 north-inference-api.workspace = true
+north-operation-api.workspace = true
 norte-core.workspace = true
 semver.workspace = true
 north-store-memory = { path = "../north-store-memory", version = "=0.1.0" }
