@@ -20,6 +20,10 @@ type ResultOf<T> = Stored<T, Infallible>;
 /// Volatile Store instance. Receipts and observations survive until this
 /// instance is dropped, never a process restart. One supervisor owns the
 /// instance; hosts must exclude competing recovery and live mutation.
+///
+/// Open-session and sessionless execution records are never evicted. Once the
+/// execution table reaches its bound, the oldest terminal record belonging to
+/// a closed session may be reclaimed to admit new work.
 pub struct Memory {
     state: Mutex<Tables>,
 }
@@ -96,6 +100,19 @@ impl Tables {
         self.sessions
             .iter()
             .any(|s| &s.owner == owner && &s.id == session && s.open)
+    }
+
+    fn reclaim_closed_terminal(&mut self) -> bool {
+        let Some(index) = self.executions.iter().position(|e| {
+            e.session
+                .as_ref()
+                .is_some_and(|sid| !self.contains(&e.owner, sid))
+                && matches!(e.value.state(), State::Terminal(_))
+        }) else {
+            return false;
+        };
+        self.executions.remove(index);
+        true
     }
 
     fn receipt(&self, owner: &Owner, request: &Submission) -> ResultOf<Option<ExecutionId>> {
