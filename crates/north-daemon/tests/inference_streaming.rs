@@ -61,12 +61,22 @@ async fn check_live_and_continuity() -> R {
 
 async fn check_cancel_and_provider_error() -> R {
     let usage_sent = Arc::new(Notify::new());
+    let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let cancel = Harness::start(Script::HoldAfterUsage {
         usage_sent: Arc::clone(&usage_sent),
+        starts: Arc::clone(&starts),
     })
     .await?;
+    // On the current-thread runtime the dispatcher cannot run between
+    // submitting the command and abandoning its pending receipt.
+    let mut admission = cancel.service.infer_stream(cancel.request());
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(admission.as_mut().poll(cx).is_pending()))
+            .await
+    );
+    drop(admission);
     let mut stream = cancel.service.infer_stream(cancel.request()).await?;
-    usage_sent.notified().await;
+    tokio::time::timeout(DEADLINE, usage_sent.notified()).await?;
     for _ in 0..3 {
         let _ = tokio::time::timeout(DEADLINE, stream.next_event()).await?;
     }
@@ -81,6 +91,7 @@ async fn check_cancel_and_provider_error() -> R {
     assert_eq!(partial.usage.input_tokens, Some(13));
     assert_eq!(partial.usage.output_tokens, Some(5));
     cancel.shutdown().await?;
+    assert_eq!(starts.load(std::sync::atomic::Ordering::SeqCst), 1);
 
     let err_h = Harness::start(Script::FailAfterUsage).await?;
     let stream = err_h.service.infer_stream(err_h.request()).await?;
@@ -129,10 +140,11 @@ async fn check_gap_and_revocation() -> R {
     let usage_sent = Arc::new(Notify::new());
     let rev = Harness::start(Script::HoldAfterUsage {
         usage_sent: Arc::clone(&usage_sent),
+        starts: Arc::default(),
     })
     .await?;
     let mut stream = rev.service.infer_stream(rev.request()).await?;
-    usage_sent.notified().await;
+    tokio::time::timeout(DEADLINE, usage_sent.notified()).await?;
     // Read only 1 of the 3 already-buffered events so at least 2 remain queued
     // in the channel when revocation fires.
     let _ = tokio::time::timeout(DEADLINE, stream.next_event()).await?;

@@ -62,6 +62,7 @@ pub(crate) enum Script {
     },
     HoldAfterUsage {
         usage_sent: Arc<Notify>,
+        starts: Arc<std::sync::atomic::AtomicUsize>,
     },
     FailAfterUsage,
     Burst {
@@ -99,7 +100,10 @@ impl Model for ScriptedModel {
                 Arc::clone(first_sent),
                 Arc::clone(release),
             )),
-            Script::HoldAfterUsage { usage_sent } => Ok(stream_hold(Arc::clone(usage_sent))),
+            Script::HoldAfterUsage { usage_sent, starts } => {
+                starts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(stream_hold(Arc::clone(usage_sent)))
+            }
             Script::FailAfterUsage => Ok(stream_fail()),
             Script::Burst { count, sent_all } => Ok(stream_burst(*count, Arc::clone(sent_all))),
         }
@@ -157,7 +161,7 @@ fn stream_hold(usage_sent: Arc<Notify>) -> ModelStream {
             .await;
         let _ = tx.send(Ok(StreamEvent::Usage(usage(13, 5)))).await;
         usage_sent.notify_one();
-        std::future::pending::<()>().await;
+        tx.closed().await;
     });
     chan_stream(rx)
 }

@@ -79,6 +79,8 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
     ) -> Result<InferenceStream, InferenceError> {
         let (binding, deployment, parent, model_request) = self.prepare(request)?;
         let call = self.revoked.child_token();
+        // Admission can outlive the future waiting for its receipt.
+        let admission = call.clone().drop_guard();
         let supervised = generate_supervised_stream(
             &self.supervisor,
             &self.owner,
@@ -97,7 +99,7 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
         let extension = self.extension.clone();
         let finish_revoked = self.revoked.clone();
         let outcome = supervised.outcome;
-        Ok(InferenceStream::new(
+        let stream = InferenceStream::new(
             execution,
             supervised.events,
             supervised.dropped_events,
@@ -129,7 +131,10 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
                     }),
                 }
             },
-        ))
+        );
+        // The handle now owns cancellation through terminal settlement.
+        admission.disarm();
+        Ok(stream)
     }
 }
 
