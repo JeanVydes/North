@@ -1,6 +1,6 @@
 //! The supervised native inference service.
 
-use crate::continuity::{InferenceResult, MessageProof};
+use crate::continuity::{ContinuityLimits, InferenceResult, MessageProof};
 use crate::error::InferenceError;
 use crate::stream::InferenceStream;
 use norte_core::ModelRequest;
@@ -40,6 +40,12 @@ pub trait InferenceService: Send + Sync {
     ) -> Result<InferenceStream, InferenceError> {
         let _ = request;
         Err(InferenceError::InvalidRequest)
+    }
+
+    /// Returns the host-enforced continuity token and payload bounds applied to
+    /// inference requests executed through this service.
+    fn continuity_limits(&self) -> ContinuityLimits {
+        ContinuityLimits::DEFAULT
     }
 }
 

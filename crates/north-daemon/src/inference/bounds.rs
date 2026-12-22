@@ -27,7 +27,6 @@ pub(super) fn bounded(request: &ModelRequest) -> Result<(), InferenceError> {
     let mut parts = 0_usize;
     let mut text_bytes = 0_usize;
     for message in &request.messages {
-        parts = parts.saturating_add(message.parts.len());
         count_parts(
             &message.parts,
             0,

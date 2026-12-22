@@ -5,8 +5,8 @@ use crate::inference::mapping::{UncertainCause, map_failure, map_supervision, pr
 use crate::inference::provenance::Provenance;
 use north_extension_api::ExtensionId;
 use north_inference_api::{
-    InferenceError, InferenceFailure, InferenceRequest, InferenceResult, InferenceService,
-    InferenceStream,
+    ContinuityLimits, InferenceError, InferenceFailure, InferenceRequest, InferenceResult,
+    InferenceService, InferenceStream,
 };
 use north_runtime::supervisor::{
     BoundModel, Supervisor, generate_supervised, generate_supervised_stream,
@@ -135,6 +135,10 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
         // The handle now owns cancellation through terminal settlement.
         admission.disarm();
         Ok(stream)
+    }
+
+    fn continuity_limits(&self) -> ContinuityLimits {
+        Provenance::limits()
     }
 }
 
