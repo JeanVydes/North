@@ -940,7 +940,7 @@ dependencies = [
 [[package]]
 name = "icr"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/ICR?rev=833f4da295f247fd297dc079836c9fad1c9dc20a#833f4da295f247fd297dc079836c9fad1c9dc20a"
+source = "git+https://github.com/JeanVydes/ICR?rev=c245d28ddca1a0e9ea7438a9bbf274bb1ed0268a#c245d28ddca1a0e9ea7438a9bbf274bb1ed0268a"
 dependencies = [
  "jiff",
  "norte",
@@ -1322,7 +1322,7 @@ dependencies = [
 [[package]]
 name = "norte"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82#c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82"
+source = "git+https://github.com/JeanVydes/Norte?rev=b8aabd1bc287301909139cdf1436e37744dd3d31#b8aabd1bc287301909139cdf1436e37744dd3d31"
 dependencies = [
  "norte-core",
  "norte-http",
@@ -1334,7 +1334,7 @@ dependencies = [
 [[package]]
 name = "norte-core"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82#c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82"
+source = "git+https://github.com/JeanVydes/Norte?rev=b8aabd1bc287301909139cdf1436e37744dd3d31#b8aabd1bc287301909139cdf1436e37744dd3d31"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1358,7 +1358,7 @@ dependencies = [
 [[package]]
 name = "norte-http"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82#c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82"
+source = "git+https://github.com/JeanVydes/Norte?rev=b8aabd1bc287301909139cdf1436e37744dd3d31#b8aabd1bc287301909139cdf1436e37744dd3d31"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1387,7 +1387,7 @@ dependencies = [
 [[package]]
 name = "norte-macros"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82#c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82"
+source = "git+https://github.com/JeanVydes/Norte?rev=b8aabd1bc287301909139cdf1436e37744dd3d31#b8aabd1bc287301909139cdf1436e37744dd3d31"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -1396,7 +1396,7 @@ dependencies = [
 [[package]]
 name = "norte-openai"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82#c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82"
+source = "git+https://github.com/JeanVydes/Norte?rev=b8aabd1bc287301909139cdf1436e37744dd3d31#b8aabd1bc287301909139cdf1436e37744dd3d31"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1411,7 +1411,7 @@ dependencies = [
 [[package]]
 name = "norte-otel"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82#c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82"
+source = "git+https://github.com/JeanVydes/Norte?rev=b8aabd1bc287301909139cdf1436e37744dd3d31#b8aabd1bc287301909139cdf1436e37744dd3d31"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1427,7 +1427,7 @@ dependencies = [
 [[package]]
 name = "norte-types"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82#c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82"
+source = "git+https://github.com/JeanVydes/Norte?rev=b8aabd1bc287301909139cdf1436e37744dd3d31#b8aabd1bc287301909139cdf1436e37744dd3d31"
 dependencies = [
  "bytes",
  "futures-core",
