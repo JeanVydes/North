@@ -8,11 +8,11 @@ import tomllib
 
 REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 NORTE_VERSION = "0.1.0"
-NORTE_REV = "2a5fd51bd93f25e1d590855c2ccf69c6d3a2cd2e"
+NORTE_REV = "043da3327e1d0b33d1f9f20c9eb5cd5b6df35d52"
 NORTE_SOURCE = f"git+https://github.com/JeanVydes/Norte?rev={NORTE_REV}#{NORTE_REV}"
 REQUIRED_SDK = {"norte", "norte-core", "norte-http", "norte-macros", "norte-openai", "norte-otel", "norte-types"}
 RAEP_REV = "5c42b87a85cf28968bc4d3cbe611d9690a373d70"
-ICR_REV = "d69bde64b8dcf9e2b376b0f5c0744e1f1369e0d8"
+ICR_REV = "564e5fc3aa364f22e3542611936e85223e1c7559"
 RAEP_SOURCE = f"git+https://github.com/JeanVydes/RAEP?rev={RAEP_REV}#{RAEP_REV}"
 ICR_SOURCE = f"git+https://github.com/JeanVydes/ICR?rev={ICR_REV}#{ICR_REV}"
 REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon", "north-store-memory", "north-store-sql", "north-selection", "north-extension-api", "north-extension-host", "north-inference-api"}
