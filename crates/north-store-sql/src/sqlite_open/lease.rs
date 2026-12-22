@@ -60,17 +60,22 @@ impl Drop for Lease {
     }
 }
 
+enum OpenMode {
+    Existing,
+    Provision,
+}
+
 pub(super) fn claim(path: &Path) -> Result<Lease, Denied> {
-    let (lease, _) = claim_file(path, false)?;
+    let (lease, _) = claim_file(path, OpenMode::Existing)?;
     Ok(lease)
 }
 
 pub(super) fn provision_exclusive(path: &Path) -> Result<FreshLease, Denied> {
-    let (lease, parent) = claim_file(path, true)?;
+    let (lease, parent) = claim_file(path, OpenMode::Provision)?;
     Ok(FreshLease { lease, parent })
 }
 
-fn claim_file(path: &Path, provision: bool) -> Result<(Lease, File), Denied> {
+fn claim_file(path: &Path, mode: OpenMode) -> Result<(Lease, File), Denied> {
     let leaf = path.file_name().ok_or(Denied::Path)?;
     let parent = path.parent().ok_or(Denied::Path)?;
     let mut ancestors = parent.components();
@@ -101,7 +106,7 @@ fn claim_file(path: &Path, provision: bool) -> Result<(Lease, File), Denied> {
         return Err(Denied::Path);
     }
     let flags = OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    if provision {
+    if matches!(mode, OpenMode::Provision) {
         for suffix in ["-journal", "-wal", "-shm"] {
             let mut name = leaf.to_os_string();
             name.push(suffix);
@@ -111,15 +116,14 @@ fn claim_file(path: &Path, provision: bool) -> Result<(Lease, File), Denied> {
             }
         }
     }
-    let file = if provision {
-        openat(
+    let file = match mode {
+        OpenMode::Provision => openat(
             &dir,
             leaf,
             flags | OFlags::CREATE | OFlags::EXCL,
             Mode::RUSR | Mode::WUSR,
-        )
-    } else {
-        openat(&dir, leaf, flags, Mode::empty())
+        ),
+        OpenMode::Existing => openat(&dir, leaf, flags, Mode::empty()),
     }
     .map(File::from)
     .map_err(|_| Denied::Path)?;

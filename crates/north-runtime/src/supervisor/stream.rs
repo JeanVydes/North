@@ -1,7 +1,7 @@
 //! Bounded live event forwarding and partial recovery for supervised streams.
 
 use super::execution::record;
-use super::failure::{GenerationFailure, GenerationOutcome, StreamOutcome};
+use super::failure::{GenerationOutcome, StreamOutcome};
 use super::inference::Link;
 use super::{BoundModel, Shared, Supervised, SupervisionError, Supervisor};
 use crate::{Admission, ExecutionId, Outcome, Owner, Store, Submission};
@@ -138,14 +138,6 @@ pub(super) fn stream_within_bounds(requested: StreamLimits) -> bool {
         && requested.max_total_bytes <= ceiling.max_total_bytes
         && requested.max_parts <= ceiling.max_parts
         && requested.max_continuity_bytes <= ceiling.max_continuity_bytes
-}
-
-pub(super) fn cancelled_or_unknown(cancelled: bool) -> GenerationFailure {
-    if cancelled {
-        GenerationFailure::Cancelled
-    } else {
-        GenerationFailure::Unknown
-    }
 }
 
 pub(super) fn translate<T, E>(

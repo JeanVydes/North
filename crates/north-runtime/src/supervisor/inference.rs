@@ -1,6 +1,6 @@
 //! A host-bound, non-cloneable generation capability for one admitted behavior.
 use super::failure::{GenerationFailure, GenerationOutcome};
-use super::stream::{EventSink, OutcomeSink, cancelled_or_unknown};
+use super::stream::{EventSink, OutcomeSink};
 use super::{BoundModel, Supervised, SupervisionError, Supervisor};
 use crate::{Admission, ExecutionId, Owner, SessionId, Store, Submission};
 use norte_core::{Accumulated, ModelRequest};
@@ -185,7 +185,11 @@ pub(super) fn deliver<E: Error + Send + Sync + 'static>(
         }
         (Some(child), Ok(None)) => {
             child.output.send(
-                Err(cancelled_or_unknown(child.stop.is_cancelled())),
+                Err(if child.stop.is_cancelled() {
+                    GenerationFailure::Cancelled
+                } else {
+                    GenerationFailure::Unknown
+                }),
                 partial,
             );
             Ok(())
