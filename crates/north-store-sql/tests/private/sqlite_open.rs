@@ -1,5 +1,6 @@
 //! Real Linux lease and opening witnesses; neither path touches existing data.
 
+#[path = "sqlite_open/receipts.rs"]
 mod receipts;
 
 use std::{

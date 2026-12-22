@@ -1554,6 +1554,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "north-record-codec"
+version = "0.1.0"
+dependencies = [
+ "norte-core",
+ "north-runtime",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "north-runtime"
 version = "0.1.0"
 dependencies = [
@@ -1582,8 +1592,8 @@ dependencies = [
  "async-trait",
  "futures-util",
  "norte-core",
+ "north-record-codec",
  "north-runtime",
- "serde",
  "serde_json",
  "tokio",
  "tokio-util",
@@ -1594,10 +1604,10 @@ name = "north-store-sql"
 version = "0.1.0"
 dependencies = [
  "norte-core",
+ "north-record-codec",
  "north-runtime",
  "rustix",
  "sea-orm",
- "serde",
  "serde_json",
  "sqlx",
  "tempfile",

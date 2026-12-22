@@ -176,4 +176,5 @@ fn close_cause<E: std::error::Error + 'static>(error: Error<E>) -> CloseFailure 
 }
 
 #[cfg(test)]
+#[path = "../../tests/private/cleanup.rs"]
 mod tests;

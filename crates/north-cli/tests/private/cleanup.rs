@@ -1,7 +1,10 @@
 //! Inject carrier faults after a correlated response, not a second RAEP client.
 
+#[path = "cleanup/fixtures.rs"]
 mod fixtures;
+#[path = "cleanup/invoke.rs"]
 mod invoke;
+#[path = "cleanup/ownership.rs"]
 mod ownership;
 
 use super::{Cause, OwnedSession};

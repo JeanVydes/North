@@ -15,7 +15,7 @@ use std::{
 use tokio::task::coop;
 use tokio_util::sync::CancellationToken;
 
-#[path = "../../../tests/supervision_parity/model.rs"]
+#[path = "../supervision_parity/model.rs"]
 mod model;
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;

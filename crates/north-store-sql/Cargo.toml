@@ -12,10 +12,9 @@ postgres = ["sea-orm/sqlx-postgres", "sqlx/tls-rustls-ring-native-roots"]
 mysql = ["sea-orm/sqlx-mysql", "sqlx/tls-rustls-ring-native-roots"]
 
 [dependencies]
+north-record-codec.workspace = true
 north-runtime.workspace = true
 norte-core.workspace = true
-serde.workspace = true
-serde_json = { workspace = true, features = ["float_roundtrip"] }
 sea-orm = { version = "=2.0.4", default-features = false, features = ["runtime-tokio"] }
 sqlx = { version = "=0.9.1", default-features = false, optional = true }
 thiserror.workspace = true
@@ -28,5 +27,6 @@ tokio = { workspace = true, optional = true }
 workspace = true
 
 [dev-dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 tempfile.workspace = true
 tokio.workspace = true

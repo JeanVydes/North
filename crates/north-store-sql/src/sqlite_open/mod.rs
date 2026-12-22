@@ -7,6 +7,7 @@
 mod bootstrap;
 mod lease;
 #[cfg(test)]
+#[path = "../../tests/private/sqlite_open.rs"]
 mod tests;
 
 use std::{future::Future, path::PathBuf};

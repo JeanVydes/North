@@ -4,6 +4,7 @@ use crate::InvalidInput;
 use norte_core::{StreamEvent, Usage};
 
 #[cfg(test)]
+#[path = "../tests/private/lifecycle.rs"]
 mod tests;
 
 macro_rules! position {

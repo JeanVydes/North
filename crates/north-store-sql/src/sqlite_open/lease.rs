@@ -60,6 +60,7 @@ impl Drop for Lease {
     }
 }
 
+#[derive(Clone, Copy)]
 enum OpenMode {
     Existing,
     Provision,

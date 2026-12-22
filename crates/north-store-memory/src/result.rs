@@ -7,6 +7,7 @@ use north_runtime::{
 use std::{num::NonZeroUsize, time::Instant};
 
 #[cfg(test)]
+#[path = "../tests/private/result.rs"]
 mod tests;
 
 pub(super) struct Limits {
