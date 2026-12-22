@@ -1,17 +1,28 @@
 //! Supervised inference for one authorized consumer.
 
 use crate::inference::activation::Activation;
-use crate::inference::mapping::{map_supervision, proposal};
+use crate::inference::mapping::{UncertainCause, map_failure, map_supervision, proposal};
 use crate::inference::provenance::Provenance;
 use north_extension_api::ExtensionId;
-use north_inference_api::{InferenceError, InferenceRequest, InferenceResult, InferenceService};
-use north_runtime::supervisor::BoundModel;
-use north_runtime::supervisor::{Supervisor, generate_supervised};
-use north_runtime::{ExecutionId, Owner, Store};
+use north_inference_api::{
+    InferenceError, InferenceFailure, InferenceRequest, InferenceResult, InferenceService,
+    InferenceStream,
+};
+use north_runtime::supervisor::{
+    BoundModel, Supervisor, generate_supervised, generate_supervised_stream,
+};
+use north_runtime::{ExecutionId, Owner, Store, Submission};
 use north_selection::BindingAlias;
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
+
+/// Bounded live event buffer per supervised streaming inference call.
+const STREAM_EVENT_BUFFER: NonZeroUsize = match NonZeroUsize::new(64) {
+    Some(value) => value,
+    None => NonZeroUsize::MIN,
+};
 
 /// Supervised inference for one authorized consumer.
 pub(super) struct InferenceView<S: Store> {
@@ -28,6 +39,110 @@ pub(super) struct InferenceView<S: Store> {
 #[async_trait::async_trait]
 impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
     async fn infer(&self, request: InferenceRequest) -> Result<InferenceResult, InferenceError> {
+        let (binding, deployment, parent, model_request) = self.prepare(request)?;
+        // Dropping this call cancels its execution: the guard cancels the
+        // token, and the execution's stop token observes it.
+        let call = self.revoked.child_token();
+        let _call_guard = call.clone().drop_guard();
+        let (execution, receiver) = generate_supervised(
+            &self.supervisor,
+            &self.owner,
+            parent,
+            binding,
+            model_request,
+            call,
+            self.revoked.clone(),
+        )
+        .await
+        .map_err(map_supervision)?;
+        let outcome = receiver
+            .await
+            .map_err(|_| InferenceError::execution(UncertainCause))?;
+        match outcome {
+            Ok(accumulated) => {
+                let continuity = self
+                    .provenance
+                    .issue(&self.extension, &accumulated, &deployment);
+                Ok(InferenceResult {
+                    execution,
+                    accumulated,
+                    continuity,
+                })
+            }
+            Err(failure) => Err(map_failure(failure)),
+        }
+    }
+
+    async fn infer_stream(
+        &self,
+        request: InferenceRequest,
+    ) -> Result<InferenceStream, InferenceError> {
+        let (binding, deployment, parent, model_request) = self.prepare(request)?;
+        let call = self.revoked.child_token();
+        // Admission can outlive the future waiting for its receipt.
+        let admission = call.clone().drop_guard();
+        let supervised = generate_supervised_stream(
+            &self.supervisor,
+            &self.owner,
+            parent,
+            binding,
+            model_request,
+            call.clone(),
+            self.revoked.clone(),
+            STREAM_EVENT_BUFFER,
+        )
+        .await
+        .map_err(map_supervision)?;
+        let execution = supervised.execution;
+        let finish_execution = execution.clone();
+        let provenance = Arc::clone(&self.provenance);
+        let extension = self.extension.clone();
+        let finish_revoked = self.revoked.clone();
+        let outcome = supervised.outcome;
+        let stream = InferenceStream::new(
+            execution,
+            supervised.events,
+            supervised.dropped_events,
+            call,
+            self.revoked.clone(),
+            async move {
+                let settled = outcome.await.map_err(|_| InferenceFailure {
+                    error: InferenceError::execution(UncertainCause),
+                    partial: None,
+                })?;
+                if finish_revoked.is_cancelled() {
+                    return Err(InferenceFailure {
+                        error: InferenceError::Unauthorized,
+                        partial: None,
+                    });
+                }
+                match settled.result {
+                    Ok(accumulated) => {
+                        let continuity = provenance.issue(&extension, &accumulated, &deployment);
+                        Ok(InferenceResult {
+                            execution: finish_execution,
+                            accumulated,
+                            continuity,
+                        })
+                    }
+                    Err(failure) => Err(InferenceFailure {
+                        error: map_failure(failure),
+                        partial: settled.partial.map(Box::new),
+                    }),
+                }
+            },
+        );
+        // The handle now owns cancellation through terminal settlement.
+        admission.disarm();
+        Ok(stream)
+    }
+}
+
+impl<S: Store> InferenceView<S> {
+    fn prepare(
+        &self,
+        request: InferenceRequest,
+    ) -> Result<(BoundModel, [u8; 32], Submission, norte_core::ModelRequest), InferenceError> {
         self.activation.check()?;
         let binding = self.validate(&request)?;
         let deployment = binding.deployment();
@@ -40,50 +155,16 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
         let request_digest = crate::inference::mapping::request_digest(&request.request)?;
         let outer = ExecutionId::new(raep_types::ExecutionId::generate().to_string())
             .map_err(|_| InferenceError::InvalidRequest)?;
-        let proposal = proposal(
+        let built = proposal(
             &self.extension,
             &request.binding,
             &binding,
             &outer,
             &request_digest,
         )?;
-        // Dropping this call cancels its execution: the guard cancels the
-        // token, and the execution's stop token observes it.
-        let call = self.revoked.child_token();
-        let _call_guard = call.clone().drop_guard();
-        let (execution, receiver) = generate_supervised(
-            &self.supervisor,
-            &self.owner,
-            proposal.parent,
-            binding,
-            request.request,
-            call,
-            self.revoked.clone(),
-        )
-        .await
-        .map_err(map_supervision)?;
-        let outcome = receiver
-            .await
-            .map_err(|_| InferenceError::ExecutionFailed {
-                source: Box::new(crate::inference::mapping::UncertainCause),
-            })?;
-        match outcome {
-            Ok(accumulated) => {
-                let continuity = self
-                    .provenance
-                    .issue(&self.extension, &accumulated, &deployment);
-                Ok(InferenceResult {
-                    execution,
-                    accumulated,
-                    continuity,
-                })
-            }
-            Err(failure) => Err(crate::inference::mapping::map_failure(failure)),
-        }
+        Ok((binding, deployment, built.parent, request.request))
     }
-}
 
-impl<S: Store> InferenceView<S> {
     fn validate(&self, request: &InferenceRequest) -> Result<BoundModel, InferenceError> {
         if !self.granted.contains(&request.binding) {
             return Err(InferenceError::Unauthorized);

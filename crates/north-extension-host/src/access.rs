@@ -2,7 +2,7 @@
 
 use north_extension_api::{
     CompositionAccess, CompositionError, ExtensionId, ExtensionManifest, ResolveMode,
-    ResolvedService, ServiceId, ServiceOrigin,
+    ResolvedService, ScopedServiceFactory, ServiceId, ServiceOrigin,
 };
 use std::any::{Any, TypeId};
 use std::collections::BTreeMap;
@@ -11,12 +11,18 @@ use std::sync::Arc;
 type ErasedValue = Arc<dyn Any + Send + Sync>;
 
 #[derive(Clone)]
+pub(super) enum ServiceBinding {
+    Shared(ErasedValue),
+    Scoped(ScopedServiceFactory),
+}
+
+#[derive(Clone)]
 pub(super) struct ErasedService {
     pub(super) origin: OriginKey,
     pub(super) version: semver::Version,
     pub(super) contract_type: TypeId,
     pub(super) service_type: TypeId,
-    pub(super) value: ErasedValue,
+    pub(super) binding: ServiceBinding,
 }
 
 /// Registry-local origin, converted to the public origin at the boundary.
@@ -50,14 +56,14 @@ pub(super) struct InitAccess<'a> {
     pub(super) staged: Vec<(ServiceId, ErasedService)>,
 }
 
-impl CompositionAccess for InitAccess<'_> {
-    fn publish(
+impl InitAccess<'_> {
+    fn stage_binding(
         &mut self,
         service: &ServiceId,
         contract_type: TypeId,
         service_type: TypeId,
         version: &str,
-        value: ErasedValue,
+        binding: ServiceBinding,
     ) -> Result<(), CompositionError> {
         if self.reserved.contains(service) {
             return Err(CompositionError::ReservedService(service.clone()));
@@ -80,10 +86,46 @@ impl CompositionAccess for InitAccess<'_> {
                 version: provided.version().clone(),
                 contract_type,
                 service_type,
-                value,
+                binding,
             },
         ));
         Ok(())
+    }
+}
+
+impl CompositionAccess for InitAccess<'_> {
+    fn publish(
+        &mut self,
+        service: &ServiceId,
+        contract_type: TypeId,
+        service_type: TypeId,
+        version: &str,
+        value: ErasedValue,
+    ) -> Result<(), CompositionError> {
+        self.stage_binding(
+            service,
+            contract_type,
+            service_type,
+            version,
+            ServiceBinding::Shared(value),
+        )
+    }
+
+    fn publish_scoped(
+        &mut self,
+        service: &ServiceId,
+        contract_type: TypeId,
+        service_type: TypeId,
+        version: &str,
+        factory: ScopedServiceFactory,
+    ) -> Result<(), CompositionError> {
+        self.stage_binding(
+            service,
+            contract_type,
+            service_type,
+            version,
+            ServiceBinding::Scoped(factory),
+        )
     }
 
     fn resolve(
@@ -110,6 +152,7 @@ impl CompositionAccess for InitAccess<'_> {
         candidates.extend(host);
         candidates.sort_by(|a, b| a.origin.sort_key().cmp(b.origin.sort_key()));
         let cardinality = required.cardinality();
+        let consumer = self.manifest.id();
         match mode {
             ResolveMode::Single => {
                 if !cardinality.permits_multiple() && candidates.len() > 1 {
@@ -120,7 +163,7 @@ impl CompositionAccess for InitAccess<'_> {
                     // must use require_all instead of an arbitrary choice.
                     return Err(CompositionError::CardinalityMisuse(service.clone()));
                 }
-                checked_values(candidates, service, contract_type, service_type)
+                checked_values(candidates, consumer, service, contract_type, service_type)
             }
             ResolveMode::Optional => {
                 if cardinality.permits_multiple() {
@@ -131,13 +174,13 @@ impl CompositionAccess for InitAccess<'_> {
                 {
                     return Err(CompositionError::MissingService(service.clone()));
                 }
-                checked_values(candidates, service, contract_type, service_type)
+                checked_values(candidates, consumer, service, contract_type, service_type)
             }
             ResolveMode::All => {
                 if !cardinality.permits_multiple() {
                     return Err(CompositionError::CardinalityMisuse(service.clone()));
                 }
-                checked_values(candidates, service, contract_type, service_type)
+                checked_values(candidates, consumer, service, contract_type, service_type)
             }
         }
     }
@@ -161,6 +204,7 @@ fn compatible<'a>(
 
 fn checked_values(
     candidates: Vec<&ErasedService>,
+    consumer: &ExtensionId,
     service: &ServiceId,
     contract_type: TypeId,
     service_type: TypeId,
@@ -170,10 +214,11 @@ fn checked_values(
         if candidate.contract_type != contract_type || candidate.service_type != service_type {
             return Err(CompositionError::ContractTypeMismatch(service.clone()));
         }
-        out.push(ResolvedService::new(
-            candidate.origin.public(),
-            candidate.value.clone(),
-        ));
+        let value = match &candidate.binding {
+            ServiceBinding::Shared(value) => value.clone(),
+            ServiceBinding::Scoped(factory) => factory(consumer),
+        };
+        out.push(ResolvedService::new(candidate.origin.public(), value));
     }
     Ok(out)
 }

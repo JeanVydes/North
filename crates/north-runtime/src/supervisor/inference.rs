@@ -1,5 +1,6 @@
 //! A host-bound, non-cloneable generation capability for one admitted behavior.
 use super::failure::{GenerationFailure, GenerationOutcome};
+use super::stream::{EventSink, OutcomeSink, cancelled_or_unknown};
 use super::{BoundModel, Supervised, SupervisionError, Supervisor};
 use crate::{Admission, ExecutionId, Owner, SessionId, Store, Submission};
 use norte_core::{Accumulated, ModelRequest};
@@ -9,8 +10,9 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) struct Link {
     pub(super) stop: CancellationToken,
-    revoked: CancellationToken,
-    pub(super) output: oneshot::Sender<GenerationOutcome>,
+    pub(super) revoked: CancellationToken,
+    pub(super) events: Option<EventSink>,
+    pub(super) output: OutcomeSink,
 }
 
 impl Link {
@@ -64,7 +66,8 @@ impl<S: Store + Send + Sync + 'static> Inference<S> {
         let link = Link {
             stop,
             revoked: self.revoked.clone(),
-            output,
+            events: None,
+            output: OutcomeSink::Settled(output),
         };
         let deployment = binding.deployment();
         let owner = &self.supervisor.shared.owner;
@@ -151,7 +154,8 @@ pub async fn generate_supervised<S: Store + Send + Sync + 'static>(
     let link = Link {
         stop,
         revoked,
-        output,
+        events: None,
+        output: OutcomeSink::Settled(output),
     };
     let admission = supervisor
         .generate(owner, request, binding, generation, Some(link), None)
@@ -168,6 +172,7 @@ pub async fn generate_supervised<S: Store + Send + Sync + 'static>(
 pub(super) fn deliver<E: Error + Send + Sync + 'static>(
     link: Option<Link>,
     result: Result<Option<super::execution::Delivery>, SupervisionError<E>>,
+    partial: Option<Accumulated>,
 ) -> Result<(), SupervisionError<E>> {
     match (link, result) {
         (_, Ok(Some(super::execution::Delivery::Behavior(send)))) => {
@@ -175,16 +180,14 @@ pub(super) fn deliver<E: Error + Send + Sync + 'static>(
             Ok(())
         }
         (Some(child), Ok(Some(super::execution::Delivery::Inference(output)))) => {
-            let _ = child.output.send(Ok(output));
+            child.output.send(Ok(output), None);
             Ok(())
         }
         (Some(child), Ok(None)) => {
-            let failure = if child.stop.is_cancelled() {
-                GenerationFailure::Cancelled
-            } else {
-                GenerationFailure::Unknown
-            };
-            let _ = child.output.send(Err(failure));
+            child.output.send(
+                Err(cancelled_or_unknown(child.stop.is_cancelled())),
+                partial,
+            );
             Ok(())
         }
         (Some(child), Err(error)) => {
@@ -193,10 +196,14 @@ pub(super) fn deliver<E: Error + Send + Sync + 'static>(
             // failures must still reach the supervisor, so the consumer gets
             // only a redacted category and the worker returns the original.
             if error.is_settled_inference_failure() {
-                let _ = child.output.send(Err(GenerationFailure::from(error)));
+                child
+                    .output
+                    .send(Err(GenerationFailure::from(error)), partial);
                 Ok(())
             } else {
-                let _ = child.output.send(Err(GenerationFailure::category(&error)));
+                child
+                    .output
+                    .send(Err(GenerationFailure::category(&error)), partial);
                 Err(error)
             }
         }
