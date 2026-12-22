@@ -23,7 +23,14 @@ const APP: u32 = 0x4e52_5448;
 const VERSION: u32 = 3;
 const HOT_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 
-fn pool(path: Option<&Path>, readonly: bool) -> DatabaseConnection {
+#[derive(Clone, Copy)]
+enum Access {
+    ReadOnly,
+    ReadWrite,
+}
+
+fn pool(path: Option<&Path>, access: Access) -> DatabaseConnection {
+    let readonly = matches!(access, Access::ReadOnly);
     let opts = SqliteConnectOptions::new()
         .busy_timeout(Duration::from_millis(250))
         .create_if_missing(false)
@@ -34,11 +41,11 @@ fn pool(path: Option<&Path>, readonly: bool) -> DatabaseConnection {
     } else {
         opts.filename(":memory:").in_memory(true)
     };
-    let opts = if readonly {
-        opts
-    } else {
-        opts.pragma("synchronous", "EXTRA")
-            .pragma("max_page_count", "65536")
+    let opts = match access {
+        Access::ReadOnly => opts,
+        Access::ReadWrite => opts
+            .pragma("synchronous", "EXTRA")
+            .pragma("max_page_count", "65536"),
     };
     let pool = SqlitePoolOptions::new()
         .max_connections(1)
@@ -61,7 +68,7 @@ async fn verify<T>(
 }
 
 async fn attest() -> Result<(), OpenError> {
-    verify(pool(None, false), async |db| {
+    verify(pool(None, Access::ReadWrite), async |db| {
         let flags = db
             .query_all_raw(statement("PRAGMA compile_options"))
             .await
@@ -181,7 +188,7 @@ pub(super) async fn provision(path: PathBuf) -> Result<(), OpenError> {
         .await
         .map_err(|_| OpenError::Task)??;
     let path_ref = path.as_path();
-    verify(pool(Some(path_ref), false), async |db| {
+    verify(pool(Some(path_ref), Access::ReadWrite), async |db| {
         db.execute_unprepared("PRAGMA page_size=4096; PRAGMA journal_mode=DELETE")
             .await
             .map_err(|_| OpenError::Unavailable)?;
@@ -220,9 +227,12 @@ pub(super) async fn open(path: PathBuf) -> Result<(DatabaseConnection, Lease), O
     .map_err(|_| OpenError::Task)??;
     let path = path.as_path();
     if !hot {
-        verify(pool(Some(path), true), async |db| schema(db).await).await?;
+        verify(pool(Some(path), Access::ReadOnly), async |db| {
+            schema(db).await
+        })
+        .await?;
     }
-    let db = pool(Some(path), false);
+    let db = pool(Some(path), Access::ReadWrite);
     let validated = async {
         schema(&db).await?;
         limit(&db).await

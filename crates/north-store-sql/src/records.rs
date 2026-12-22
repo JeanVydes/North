@@ -202,7 +202,7 @@ async fn compare_and_swap(
     updated: &Snapshot,
 ) -> ResultOf<()> {
     let usage = codec::encode(updated.usage())?;
-    if codec::decode::<norte_core::Usage>(&usage)? != *updated.usage() {
+    if codec::decode::<norte_core::Usage, _>(&usage)? != *updated.usage() {
         return Err(StoreError::Corrupt);
     }
     let update = bound(

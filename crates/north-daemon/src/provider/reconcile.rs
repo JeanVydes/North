@@ -1,11 +1,11 @@
 //! Reconcile resolved evidence with the operator declaration, property by property.
 
-#[allow(
-    clippy::wildcard_imports,
-    reason = "module split keeps the parent scope explicit"
-)]
-use super::*;
-use super::{evidence::PartialCapabilities, projection::Negatives};
+use super::evidence::PartialCapabilities;
+use super::projection::Negatives;
+use super::{
+    Adapter, EvidenceError, GenerationCapabilities, Modality, Origin, ProviderError, Quirks,
+    Selection, known, projection,
+};
 
 mod capabilities;
 pub(super) use capabilities::merge_caps;

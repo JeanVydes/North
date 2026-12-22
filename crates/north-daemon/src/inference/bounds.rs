@@ -1,8 +1,4 @@
 //! Bounded native request validation, independent of any provider.
-#![allow(
-    clippy::disallowed_types,
-    reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
-)]
 
 use norte_core::ModelRequest;
 use north_inference_api::InferenceError;

@@ -264,4 +264,5 @@ impl<S: Store + Send + Sync + 'static> ExecutionObservationPort for Observations
 }
 
 #[cfg(test)]
+#[path = "../../tests/private/observe.rs"]
 mod tests;

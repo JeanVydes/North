@@ -1,5 +1,4 @@
 //! Test native transactions against a disposable `SQLite` file.
-
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, PrincipalId,
     RequestKey, Revision, ScopeId, SessionId, Snapshot, State, StoreError, Submission,
@@ -9,6 +8,7 @@ use std::{num::NonZeroUsize, time::Duration};
 
 use crate::{admission, observe, records, session};
 
+#[path = "sqlite/depth.rs"]
 mod depth;
 
 type Test = Result<(), Box<dyn std::error::Error>>;
@@ -42,7 +42,7 @@ pub(super) async fn database(
         .ok_or("SQLite returned no version")?;
     let version: String = version.try_get("", "version")?;
     eprintln!("SQLite engine {version}");
-    db.execute_unprepared(include_str!("schema/sqlite.sql"))
+    db.execute_unprepared(include_str!("../../src/schema/sqlite.sql"))
         .await?;
     Ok((directory, db))
 }

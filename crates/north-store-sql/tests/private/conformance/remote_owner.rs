@@ -9,6 +9,7 @@ use std::{error::Error as StdError, num::NonZeroUsize, time::Duration};
 
 use crate::{Error, RelationalStore, mutation, owner};
 
+#[path = "remote_owner/crash.rs"]
 mod crash;
 pub(super) use crash::verify_crash;
 

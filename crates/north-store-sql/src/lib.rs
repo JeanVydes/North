@@ -11,8 +11,10 @@ pub mod sqlite_open;
 mod store;
 
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres", feature = "mysql")))]
+#[path = "../tests/private/conformance.rs"]
 mod conformance;
 #[cfg(all(test, feature = "sqlite"))]
+#[path = "../tests/private/sqlite.rs"]
 mod tests;
 
 use std::fmt::{self, Write as _};

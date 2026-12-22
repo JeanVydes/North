@@ -1,8 +1,10 @@
 //! Mount the same public behavioral oracle in each real relational engine.
-#[path = "../../../tests/storage_contract/mod.rs"]
+#[path = "../../../../tests/storage_contract/mod.rs"]
 mod contract;
+#[path = "conformance/races.rs"]
 mod races;
 #[cfg(any(feature = "postgres", feature = "mysql"))]
+#[path = "conformance/remote_owner.rs"]
 mod remote_owner;
 
 use crate::RelationalStore;
@@ -134,7 +136,7 @@ async fn postgres_shared_public_store_contract() -> Test {
     remote_contract(
         "PostgreSQL",
         POSTGRES_FIXTURE,
-        include_str!("schema/postgres.sql"),
+        include_str!("../../src/schema/postgres.sql"),
         |options| {
             options.map_sqlx_postgres_opts(sqlx::ConnectOptions::disable_statement_logging);
         },
@@ -152,7 +154,7 @@ async fn mysql_shared_public_store_contract() -> Test {
     remote_contract(
         "MySQL",
         MYSQL_FIXTURE,
-        include_str!("schema/mysql.sql"),
+        include_str!("../../src/schema/mysql.sql"),
         |options| {
             options.map_sqlx_mysql_opts(sqlx::ConnectOptions::disable_statement_logging);
         },

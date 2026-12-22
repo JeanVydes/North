@@ -1,11 +1,11 @@
 //! The embeddable daemon entry point and its supervision binding.
 
 use super::operations::{HostServices, OperationServices};
-#[allow(
-    clippy::wildcard_imports,
-    reason = "module split keeps the parent scope explicit"
-)]
-use super::*;
+use super::{
+    AgentDescriptor, AgentId, Arc, BoundModel, CancellationToken, DaemonError, End, ExtensionSetup,
+    Future, Host, Model, Observations, OperationGate, OperationRegistry, RuntimeSettings,
+    ScopeCheck, Store, Supervisor, TcpListener, io, task, wire,
+};
 use north_runtime::Owner;
 /// Run a loopback daemon with operations explicitly supplied by a trusted host.
 /// The host owns the store lease through shutdown. Compose synchronously, without
