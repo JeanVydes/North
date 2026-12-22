@@ -37,18 +37,21 @@ pub struct InferenceStream {
     dropped_events: Arc<AtomicBool>,
     outcome: OutcomeFuture,
     cancel: CancellationToken,
+    revoked: CancellationToken,
     cancel_on_drop: DropGuard,
 }
 
 impl InferenceStream {
     /// Constructs a streaming handle from its bounded event receiver,
-    /// cancellation token, and terminal settlement future.
+    /// cancellation token, revocation authority token, and terminal settlement
+    /// future.
     #[must_use]
     pub fn new<F>(
         execution: ExecutionId,
         events: mpsc::Receiver<StreamEvent>,
         dropped_events: Arc<AtomicBool>,
         cancel: CancellationToken,
+        revoked: CancellationToken,
         outcome: F,
     ) -> Self
     where
@@ -61,6 +64,7 @@ impl InferenceStream {
             dropped_events,
             outcome: Box::pin(outcome),
             cancel,
+            revoked,
             cancel_on_drop,
         }
     }
@@ -72,9 +76,29 @@ impl InferenceStream {
     }
 
     /// Receives the next bounded native stream event, or `None` once the live
-    /// stream closes.
+    /// stream closes or authority is revoked.
+    ///
+    /// Revocation is enforced at delivery time: events already buffered in the
+    /// channel prior to revocation are closed and never disclosed.
     pub async fn next_event(&mut self) -> Option<StreamEvent> {
-        self.events.recv().await
+        if self.revoked.is_cancelled() {
+            self.events.close();
+            return None;
+        }
+        tokio::select! {
+            biased;
+            () = self.revoked.cancelled() => {
+                self.events.close();
+                None
+            }
+            event = self.events.recv() => {
+                if self.revoked.is_cancelled() {
+                    self.events.close();
+                    return None;
+                }
+                event
+            }
+        }
     }
 
     /// Whether live events were dropped because the bounded buffer filled.

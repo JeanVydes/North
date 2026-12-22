@@ -133,8 +133,16 @@ async fn check_gap_and_revocation() -> R {
     .await?;
     let mut stream = rev.service.infer_stream(rev.request()).await?;
     usage_sent.notified().await;
+    // Read only 1 of the 3 already-buffered events so at least 2 remain queued
+    // in the channel when revocation fires.
     let _ = tokio::time::timeout(DEADLINE, stream.next_event()).await?;
     rev.revoked.cancel();
+    assert!(
+        tokio::time::timeout(DEADLINE, stream.next_event())
+            .await?
+            .is_none(),
+        "previously buffered stream events must not be disclosed after revocation"
+    );
     let failed = stream
         .finish()
         .await

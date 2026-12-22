@@ -95,19 +95,20 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
         let finish_execution = execution.clone();
         let provenance = Arc::clone(&self.provenance);
         let extension = self.extension.clone();
-        let revoked = self.revoked.clone();
+        let finish_revoked = self.revoked.clone();
         let outcome = supervised.outcome;
         Ok(InferenceStream::new(
             execution,
             supervised.events,
             supervised.dropped_events,
             call,
+            self.revoked.clone(),
             async move {
                 let settled = outcome.await.map_err(|_| InferenceFailure {
                     error: InferenceError::execution(UncertainCause),
                     partial: None,
                 })?;
-                if revoked.is_cancelled() {
+                if finish_revoked.is_cancelled() {
                     return Err(InferenceFailure {
                         error: InferenceError::Unauthorized,
                         partial: None,
