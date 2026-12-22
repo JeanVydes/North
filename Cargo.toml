@@ -19,9 +19,9 @@ north-operation-api = { path = "crates/north-operation-api", version = "=0.1.0" 
 async-trait = "0.1"
 schemars = "1"
 semver = { version = "1", features = ["serde"] }
-norte = { git = "https://github.com/JeanVydes/Norte", rev = "043da3327e1d0b33d1f9f20c9eb5cd5b6df35d52", version = "=0.1.0", default-features = false, features = ["openai"] }
-norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "043da3327e1d0b33d1f9f20c9eb5cd5b6df35d52", version = "=0.1.0", default-features = false }
-icr = { git = "https://github.com/JeanVydes/ICR", rev = "564e5fc3aa364f22e3542611936e85223e1c7559", version = "=0.1.0" }
+norte = { git = "https://github.com/JeanVydes/Norte", rev = "dec8a6a8df7c9e7aa6c59c5c91635330ac0d3a00", version = "=0.1.0", default-features = false, features = ["openai"] }
+norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "dec8a6a8df7c9e7aa6c59c5c91635330ac0d3a00", version = "=0.1.0", default-features = false }
+icr = { git = "https://github.com/JeanVydes/ICR", rev = "bbee74b7483b5a73ff33ecc591e0bc5afc841596", version = "=0.1.0" }
 raep-client = { git = "https://github.com/JeanVydes/RAEP", rev = "5c42b87a85cf28968bc4d3cbe611d9690a373d70", version = "=0.2.0" }
 raep-http = { git = "https://github.com/JeanVydes/RAEP", rev = "5c42b87a85cf28968bc4d3cbe611d9690a373d70", version = "=0.2.0" }
 raep-net = { git = "https://github.com/JeanVydes/RAEP", rev = "5c42b87a85cf28968bc4d3cbe611d9690a373d70", version = "=0.2.0" }
