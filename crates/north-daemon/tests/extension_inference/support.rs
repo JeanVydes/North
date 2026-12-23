@@ -185,7 +185,7 @@ publish = false
 north-extension-api = {{ git = "{north_url}", rev = "{north_rev}", version = "=0.1.0" }}
 north-inference-api = {{ git = "{north_url}", rev = "{north_rev}", version = "=0.1.0" }}
 north-selection = {{ git = "{north_url}", rev = "{north_rev}", version = "=0.1.0" }}
-norte-core = {{ git = "https://github.com/JeanVydes/Norte", rev = "d07aac51511ce450c0d7abdbf8aa45c79eb0aabf", version = "=0.1.0", default-features = false }}
+norte-core = {{ git = "https://github.com/JeanVydes/Norte", rev = "20b032abee7b0e3379cb7bf15791fa6028b439b4", version = "=0.1.0", default-features = false }}
 async-trait = "0.1"
 tokio = {{ version = "1", features = ["rt", "macros", "sync", "time"] }}
 "#

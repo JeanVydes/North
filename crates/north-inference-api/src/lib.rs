@@ -14,7 +14,9 @@ pub mod stream;
 
 pub use binding::BindingDescriptor;
 pub use catalog::{ModelCatalog, ModelCatalogContract, ModelSelection};
-pub use continuity::{ContinuityProof, EvidenceError, InferenceResult, MessageProof};
+pub use continuity::{
+    ContinuityLimits, ContinuityProof, EvidenceError, InferenceResult, MessageProof,
+};
 pub use error::{InferenceError, SelectionError};
 pub use inference::{InferenceContract, InferenceRequest, InferenceService};
 pub use north_runtime::ExecutionId;

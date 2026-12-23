@@ -253,6 +253,12 @@ fn scalars(
         *builder = std::mem::take(builder).max_context(value);
     }
     if let Some(value) = declared
+        .and_then(|value| value.max_input)
+        .or(evidence.max_input)
+    {
+        *builder = std::mem::take(builder).max_input(value);
+    }
+    if let Some(value) = declared
         .and_then(|value| value.max_output)
         .or(evidence.max_output)
     {
@@ -263,5 +269,11 @@ fn scalars(
         .or(evidence.min_output)
     {
         *builder = std::mem::take(builder).min_output(value);
+    }
+    if let Some(value) = declared
+        .and_then(|value| value.max_cache_breakpoints)
+        .or(evidence.max_cache_breakpoints)
+    {
+        *builder = std::mem::take(builder).max_cache_breakpoints(value);
     }
 }

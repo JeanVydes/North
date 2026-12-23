@@ -28,6 +28,7 @@ impl Model for Recording {
 fn recording(
     capabilities: &GenerationCapabilities,
     grant: &std::collections::BTreeSet<CacheMechanism>,
+    quirks: &norte::http::Quirks,
 ) -> (
     super::super::granted::Granted,
     Arc<Mutex<Option<ModelRequest>>>,
@@ -44,6 +45,7 @@ fn recording(
         }),
         capabilities,
         grant,
+        quirks,
     );
     (model, seen)
 }
@@ -56,7 +58,8 @@ async fn the_grant_admits_only_fields_covered_by_the_binding() {
         .build()
         .expect("capabilities");
     let explicit = std::collections::BTreeSet::from([CacheMechanism::Explicit]);
-    let (model, seen) = recording(&plain, &explicit);
+    let no_quirks = norte::http::Quirks::new();
+    let (model, seen) = recording(&plain, &explicit, &no_quirks);
     let fresh = || ModelRequest::new(model.reference().clone(), vec![Message::user("hi")]);
     let mut cached = fresh();
     cached.cache_boundaries = vec![1];
@@ -73,27 +76,57 @@ async fn the_grant_admits_only_fields_covered_by_the_binding() {
     );
     assert!(model.stream(extended).await.is_err());
     assert!(seen.lock().expect("record lock").is_none());
-    assert!(model.stream(fresh()).await.is_ok());
+    let keyed = fresh().with_cache_key(norte::CacheKey::new("north:conv:1").expect("key"));
+    assert!(model.stream(keyed).await.is_ok());
     assert!(seen.lock().expect("record lock").is_some());
 
     let caching = GenerationCapabilities::builder()
         .input(Modality::Text)
         .output(Modality::Text)
         .cache_mechanism(CacheMechanism::Explicit)
+        .feature(norte::Feature::PromptCacheKey)
         .build()
         .expect("caching capabilities");
-    let (model, seen) = recording(&caching, &explicit);
+    let (model, seen) = recording(&caching, &explicit, &no_quirks);
+    assert!(
+        model
+            .capabilities()
+            .cache_mechanisms()
+            .contains(&CacheMechanism::Explicit)
+    );
+    assert!(
+        model
+            .capabilities()
+            .features()
+            .contains(&norte::Feature::PromptCacheKey)
+    );
     let mut cached = ModelRequest::new(model.reference().clone(), vec![Message::user("hi")]);
     cached.cache_boundaries = vec![1];
     assert!(model.stream(cached).await.is_ok());
     assert!(seen.lock().expect("record lock").is_some());
 
-    // Capability without authority is still a refusal.
-    let (model, seen) = recording(&caching, &std::collections::BTreeSet::new());
+    // Capability without authority is refused AND hidden from exposed capabilities.
+    let (model, seen) = recording(&caching, &std::collections::BTreeSet::new(), &no_quirks);
+    assert!(
+        !model
+            .capabilities()
+            .cache_mechanisms()
+            .contains(&CacheMechanism::Explicit)
+    );
     let mut cached = ModelRequest::new(model.reference().clone(), vec![Message::user("hi")]);
     cached.cache_boundaries = vec![1];
     assert!(model.stream(cached).await.is_err());
     assert!(seen.lock().expect("record lock").is_none());
+
+    // NoPromptCacheKey quirk strips PromptCacheKey from exposed capabilities.
+    let no_key: norte::http::Quirks = [norte::http::Quirk::NoPromptCacheKey].into_iter().collect();
+    let (model, _) = recording(&caching, &explicit, &no_key);
+    assert!(
+        !model
+            .capabilities()
+            .features()
+            .contains(&norte::Feature::PromptCacheKey)
+    );
 }
 
 #[test]

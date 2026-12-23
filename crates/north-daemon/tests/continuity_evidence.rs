@@ -10,7 +10,7 @@ use norte_core::{
     ProviderId, TextPart, WireFamily,
 };
 use north_extension_api::ExtensionId;
-use north_inference_api::{ContinuityProof, InferenceError, MessageProof};
+use north_inference_api::{ContinuityLimits, ContinuityProof, InferenceError, MessageProof};
 use std::sync::{Arc, Barrier};
 
 type R = Result<(), Box<dyn std::error::Error>>;
@@ -36,6 +36,7 @@ fn request(message: Message) -> Result<ModelRequest, Box<dyn std::error::Error>>
 
 #[test]
 fn evidence_binds_extension_deployment_and_native_tokens_across_reopen() -> R {
+    assert_eq!(Provenance::limits(), ContinuityLimits::DEFAULT);
     let root = tempfile::tempdir()?;
     let host = Provenance::open(Some(root.path()))?;
     let extension = ExtensionId::new("example.consumer")?;
@@ -102,6 +103,27 @@ fn evidence_binds_extension_deployment_and_native_tokens_across_reopen() -> R {
     let reopened = Provenance::open(Some(root.path()))?;
     assert!(verify(&reopened, &extension, &native, &[association()], &[1; 32]).is_ok());
     assert!(!root.path().join("continuity.json").exists());
+    // A 60 KiB raw payload fits within the 64 KiB raw limit even after base64+JSON framing.
+    let large_valid = message(vec![1; 60 * 1024])?;
+    let valid_result = Accumulated {
+        parts: large_valid.parts.clone(),
+        ..Accumulated::default()
+    };
+    let large_proof =
+        issue(&reopened, &extension, &valid_result, &[1; 32])?.ok_or("large proof")?;
+    assert!(
+        verify(
+            &reopened,
+            &extension,
+            &request(large_valid)?,
+            &[MessageProof {
+                index: 0,
+                proof: large_proof
+            }],
+            &[1; 32]
+        )
+        .is_ok()
+    );
     let huge = message(vec![1; 70 * 1024])?;
     let result = Accumulated {
         parts: huge.parts,

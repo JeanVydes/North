@@ -72,9 +72,13 @@ pub(crate) struct PartialCapabilities {
     #[serde(default)]
     pub(crate) max_context: Option<u64>,
     #[serde(default)]
+    pub(crate) max_input: Option<u64>,
+    #[serde(default)]
     pub(crate) max_output: Option<u64>,
     #[serde(default)]
     pub(crate) min_output: Option<u64>,
+    #[serde(default)]
+    pub(crate) max_cache_breakpoints: Option<u8>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
