@@ -9,6 +9,9 @@ use std::{num::NonZeroUsize, time::Instant};
 #[cfg(test)]
 #[path = "../tests/private/result.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "../tests/private/result/extra.rs"]
+mod tests_extra;
 
 /// Explicit budgets for retained backing buffers and live result slots.
 /// These budgets exclude reader copies and other process allocations.

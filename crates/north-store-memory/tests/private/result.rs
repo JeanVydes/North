@@ -16,7 +16,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 /// Transparent ownership for this white-box test: no simulated returns, time or writes.
-struct Inspect(Arc<Memory>, Option<CancellationToken>);
+pub(crate) struct Inspect(pub(crate) Arc<Memory>, pub(crate) Option<CancellationToken>);
 macro_rules! forward {
     ($($method:ident ($($arg:ident : $ty:ty),* $(,)?) -> $out:ty);* $(;)?) => {
         $(async fn $method(&self, $($arg: $ty),*) -> ResultOf<$out> {
@@ -55,7 +55,7 @@ impl Store for Inspect {
     }
 }
 
-fn submission(name: &str) -> Result<Submission, north_runtime::InvalidInput> {
+pub(crate) fn submission(name: &str) -> Result<Submission, north_runtime::InvalidInput> {
     Ok(Submission::new(
         None,
         RequestKey::new(name)?,

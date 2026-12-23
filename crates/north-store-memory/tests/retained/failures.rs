@@ -21,8 +21,11 @@ async fn missing_capacity_fails_before_binding_and_no_body_never_authorizes_retr
         Memory::with_result_limits(cap, cap)?,
         2,
         async |s, owner| {
+            let effects = Arc::new(AtomicUsize::new(0));
+            let count = effects.clone();
             let (admitted, _) =
-                admit_behavior(s, owner, retained("k", "e", None, 1)?, |_, _, _| {
+                admit_behavior(s, owner, retained("k", "e", None, 1)?, move |_, _, _| {
+                    count.fetch_add(1, Ordering::SeqCst);
                     Ok::<_, ()>(std::future::ready(vec![1, 2]))
                 })
                 .await?;
@@ -47,6 +50,9 @@ async fn missing_capacity_fails_before_binding_and_no_body_never_authorizes_retr
                 })
                 .await?;
             assert_eq!(replay, Admission::Replay(id));
+            // Encoding failed after the effect ran once; the replay and the
+            // unavailable read never re-execute it.
+            assert_eq!(effects.load(Ordering::SeqCst), 1);
             let (next, _) =
                 admit_behavior(s, owner, retained("next", "other", None, 1)?, |_, _, _| {
                     Ok::<_, ()>(std::future::ready(vec![1]))
