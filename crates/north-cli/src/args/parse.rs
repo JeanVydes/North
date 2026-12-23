@@ -3,17 +3,15 @@
 use super::cli::{Cli, CommonArgs, RootCommand, ServiceSubcommand};
 use super::{
     Action, CancelCommand, CommandKind, DEFAULT_TIMEOUT_SECONDS, EventsCommand, InvokeCommand,
-    RemoteAction, ResourceSpec, STREAM_TIMEOUT_SECONDS, SessionOptions, valid_env,
+    RemoteAction, ResourceSpec, STREAM_TIMEOUT_SECONDS, SessionOptions, resolve_endpoint,
 };
 use crate::{Error, MAX_PROMPT_BYTES};
 use clap::Parser;
 use north_selection::BindingAlias;
-use raep_net::Endpoint;
 use raep_types::{
     AgentId, AttachAccess, AttachmentId, ExecutionId, ExtensionName, ExtensionResourceRef,
     MessageId, OperationContractId, ResourceId, Sequence, SessionId, StreamId, StreamPosition,
 };
-use std::env;
 use std::ffi::OsString;
 use std::str::FromStr;
 use std::time::Duration;
@@ -220,22 +218,6 @@ fn remote_command(
         RootCommand::Service { .. } => return Err(Error::Arguments),
     };
     Ok((command, timeout))
-}
-
-fn resolve_endpoint(
-    endpoint: Option<String>,
-    token_env: Option<String>,
-) -> Result<Endpoint, Error> {
-    let origin = endpoint.ok_or(Error::Arguments)?;
-    let name = token_env.ok_or(Error::Arguments)?;
-    if !valid_env(&name) {
-        return Err(Error::Credential);
-    }
-    let bearer = env::var(&name).map_err(|_| Error::Credential)?;
-    if !(32..=256).contains(&bearer.len()) || !bearer.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(Error::Credential);
-    }
-    Ok(Endpoint::new(&origin, &bearer)?)
 }
 
 fn timeout_ms(configured: Option<u64>, default: u64) -> Result<Duration, Error> {

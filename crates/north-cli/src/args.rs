@@ -3,6 +3,8 @@
 mod cli;
 mod parse;
 
+use super::Error;
+
 use north_selection::BindingAlias;
 pub(crate) use parse::parse;
 
@@ -11,6 +13,7 @@ use raep_types::{
     AgentId, AttachAccess, ExecutionId, ExtensionResourceRef, MessageId, OperationContractId,
     ResourceKind, SessionId, StreamPosition,
 };
+use std::env;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -110,4 +113,20 @@ pub(crate) fn valid_env(name: &str) -> bool {
     let mut bytes = name.bytes();
     matches!(bytes.next(), Some(b'_' | b'a'..=b'z' | b'A'..=b'Z'))
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn resolve_endpoint(
+    endpoint: Option<String>,
+    token_env: Option<String>,
+) -> Result<Endpoint, Error> {
+    let origin = endpoint.ok_or(Error::Arguments)?;
+    let name = token_env.ok_or(Error::Arguments)?;
+    if !valid_env(&name) {
+        return Err(Error::Credential);
+    }
+    let bearer = env::var(&name).map_err(|_| Error::Credential)?;
+    if !(32..=256).contains(&bearer.len()) || !bearer.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Error::Credential);
+    }
+    Ok(Endpoint::new(&origin, &bearer)?)
 }
