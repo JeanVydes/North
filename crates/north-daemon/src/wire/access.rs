@@ -40,7 +40,9 @@ impl Access {
         if let Some(contract) = &check.operation {
             let supported = match (&check.scope, &check.resource) {
                 (Scope::Standard(StandardScope::Discover), ResourceRef::Server) => true,
-                (Scope::Extension(scope), ResourceRef::Session(_)) => scope == &contract.name,
+                (Scope::Extension(scope), ResourceRef::Session(_) | ResourceRef::Server) => {
+                    scope == &contract.name
+                }
                 _ => false,
             };
             return supported && (self.permits_operation)(check);

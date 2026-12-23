@@ -1,0 +1,140 @@
+//! Regression tests for bounded reclamation of closed-session terminal records in [`Memory`].
+use north_runtime::{
+    Admission, Change, ExecutionId, Fingerprint, Outcome, Owner, PrincipalId, RequestKey, Revision,
+    ScopeId, SessionId, State, Store, StoreError, Submission,
+};
+use north_store_memory::Memory;
+
+type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn owner() -> Check<Owner> {
+    Ok(Owner::new(
+        PrincipalId::new("reader")?,
+        ScopeId::new("scope")?,
+    ))
+}
+
+fn sub(session: Option<SessionId>, key: &str, id: &str) -> Check<Submission> {
+    Ok(Submission::new(
+        session,
+        RequestKey::new(key)?,
+        Fingerprint::new("exact")?,
+        ExecutionId::new(id)?,
+    ))
+}
+
+async fn run_to_terminal(store: &Memory, who: &Owner, req: &Submission) -> Check {
+    let id = req.execution();
+    assert_eq!(store.admit(who, req).await?, Admission::Fresh(id.clone()));
+    let active = store
+        .change(who, id, Revision::new(0), Change::Start)
+        .await?;
+    let done = store
+        .change(
+            who,
+            id,
+            active.revision(),
+            Change::Settle(Outcome::Completed),
+        )
+        .await?;
+    assert_eq!(done.state(), State::Terminal(Outcome::Completed));
+    Ok(())
+}
+
+#[tokio::test]
+async fn closed_session_terminal_records_reclaim_oldest_first_without_touching_live_receipts()
+-> Check {
+    let store = Memory::new();
+    let who = owner()?;
+
+    let kept_less = sub(None, "kept-less", "kept-less")?;
+    run_to_terminal(&store, &who, &kept_less).await?;
+
+    let live_session = SessionId::new("live-session")?;
+    store
+        .create(
+            &who,
+            &RequestKey::new("live-key")?,
+            &Fingerprint::new("sess")?,
+            &live_session,
+        )
+        .await?;
+    let live_exec = sub(Some(live_session.clone()), "live-exec", "live-exec")?;
+    assert_eq!(
+        store.admit(&who, &live_exec).await?,
+        Admission::Fresh(live_exec.execution().clone())
+    );
+
+    // Run 160 terminal executions across 4 closed sessions (> MAX_EXECUTIONS = 128).
+    let mut first_closed_id = None;
+    for batch in 0..4_u32 {
+        let sid = SessionId::new(format!("closed-{batch}"))?;
+        store
+            .create(
+                &who,
+                &RequestKey::new(format!("closed-key-{batch}"))?,
+                &Fingerprint::new("sess")?,
+                &sid,
+            )
+            .await?;
+        for i in 0..40_u32 {
+            let name = format!("b{batch}-e{i}");
+            let req = sub(Some(sid.clone()), &name, &name)?;
+            if first_closed_id.is_none() {
+                first_closed_id = Some(req.execution().clone());
+            }
+            run_to_terminal(&store, &who, &req).await?;
+        }
+        store.close(&who, &sid).await?;
+    }
+
+    // Oldest closed-session terminal record was reclaimed.
+    let oldest = first_closed_id.ok_or("missing oldest id")?;
+    assert!(matches!(
+        store.snapshot(&who, &oldest).await,
+        Err(StoreError::Missing)
+    ));
+
+    // Sessionless terminal receipt and open-session active record are both preserved.
+    assert_eq!(
+        store.admit(&who, &kept_less).await?,
+        Admission::Replay(kept_less.execution().clone())
+    );
+    assert_eq!(
+        store.snapshot(&who, live_exec.execution()).await?.state(),
+        State::Admitted
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn open_session_records_are_never_evicted_at_capacity() -> Check {
+    let store = Memory::new();
+    let who = owner()?;
+    let sid = SessionId::new("open-full")?;
+    store
+        .create(
+            &who,
+            &RequestKey::new("open-full-key")?,
+            &Fingerprint::new("sess")?,
+            &sid,
+        )
+        .await?;
+    for i in 0..128_u32 {
+        let name = format!("open-{i}");
+        let req = sub(Some(sid.clone()), &name, &name)?;
+        run_to_terminal(&store, &who, &req).await?;
+    }
+    let extra = sub(Some(sid.clone()), "extra", "extra")?;
+    assert!(matches!(
+        store.admit(&who, &extra).await,
+        Err(StoreError::Limit)
+    ));
+    assert_eq!(
+        store
+            .admit(&who, &sub(Some(sid), "open-0", "ignored")?)
+            .await?,
+        Admission::Replay(ExecutionId::new("open-0")?)
+    );
+    Ok(())
+}
