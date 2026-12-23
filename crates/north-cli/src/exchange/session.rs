@@ -1,0 +1,213 @@
+//! RAEP session lifecycle and request/response helpers.
+
+use super::{Error, OwnedSession, WINDOW};
+use crate::args::SessionOptions;
+use raep_client::{Carrier, Client, Correlated, Delivery, Processed};
+use raep_types::{
+    AgentId, AttachAccess, AttachMode, AttachRequest, Attachment, Control, Envelope, ErrorCode,
+    ExecutionId, Frame, FrameId, InvocationId, Request, Response, SessionTarget, StreamPosition,
+};
+use std::{
+    collections::VecDeque,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub(super) fn timestamp<E: std::error::Error + 'static>() -> Result<i64, Error<E>> {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::Clock)?;
+    i64::try_from(elapsed.as_millis()).map_err(|_| Error::Clock)
+}
+
+pub(super) async fn send<C: Carrier>(
+    client: &mut Client<C>,
+    request: Request,
+) -> Result<FrameId, Error<C::Error>> {
+    Ok(client
+        .send(Envelope::new(
+            FrameId::generate(),
+            timestamp()?,
+            (),
+            request,
+        ))
+        .await?)
+}
+
+pub(super) async fn next<C: Carrier>(client: &mut Client<C>) -> Result<Processed, Error<C::Error>> {
+    for _ in 0..WINDOW {
+        let item = client.receive().await?.ok_or(Error::EndOfStream)?;
+        match (&item.frame, &item.delivery) {
+            (Frame::Control(frame), Delivery::Unsequenced)
+                if matches!(frame.message, Control::Heartbeat(_)) => {}
+            (Frame::Event(_), Delivery::Duplicate { .. }) => {}
+            (Frame::Response(_), Delivery::Unsequenced)
+            | (Frame::Event(_), Delivery::Deliver { .. }) => return Ok(item),
+            (
+                _,
+                Delivery::Gap { .. } | Delivery::Expired { .. } | Delivery::ReplayExpired { .. },
+            ) => return Err(Error::Gap),
+            _ => return Err(Error::Interrupted),
+        }
+    }
+    Err(Error::Limit)
+}
+
+pub(super) fn reply<E: std::error::Error + 'static>(
+    item: Processed,
+    expected: &FrameId,
+) -> Result<Response, Error<E>> {
+    match (item.frame, item.correlation) {
+        (Frame::Response(response), Correlated::Answer { request, .. }) if request == *expected => {
+            match response.message {
+                Response::Rejected(error) => match error.code {
+                    ErrorCode::Standard(code) => Err(Error::Rejected(code)),
+                    ErrorCode::Extension(_) => Err(Error::ExtensionRejected),
+                },
+                other => Ok(other),
+            }
+        }
+        _ => Err(Error::Protocol),
+    }
+}
+
+fn print_binding(binding: &Attachment) {
+    eprintln!(
+        "north: session {} attachment {} stream {}",
+        binding.session, binding.attachment, binding.stream
+    );
+}
+
+/// Opens the selected session: attaches to an existing session or creates a
+/// fresh controller attachment on the selected discovered agent.
+pub(super) async fn open<C: Carrier>(
+    client: &mut Client<C>,
+    catalog: &raep_types::DiscoveryResult,
+    owned: &mut Option<OwnedSession>,
+    options: &SessionOptions,
+    after: Option<StreamPosition>,
+    access: AttachAccess,
+) -> Result<Attachment, Error<C::Error>> {
+    if let Some(session) = &options.session {
+        if options.agent.is_some() || owned.is_some() {
+            return Err(Error::Options);
+        }
+        let effective = options.access.clone().unwrap_or(access);
+        let binding = attach_existing(client, session, after, effective).await?;
+        if options.print_session {
+            print_binding(&binding);
+        }
+        *owned = Some(OwnedSession::reattached(&binding));
+        return Ok(binding);
+    }
+    if after.is_some() {
+        return Err(Error::Options);
+    }
+    let agent = select_agent(catalog, options.agent.as_ref())?;
+    let binding = create(client, &agent, owned).await?;
+    if options.keep_session
+        && let Some(session) = owned.as_mut()
+    {
+        session.keep();
+    }
+    if options.print_session {
+        print_binding(&binding);
+    }
+    Ok(binding)
+}
+
+fn select_agent<E: std::error::Error + 'static>(
+    catalog: &raep_types::DiscoveryResult,
+    requested: Option<&AgentId>,
+) -> Result<AgentId, Error<E>> {
+    match requested {
+        Some(id) => catalog
+            .agents
+            .iter()
+            .find(|agent| &agent.id == id)
+            .map(|agent| agent.id.clone())
+            .ok_or(Error::Binding),
+        None => match catalog.agents.as_slice() {
+            [only] => Ok(only.id.clone()),
+            _ => Err(Error::Binding),
+        },
+    }
+}
+
+async fn create<C: Carrier>(
+    client: &mut Client<C>,
+    agent: &AgentId,
+    owned: &mut Option<OwnedSession>,
+) -> Result<Attachment, Error<C::Error>> {
+    let attach = AttachRequest {
+        target: SessionTarget::Create(agent.clone()),
+        access: AttachAccess::AcquireController,
+        invocation: InvocationId::generate(),
+        after: None,
+    };
+    let request = send(client, Request::Attach(attach)).await?;
+    let Response::Attached(binding) = reply(next(client).await?, &request)? else {
+        return Err(Error::Binding);
+    };
+    let created = OwnedSession::created(&binding);
+    if binding.mode != AttachMode::Controller
+        || binding.high_water.is_some()
+        || !client
+            .attachment()
+            .is_some_and(|current| created.matches(current))
+    {
+        return Err(Error::Binding);
+    }
+    *owned = Some(created);
+    Ok(binding)
+}
+
+async fn attach_existing<C: Carrier>(
+    client: &mut Client<C>,
+    session: &raep_types::SessionId,
+    after: Option<StreamPosition>,
+    access: AttachAccess,
+) -> Result<Attachment, Error<C::Error>> {
+    let mode = access.mode();
+    let request = send(
+        client,
+        Request::Attach(AttachRequest {
+            target: SessionTarget::Existing(session.clone()),
+            access,
+            invocation: InvocationId::generate(),
+            after,
+        }),
+    )
+    .await?;
+    let Response::Attached(binding) = reply(next(client).await?, &request)? else {
+        return Err(Error::Binding);
+    };
+    if binding.mode != mode
+        || binding.session != *session
+        || !client.attachment().is_some_and(|current| {
+            current.session == binding.session && current.attachment == binding.attachment
+        })
+    {
+        return Err(Error::Binding);
+    }
+    Ok(binding)
+}
+
+pub(super) async fn admission<C: Carrier>(
+    client: &mut Client<C>,
+    submit: &FrameId,
+    early: &mut VecDeque<Processed>,
+) -> Result<ExecutionId, Error<C::Error>> {
+    // Observations may race acceptance. Do not expose or confirm them before
+    // checking their execution against the correlated receipt.
+    while early.len() < WINDOW {
+        let item = next(client).await?;
+        if matches!(item.frame, Frame::Event(_)) {
+            early.push_back(item);
+        } else if let Response::Accepted(accepted) = reply(item, submit)? {
+            return Ok(accepted.execution);
+        } else {
+            return Err(Error::Protocol);
+        }
+    }
+    Err(Error::Limit)
+}

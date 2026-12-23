@@ -159,6 +159,53 @@ A trusted Linux host can instead compose the experimental
 grants. See the [embedding boundary](docs/extensibility-signatures.md).
 A visible contract is not permission to invoke it.
 
+The CLI is extension-agnostic: it knows only RAEP agents, resources,
+attachments and operation contracts returned by discovery. It never names a
+particular extension or operation. The generic commands are:
+
+```text
+north invoke   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
+                 [--resource session|server|agent:<id>|execution:<id>|message:<id>|extension:<kind>:<id>]
+                 [--follow] <name> <version> <json>
+north submit   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
+                 [--binding <alias>] <text>
+north events   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
+                 [--after <stream>:<sequence>] [--count <n>] [--execution <id>]
+north cancel   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
+                 --execution <id>
+north prompt   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
+                 [--binding <alias>] <text>
+```
+
+`invoke` accepts any discovered `Immediate` or `Asynchronous` operation and a JSON
+input matching its discovered schema. A returned value is printed as one JSON
+line; an asynchronous operation prints `{"started":"<execution>"}`. With
+`--follow`, the CLI keeps consuming the RAEP event stream for that execution
+and prints every event envelope as JSON until a terminal event. `events`
+prints delivered RAEP event envelopes as JSON lines and stops on `--count`, on
+the terminal event of `--execution`, or at transport end. `cancel` sends the
+protocol `Cancel` request for a RAEP execution and prints the protocol
+response. `submit` admits a message and prints `{"execution":"<id>"}` without
+consuming events; `events --session <id>` can then observe them.
+
+All remote commands accept `--session <id>` to reattach to an existing RAEP
+session instead of creating one, and `--agent <id>` to select one discovered
+agent. `--access controller|observe|replace:<attachment-id>` selects the
+reattach access mode; `--offer <extension-name>` negotiates an arbitrary RAEP
+extension mechanism. `--print-session` writes
+`north: session <id> attachment <id> stream <id>` to stderr; `--keep-session`
+leaves a newly created session open instead of closing it at exit.
+`events --session <id> --after <stream>:<sequence>` requests replay strictly
+after an explicit stream position and attaches as an observer when reattaching.
+Resource selection uses the protocol `ResourceRef` kinds, never
+extension-specific names.
+
+The CLI exits `0` on success, `2` for invalid arguments, prompt or credential,
+`124` when the overall deadline expires, and `1` for communication, rejection or
+indeterminate execution failures. All operation-specific meaning, including
+which operation to invoke and which JSON fields it accepts, comes from the
+`DiscoveryResult` printed by `north discover`.
+
 ### API key references
 
 Only the trusted daemon owner selects an endpoint and its API key reference in

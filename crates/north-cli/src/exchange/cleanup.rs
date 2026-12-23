@@ -1,5 +1,6 @@
 //! Finish one proven disposable session without changing the command's outcome.
-use super::{Error, Exchange, invoke, send, timestamp};
+use super::session::{send, timestamp};
+use super::{Error, Exchange, invoke};
 use raep_client::{Carrier, Client, NextError, SendError};
 use raep_types::{
     Attachment, AttachmentId, CloseRequest, InvocationId, Request, Response, SessionId,
@@ -10,6 +11,7 @@ use tokio::time::{Instant, timeout_at};
 pub(super) struct OwnedSession {
     session: SessionId,
     attachment: AttachmentId,
+    close: bool,
 }
 
 impl OwnedSession {
@@ -17,7 +19,20 @@ impl OwnedSession {
         Self {
             session: binding.session.clone(),
             attachment: binding.attachment.clone(),
+            close: true,
         }
+    }
+
+    pub(super) fn reattached(binding: &Attachment) -> Self {
+        Self {
+            session: binding.session.clone(),
+            attachment: binding.attachment.clone(),
+            close: false,
+        }
+    }
+
+    pub(super) fn keep(&mut self) {
+        self.close = false;
     }
 
     pub(super) fn matches(&self, binding: &Attachment) -> bool {
@@ -69,7 +84,8 @@ impl<C: Carrier> Exchange<C> {
                 report.ack = until(deadline, ack(&mut self.client)).await.err();
                 // Never send Close after a failed ACK. A carrier send failure
                 // disconnects the client; local failures are also left unretried.
-                if report.ack.is_none() && current(&self.client, owned) {
+                // A reattached or explicitly kept session is never closed.
+                if report.ack.is_none() && owned.close && current(&self.client, owned) {
                     match close(&mut self.client, owned, deadline).await {
                         Err(CloseFailure::Ack(cause)) => report.ack = Some(cause),
                         Err(CloseFailure::Close(cause)) => report.close = Some(cause),

@@ -57,3 +57,150 @@ fn reject_invalid_contracts_and_oversized_arguments_before_connecting() {
         assert!(matches!(parse(args), Err(Error::Arguments)));
     }
 }
+
+#[test]
+fn generic_remote_commands_validate_grammar_before_credentials() {
+    let parse_args = |args: &[&str]| parse(args.iter().map(OsString::from));
+    for invalid in [
+        &[
+            "events",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "--count",
+            "0",
+        ][..],
+        &[
+            "events",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "--after",
+            "bad",
+        ],
+        &[
+            "cancel",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+        ],
+        &[
+            "invoke",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "--resource",
+            "nope",
+            "test.run",
+            "1",
+            "{}",
+        ],
+        &[
+            "invoke",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "--session",
+            "s",
+            "--agent",
+            "a",
+            "test.run",
+            "1",
+            "{}",
+        ],
+    ] {
+        assert!(matches!(parse_args(invalid), Err(Error::Arguments)));
+    }
+    assert!(matches!(
+        parse_args(&[
+            "prompt",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "   ",
+        ]),
+        Err(Error::Prompt)
+    ));
+    assert!(matches!(
+        parse_args(&[
+            "submit",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "hello",
+        ]),
+        Err(Error::Credential)
+    ));
+    assert!(matches!(parse_args(&["--help"]), Ok(Action::Help)));
+}
+
+#[test]
+fn generic_attach_and_offer_options_are_validated() {
+    let parse_args = |args: &[&str]| parse(args.iter().map(OsString::from));
+    for invalid in [
+        &[
+            "events",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "--access",
+            "observe",
+        ][..],
+        &[
+            "events",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "--session",
+            "s",
+            "--access",
+            "replace:",
+        ],
+        &[
+            "events",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "--offer",
+            "Not Dotted",
+        ],
+        &[
+            "invoke",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "--since",
+            "1",
+            "test.run",
+            "1",
+            "{}",
+        ],
+    ] {
+        assert!(matches!(parse_args(invalid), Err(Error::Arguments)));
+    }
+    assert!(matches!(
+        parse_args(&[
+            "events",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "--session",
+            "s",
+            "--access",
+            "observe",
+        ]),
+        Err(Error::Credential)
+    ));
+}

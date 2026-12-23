@@ -22,6 +22,18 @@ use tokio_util::sync::CancellationToken;
 #[path = "operations/admission.rs"]
 mod admission;
 
+/// Host services reserved by the operation contribution capability.
+///
+/// # Errors
+/// Returns a composition error only if the canonical contract constants are invalid.
+pub(super) fn reserved_declarations() -> Result<BTreeSet<HostServiceDeclaration>, CompositionError>
+{
+    Ok(BTreeSet::from([HostServiceDeclaration::new::<
+        OperationContract,
+    >()
+    .map_err(|_| CompositionError::InvalidContractId)?]))
+}
+
 /// Registry entries installed by extensions in one daemon instance.
 struct OperationState {
     registry: Option<OperationRegistry>,
@@ -62,8 +74,7 @@ impl<S: Store + Send + Sync + 'static> OperationServices<S> {
             })),
             behavior,
             revoked,
-            reserved: BTreeSet::from([HostServiceDeclaration::new::<OperationContract>()
-                .map_err(|_| CompositionError::InvalidContractId)?]),
+            reserved: reserved_declarations()?,
             marker: std::marker::PhantomData,
         })
     }
