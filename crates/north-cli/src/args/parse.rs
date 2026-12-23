@@ -73,6 +73,22 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Erro
     for name in offers {
         parsed_offers.insert(ExtensionName::from_str(&name).map_err(|_| Error::Arguments)?);
     }
+    let session_unused = options.session.is_some()
+        || options.agent.is_some()
+        || options.access.is_some()
+        || options.print_session
+        || options.keep_session;
+    if matches!(command, CommandKind::Discover) && session_unused {
+        return Err(Error::Arguments);
+    }
+    let after_without_session = match &command {
+        CommandKind::Invoke(command) => command.after.is_some(),
+        CommandKind::Events(command) => command.after.is_some(),
+        _ => false,
+    };
+    if after_without_session && options.session.is_none() {
+        return Err(Error::Arguments);
+    }
     let endpoint = resolve_endpoint(endpoint, token_env)?;
     Ok(Action::Remote(Box::new(RemoteAction {
         endpoint,
