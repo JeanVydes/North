@@ -1,9 +1,26 @@
-# Retained behavior results in embedded Memory
+# Retained behavior results in Memory
 
-This contract is for a trusted Rust host, not an operation on the daemon or
-a promise of process recovery. Memory is volatile. Plain Memory, the stock
-daemon, SQL, and a Store that has not opted in do not accept retained work.
-An inference submission cannot request a retained behavior result.
+Memory is volatile and provides no process recovery. The production daemon
+uses explicit retained-result budgets. Plain Memory, SQL, and stores without
+retention support reject retained work. Inference submissions cannot request
+retained behavior results.
+
+## Production operations
+
+An operation source opts in through `OperationRegistrar::register_retained`
+with a `RetentionSpec`. Other operations may continue to use transient
+admission. The daemon reserves the requested bytes before work, using the
+existing supervisor and store. Its Memory budgets are 8 MiB and 64 results
+per owner, and 32 MiB and 128 results globally. Individual requests are
+limited to 1 MiB and five minutes. These budgets cover retained payloads,
+not the process heap.
+
+The host binds the versioned JSON codec and the retention policy to the
+result contract. RAEP records a reconciliation marker for opted-in operations
+and reauthorizes each replay before reading the host result. It does not
+store a second result body. The transport checks authority again at handoff.
+A replay with missing or expired host evidence never executes the operation.
+This mode requires volatile RAEP admission and is rejected with a journal.
 
 ## Producer and receipt
 
@@ -60,5 +77,5 @@ This slice replaces the local reservation and result-settlement behavior
 studied in [#59](https://github.com/JeanVydes/North/pull/59) and
 [#54](https://github.com/JeanVydes/North/pull/54). Pre-reserving terminal
 observation capacity removes Memory's late quota rejection after effects.
-No SQL parity, generic post-effect rollback, remote result delivery, durable
-recovery, or reclamation of accumulated execution records is established.
+No SQL retention parity, generic post-effect rollback, durable recovery, or
+reclamation of all accumulated execution records is established.
