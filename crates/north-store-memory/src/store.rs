@@ -154,7 +154,7 @@ impl Store for Memory {
             // Reclaim eligible payloads even when the independent receipt table
             // is full. An unsuccessful admission never inserts a reservation.
             let output = state.reserve_result(owner, request.retention())?;
-            if state.executions.len() >= MAX_EXECUTIONS {
+            if state.executions.len() >= MAX_EXECUTIONS && !state.reclaim_closed_terminal() {
                 return Err(StoreError::Limit);
             }
             let mut events = Vec::new();

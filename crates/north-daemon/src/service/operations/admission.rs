@@ -48,7 +48,7 @@ impl<S: Store + Send + Sync + 'static> Admission for Admit<S> {
             {
                 return Err(RuntimeError::NotFound);
             }
-            let submission = submission(&invocation, session)?;
+            let submission = submission(&invocation, &owner, session)?;
             let (admission, receiver) = admit_settling_behavior(
                 &supervisor,
                 &owner,
@@ -136,6 +136,7 @@ fn admission_error<E>(error: &SupervisionError<E>) -> RuntimeError {
 /// identity; the fingerprint commits the request semantics RAEP validated.
 fn submission(
     invocation: &InvocationView,
+    owner: &Owner,
     session: Option<SessionId>,
 ) -> Result<Submission, RuntimeError> {
     let key = digest(&[
@@ -147,8 +148,19 @@ fn submission(
         invocation.invocation().as_str().as_bytes(),
         invocation.fingerprint(),
     ]);
+    // RAEP invocation identities are scoped to the target resource. Include
+    // the same scope in North execution identities, including after reclamation.
+    let session_id = session.as_ref().map_or("", SessionId::as_str);
     let execution = digest(&[
-        b"north/host/operation/execution/v1",
+        b"north/host/operation/execution/v2",
+        owner.principal().as_str().as_bytes(),
+        owner.scope().as_str().as_bytes(),
+        if session.is_some() {
+            b"session"
+        } else {
+            b"server"
+        },
+        session_id.as_bytes(),
         invocation.invocation().as_str().as_bytes(),
     ]);
     let key = RequestKey::new(key).map_err(|_| RuntimeError::InvalidIdentifier)?;
