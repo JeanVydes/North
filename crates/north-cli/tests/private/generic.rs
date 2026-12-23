@@ -1,0 +1,103 @@
+//! Scripted RAEP peer tests for the generic CLI primitives.
+
+#[path = "generic/peer.rs"]
+mod peer;
+
+use super::{Error, execute_with};
+use crate::CommandKind;
+use crate::args::{CancelCommand, EventsCommand, InvokeCommand, ResourceSpec, SessionOptions};
+use peer::{contract, deadline, events, peer};
+use raep_types::ExecutionId;
+use std::io;
+
+#[tokio::test]
+async fn async_invoke_follows_generic_raep_events() -> Result<(), Error<io::Error>> {
+    let execution = ExecutionId::generate();
+    let (carrier, seen) = peer(execution.clone(), events(&execution))?;
+    let command = CommandKind::Invoke(Box::new(InvokeCommand {
+        contract: contract("test.async")?,
+        input: "{}".to_owned(),
+        resource: ResourceSpec::Session,
+        follow: true,
+        after: None,
+    }));
+    let mut output = Vec::new();
+    let exchange = execute_with(
+        carrier,
+        command,
+        SessionOptions::default(),
+        Vec::new(),
+        &mut output,
+    )
+    .await?;
+    let (result, _) = exchange.finish(deadline()).await;
+    result?;
+    let text = String::from_utf8(output).map_err(|_| Error::Protocol)?;
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    assert!(lines[0].starts_with("{\"started\":"));
+    assert!(lines[1].contains("event.execution"));
+    assert!(lines[2].contains("event.execution"));
+    assert!(seen.contains("attach-create"));
+    assert!(seen.contains("close"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn events_reattaches_existing_session_and_stops_at_terminal() -> Result<(), Error<io::Error>>
+{
+    let execution = ExecutionId::generate();
+    let (mut carrier, seen) = peer(execution.clone(), vec![])?;
+    carrier.pending.extend(events(&execution));
+    let session = carrier.binding.session.clone();
+    let command = CommandKind::Events(EventsCommand {
+        after: None,
+        count: None,
+        execution: Some(execution),
+    });
+    let mut output = Vec::new();
+    let exchange = execute_with(
+        carrier,
+        command,
+        SessionOptions {
+            session: Some(session),
+            ..SessionOptions::default()
+        },
+        Vec::new(),
+        &mut output,
+    )
+    .await?;
+    let (result, report) = exchange.finish(deadline()).await;
+    result?;
+    assert!(report.close.is_none());
+    let text = String::from_utf8(output).map_err(|_| Error::Protocol)?;
+    assert_eq!(text.lines().count(), 2, "{text}");
+    assert!(seen.contains("attach-existing"));
+    assert!(!seen.contains("close"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancel_sends_raep_cancel_and_prints_response() -> Result<(), Error<io::Error>> {
+    let execution = ExecutionId::generate();
+    let (carrier, seen) = peer(execution.clone(), vec![])?;
+    let command = CommandKind::Cancel(CancelCommand {
+        execution: execution.clone(),
+    });
+    let mut output = Vec::new();
+    let exchange = execute_with(
+        carrier,
+        command,
+        SessionOptions::default(),
+        Vec::new(),
+        &mut output,
+    )
+    .await?;
+    let (result, _) = exchange.finish(deadline()).await;
+    result?;
+    let text = String::from_utf8(output).map_err(|_| Error::Protocol)?;
+    assert!(text.contains("response.cancellation_requested"), "{text}");
+    assert!(text.contains(execution.as_str()), "{text}");
+    assert!(seen.contains("cancel"));
+    Ok(())
+}

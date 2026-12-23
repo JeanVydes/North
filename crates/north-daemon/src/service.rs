@@ -243,6 +243,18 @@ mod drain;
 mod extensions;
 mod operations;
 mod runner;
+
+/// Every host-provided service declaration used by composition,
+/// administration and runtime initialization. Each owning service module
+/// declares its own reserved identities; this is the single union.
+pub(super) fn reserved_host_services() -> Result<
+    std::collections::BTreeSet<north_extension_host::HostServiceDeclaration>,
+    north_extension_api::CompositionError,
+> {
+    let mut reserved = crate::inference::reserved_declarations()?;
+    reserved.extend(operations::reserved_declarations()?);
+    Ok(reserved)
+}
 pub use composed::{CompiledComposition, CompiledExtension, start_composed};
 use extensions::ExtensionSetup;
 pub use runner::run;

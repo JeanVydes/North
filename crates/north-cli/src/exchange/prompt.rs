@@ -10,9 +10,33 @@ use raep_types::{
 };
 use tokio::io::AsyncWrite;
 
-use super::{
-    Client, Error, MAX_EVENTS, MAX_OUTPUT_BYTES, Output, Processed, admission, next, output, send,
-};
+use super::session::{admission, next, send};
+use super::{Client, Error, MAX_EVENTS, MAX_OUTPUT_BYTES, Output, output};
+use raep_client::Processed;
+
+fn request<E: std::error::Error + 'static>(
+    binding: &Attachment,
+    text: String,
+    selected: Option<&BindingAlias>,
+) -> Result<SubmitRequest, Error<E>> {
+    let mut parts = vec![ContentPart::Text(text)];
+    if let Some(alias) = selected {
+        let selection = north_selection::Selection {
+            binding: alias.clone(),
+        };
+        parts.push(ContentPart::Extension(
+            selection.extension_content().map_err(|_| Error::Protocol)?,
+        ));
+    }
+    Ok(SubmitRequest {
+        attachment: binding.attachment.clone(),
+        invocation: InvocationId::generate(),
+        message: Message {
+            id: MessageId::generate(),
+            content: Content::new(parts).map_err(|_| Error::Limit)?,
+        },
+    })
+}
 
 pub(super) async fn submit<C: Carrier>(
     client: &mut Client<C>,
@@ -21,33 +45,35 @@ pub(super) async fn submit<C: Carrier>(
     selected: Option<BindingAlias>,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<C::Error>> {
-    let mut parts = vec![ContentPart::Text(text)];
-    if let Some(alias) = &selected {
-        let selection = north_selection::Selection {
-            binding: alias.clone(),
-        };
-        parts.push(ContentPart::Extension(
-            selection.extension_content().map_err(|_| Error::Protocol)?,
-        ));
-    }
     let assembler = MessageAssembler::new(
         binding,
         None,
         NonZeroUsize::MIN,
         NonZeroUsize::new(MAX_OUTPUT_BYTES).ok_or(Error::Limit)?,
     );
-    let request = SubmitRequest {
-        attachment: binding.attachment.clone(),
-        invocation: InvocationId::generate(),
-        message: Message {
-            id: MessageId::generate(),
-            content: Content::new(parts).map_err(|_| Error::Limit)?,
-        },
-    };
+    let request = request::<C::Error>(binding, text, selected.as_ref())?;
     let submit = send(client, Request::Submit(request)).await?;
     let mut early = VecDeque::new();
     let execution = admission(client, &submit, &mut early).await?;
     consume(client, &execution, early, assembler, output).await
+}
+
+/// Admits one input and prints its execution receipt without consuming events.
+pub(super) async fn submit_only<C: Carrier>(
+    client: &mut Client<C>,
+    binding: &Attachment,
+    text: String,
+    selected: Option<BindingAlias>,
+    output: &mut (impl AsyncWrite + Unpin),
+) -> Result<(), Error<C::Error>> {
+    let request = request::<C::Error>(binding, text, selected.as_ref())?;
+    let submit = send(client, Request::Submit(request)).await?;
+    let mut early = VecDeque::new();
+    let execution = admission(client, &submit, &mut early).await?;
+    // Confirm racing observations but do not consume their content.
+    let line = serde_json::to_string(&raep_types::ExecutionAccepted { execution })
+        .map_err(|_| Error::Protocol)?;
+    output::json_line(&line, output).await
 }
 
 async fn consume<C: Carrier>(

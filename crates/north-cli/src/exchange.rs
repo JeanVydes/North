@@ -1,26 +1,24 @@
 //! Single-session RAEP exchanges over an injected official carrier.
 mod cleanup;
+mod events;
 mod invoke;
 mod output;
 mod prompt;
+mod session;
 
 use super::CommandKind;
+use crate::args::SessionOptions;
 pub(super) use cleanup::Cleanup;
 use cleanup::OwnedSession;
 use output::Output;
 use raep_client::{
-    AssemblyError, Carrier, Client, ClientError, ConnectError, Correlated, Delivery, NextError,
-    Processed, SendError,
+    AssemblyError, Carrier, Client, ClientError, ConnectError, NextError, SendError,
 };
 use raep_types::{
-    AdvertisedCapability, AttachAccess, AttachMode, AttachRequest, Attachment, ClientId, Control,
-    DiscoverRequest, Envelope, ErrorCode, ExecutionId, ExtensionName, Frame, FrameId, InvocationId,
-    Negotiate, Request, Response, SessionTarget, StandardErrorCode,
+    AdvertisedCapability, AttachAccess, ClientId, DiscoverRequest, ExtensionName, Negotiate,
+    Request, Response, StandardErrorCode,
 };
-use std::{
-    collections::VecDeque,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use session::{next, open, reply, send};
 use tokio::io::AsyncWrite;
 
 const WINDOW: usize = 16;
@@ -43,7 +41,7 @@ pub(super) enum Error<E: std::error::Error + 'static> {
     Assembly(#[from] AssemblyError),
     #[error("unable to deliver output; execution not cancelled")]
     Output(#[from] std::io::Error),
-    #[error("expected one exact immediate session operation in discovery")]
+    #[error("expected one exact operation in discovery")]
     Operation,
     #[error("expected valid JSON operation input")]
     Input,
@@ -55,6 +53,8 @@ pub(super) enum Error<E: std::error::Error + 'static> {
     ExtensionRejected,
     #[error("expected a single available agent and a new controller attachment")]
     Binding,
+    #[error("invalid command option combination")]
+    Options,
     #[error("unexpected RAEP observation; outcome not confirmed")]
     Protocol,
     #[error("delivery gap; cannot reconstruct the stream from this one-shot invocation")]
@@ -77,41 +77,60 @@ pub(super) enum Error<E: std::error::Error + 'static> {
     ControlCharacter,
 }
 
-fn timestamp<E: std::error::Error + 'static>() -> Result<i64, Error<E>> {
-    let elapsed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| Error::Clock)?;
-    i64::try_from(elapsed.as_millis()).map_err(|_| Error::Clock)
-}
-
 pub(super) struct Exchange<C: Carrier> {
     client: Client<C>,
     owned: Option<OwnedSession>,
     result: Result<(), Error<C::Error>>,
 }
 
+#[cfg(test)]
+#[cfg(test)]
 pub(super) async fn execute<C: Carrier>(
     carrier: C,
     command: CommandKind,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<Exchange<C>, Error<C::Error>> {
-    let capabilities = match &command {
+    execute_with(
+        carrier,
+        command,
+        SessionOptions::default(),
+        Vec::new(),
+        output,
+    )
+    .await
+}
+
+pub(super) async fn execute_with<C: Carrier>(
+    carrier: C,
+    command: CommandKind,
+    options: SessionOptions,
+    offers: Vec<ExtensionName>,
+    output: &mut (impl AsyncWrite + Unpin),
+) -> Result<Exchange<C>, Error<C::Error>> {
+    let mut offered = offers;
+    if matches!(
+        &command,
         CommandKind::Prompt {
-            binding: Some(_), ..
-        } => vec![AdvertisedCapability::Extension(
-            ExtensionName::new(north_selection::EXTENSION).map_err(|_| Error::Protocol)?,
-        )],
-        CommandKind::Prompt { binding: None, .. }
-        | CommandKind::Discover
-        | CommandKind::Invoke(..) => Vec::new(),
-    };
+            binding: Some(_),
+            ..
+        }
+    ) {
+        let name = ExtensionName::new(north_selection::EXTENSION).map_err(|_| Error::Protocol)?;
+        if !offered.contains(&name) {
+            offered.push(name);
+        }
+    }
+    let capabilities = offered
+        .into_iter()
+        .map(AdvertisedCapability::Extension)
+        .collect();
     let offer = Negotiate {
         client: ClientId::generate(),
         capabilities,
     };
     let mut client = Client::connect(carrier, offer, WINDOW).await?;
     let mut owned = None;
-    let result = run(&mut client, &mut owned, command, output).await;
+    let result = run(&mut client, &mut owned, command, &options, output).await;
     Ok(Exchange {
         client,
         owned,
@@ -119,127 +138,53 @@ pub(super) async fn execute<C: Carrier>(
     })
 }
 
-async fn send<C: Carrier>(
-    client: &mut Client<C>,
-    request: Request,
-) -> Result<FrameId, Error<C::Error>> {
-    Ok(client
-        .send(Envelope::new(
-            FrameId::generate(),
-            timestamp()?,
-            (),
-            request,
-        ))
-        .await?)
-}
-
-async fn next<C: Carrier>(client: &mut Client<C>) -> Result<Processed, Error<C::Error>> {
-    for _ in 0..WINDOW {
-        let item = client.receive().await?.ok_or(Error::EndOfStream)?;
-        match (&item.frame, &item.delivery) {
-            (Frame::Control(frame), Delivery::Unsequenced)
-                if matches!(frame.message, Control::Heartbeat(_)) => {}
-            (Frame::Event(_), Delivery::Duplicate { .. }) => {}
-            (Frame::Response(_), Delivery::Unsequenced)
-            | (Frame::Event(_), Delivery::Deliver { .. }) => return Ok(item),
-            (
-                _,
-                Delivery::Gap { .. } | Delivery::Expired { .. } | Delivery::ReplayExpired { .. },
-            ) => return Err(Error::Gap),
-            _ => return Err(Error::Interrupted),
-        }
-    }
-    Err(Error::Limit)
-}
-
-fn reply<E: std::error::Error + 'static>(
-    item: Processed,
-    expected: &FrameId,
-) -> Result<Response, Error<E>> {
-    match (item.frame, item.correlation) {
-        (Frame::Response(response), Correlated::Answer { request, .. }) if request == *expected => {
-            match response.message {
-                Response::Rejected(error) => match error.code {
-                    ErrorCode::Standard(code) => Err(Error::Rejected(code)),
-                    ErrorCode::Extension(_) => Err(Error::ExtensionRejected),
-                },
-                other => Ok(other),
-            }
-        }
-        _ => Err(Error::Protocol),
-    }
-}
-
-async fn create<C: Carrier>(
-    client: &mut Client<C>,
-    catalog: &raep_types::DiscoveryResult,
-    owned: &mut Option<OwnedSession>,
-) -> Result<Attachment, Error<C::Error>> {
-    let [agent] = catalog.agents.as_slice() else {
-        return Err(Error::Binding);
-    };
-    let attach = AttachRequest {
-        target: SessionTarget::Create(agent.id.clone()),
-        access: AttachAccess::AcquireController,
-        invocation: InvocationId::generate(),
-        after: None,
-    };
-    let request = send(client, Request::Attach(attach)).await?;
-    let Response::Attached(binding) = reply(next(client).await?, &request)? else {
-        return Err(Error::Binding);
-    };
-    let created = OwnedSession::created(&binding);
-    if binding.mode != AttachMode::Controller
-        || binding.high_water.is_some()
-        || !client
-            .attachment()
-            .is_some_and(|current| created.matches(current))
-    {
-        return Err(Error::Binding);
-    }
-    *owned = Some(created);
-    Ok(binding)
-}
-
-async fn admission<C: Carrier>(
-    client: &mut Client<C>,
-    submit: &FrameId,
-    early: &mut VecDeque<Processed>,
-) -> Result<ExecutionId, Error<C::Error>> {
-    // Observations may race acceptance. Do not expose or confirm them before
-    // checking their execution against the correlated receipt.
-    while early.len() < WINDOW {
-        let item = next(client).await?;
-        if matches!(item.frame, Frame::Event(_)) {
-            early.push_back(item);
-        } else if let Response::Accepted(accepted) = reply(item, submit)? {
-            return Ok(accepted.execution);
-        } else {
-            return Err(Error::Protocol);
-        }
-    }
-    Err(Error::Limit)
-}
-
 async fn run<C: Carrier>(
     client: &mut Client<C>,
     owned: &mut Option<OwnedSession>,
     command: CommandKind,
+    options: &SessionOptions,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<C::Error>> {
     let discovery = send(client, Request::Discover(DiscoverRequest {})).await?;
     let Response::Discovery(catalog) = reply(next(client).await?, &discovery)? else {
         return Err(Error::Protocol);
     };
-    let (text, selected) = match command {
-        CommandKind::Discover => return output::catalog(&catalog, output).await,
-        CommandKind::Invoke(id, input) => {
-            return invoke::call(client, &catalog, owned, *id, &input, output).await;
+    match command {
+        CommandKind::Discover => output::catalog(&catalog, output).await,
+        CommandKind::Prompt { text, binding } => {
+            let attached = open(
+                client,
+                &catalog,
+                owned,
+                options,
+                None,
+                AttachAccess::AcquireController,
+            )
+            .await?;
+            prompt::submit(client, &attached, text, binding, output).await
         }
-        CommandKind::Prompt { text, binding } => (text, binding),
-    };
-    let binding = create(client, &catalog, owned).await?;
-    prompt::submit(client, &binding, text, selected, output).await
+        CommandKind::Submit { text, binding } => {
+            let attached = open(
+                client,
+                &catalog,
+                owned,
+                options,
+                None,
+                AttachAccess::AcquireController,
+            )
+            .await?;
+            prompt::submit_only(client, &attached, text, binding, output).await
+        }
+        CommandKind::Invoke(command) => {
+            invoke::call(client, &catalog, owned, options, *command, output).await
+        }
+        CommandKind::Events(command) => {
+            events::events(client, &catalog, owned, options, command, output).await
+        }
+        CommandKind::Cancel(command) => {
+            events::cancel(client, &catalog, owned, options, command, output).await
+        }
+    }
 }
 
 /// Forwards local extension administration to the sibling daemon process.
@@ -261,3 +206,7 @@ pub(super) fn forward_extensions(
         },
     )
 }
+
+#[cfg(test)]
+#[path = "../tests/private/generic.rs"]
+mod generic_tests;

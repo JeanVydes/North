@@ -1,0 +1,132 @@
+//! Typed command model for the headless North CLI.
+
+mod cli;
+mod parse;
+
+use super::Error;
+
+use north_selection::BindingAlias;
+pub(crate) use parse::parse;
+
+use raep_net::Endpoint;
+use raep_types::{
+    AgentId, AttachAccess, ExecutionId, ExtensionResourceRef, MessageId, OperationContractId,
+    ResourceKind, SessionId, StreamPosition,
+};
+use std::env;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// Default overall command deadline in seconds.
+pub(crate) const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
+/// Default deadline for event following in seconds.
+pub(crate) const STREAM_TIMEOUT_SECONDS: u64 = 600;
+
+/// Session selection and lifecycle options shared by remote commands.
+#[derive(Clone, Default)]
+pub(crate) struct SessionOptions {
+    pub(crate) session: Option<SessionId>,
+    pub(crate) agent: Option<AgentId>,
+    pub(crate) access: Option<AttachAccess>,
+    pub(crate) print_session: bool,
+    pub(crate) keep_session: bool,
+}
+
+/// Resource selected for one operation invocation.
+pub(crate) enum ResourceSpec {
+    Session,
+    Server,
+    Agent(AgentId),
+    Execution(ExecutionId),
+    Message(MessageId),
+    Extension(ExtensionResourceRef),
+}
+
+impl ResourceSpec {
+    /// Matching RAEP resource kind for preflight validation.
+    pub(crate) fn kind(&self) -> ResourceKind {
+        match self {
+            Self::Session => ResourceKind::Session,
+            Self::Server => ResourceKind::Server,
+            Self::Agent(_) => ResourceKind::Agent,
+            Self::Execution(_) => ResourceKind::Execution,
+            Self::Message(_) => ResourceKind::Message,
+            Self::Extension(resource) => ResourceKind::Extension(resource.kind.clone()),
+        }
+    }
+}
+
+/// Generic operation invocation.
+pub(crate) struct InvokeCommand {
+    pub(crate) contract: OperationContractId,
+    pub(crate) input: String,
+    pub(crate) resource: ResourceSpec,
+    pub(crate) follow: bool,
+    pub(crate) after: Option<StreamPosition>,
+}
+
+/// Generic event observation on a session stream.
+pub(crate) struct EventsCommand {
+    pub(crate) after: Option<StreamPosition>,
+    pub(crate) count: Option<usize>,
+    pub(crate) execution: Option<ExecutionId>,
+}
+
+/// Generic execution cancellation.
+pub(crate) struct CancelCommand {
+    pub(crate) execution: ExecutionId,
+}
+
+/// Parsed remote operation.
+pub(crate) enum CommandKind {
+    Discover,
+    Prompt {
+        text: String,
+        binding: Option<BindingAlias>,
+    },
+    Submit {
+        text: String,
+        binding: Option<BindingAlias>,
+    },
+    Invoke(Box<InvokeCommand>),
+    Events(EventsCommand),
+    Cancel(CancelCommand),
+}
+
+/// One remote action with its endpoint, command, session options and deadline.
+pub(crate) struct RemoteAction {
+    pub(crate) endpoint: Endpoint,
+    pub(crate) command: CommandKind,
+    pub(crate) options: SessionOptions,
+    pub(crate) offers: Vec<raep_types::ExtensionName>,
+    pub(crate) timeout: Duration,
+}
+
+/// Top-level CLI action.
+pub(crate) enum Action {
+    Help,
+    Serve(PathBuf),
+    Remote(Box<RemoteAction>),
+}
+
+pub(crate) fn valid_env(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    matches!(bytes.next(), Some(b'_' | b'a'..=b'z' | b'A'..=b'Z'))
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+fn resolve_endpoint(
+    endpoint: Option<String>,
+    token_env: Option<String>,
+) -> Result<Endpoint, Error> {
+    let origin = endpoint.ok_or(Error::Arguments)?;
+    let name = token_env.ok_or(Error::Arguments)?;
+    if !valid_env(&name) {
+        return Err(Error::Credential);
+    }
+    let bearer = env::var(&name).map_err(|_| Error::Credential)?;
+    if !(32..=256).contains(&bearer.len()) || !bearer.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Error::Credential);
+    }
+    Ok(Endpoint::new(&origin, &bearer)?)
+}

@@ -28,7 +28,13 @@ async fn close_failure_does_not_replay_or_invalidate_invoke()
         idempotency: Idempotency::None,
     });
     let mut output = Vec::new();
-    let command = CommandKind::Invoke(Box::new(id), "42".into());
+    let command = CommandKind::Invoke(Box::new(crate::args::InvokeCommand {
+        contract: id,
+        input: "42".into(),
+        resource: crate::args::ResourceSpec::Session,
+        follow: false,
+        after: None,
+    }));
     let exchange = execute(carrier, command, &mut output).await?;
     assert_eq!(output, b"42\n");
     let (result, report) = exchange.finish(deadline()).await;
