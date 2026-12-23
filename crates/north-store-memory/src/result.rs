@@ -10,9 +10,37 @@ use std::{num::NonZeroUsize, time::Instant};
 #[path = "../tests/private/result.rs"]
 mod tests;
 
-pub(super) struct Limits {
-    owner: NonZeroUsize,
-    total: NonZeroUsize,
+/// Explicit budgets for retained backing buffers and live result slots.
+/// These budgets exclude reader copies and other process allocations.
+#[derive(Clone, Copy, Debug)]
+pub struct ResultLimits {
+    owner_bytes: NonZeroUsize,
+    total_bytes: NonZeroUsize,
+    owner_results: NonZeroUsize,
+    total_results: NonZeroUsize,
+}
+
+impl ResultLimits {
+    /// Configure byte and result-count budgets for each owner and the store.
+    ///
+    /// # Errors
+    /// Rejects an owner budget larger than the corresponding store budget.
+    pub fn new(
+        owner_bytes: NonZeroUsize,
+        total_bytes: NonZeroUsize,
+        owner_results: NonZeroUsize,
+        total_results: NonZeroUsize,
+    ) -> ResultOf<Self> {
+        if owner_bytes > total_bytes || owner_results > total_results {
+            return Err(StoreError::Limit);
+        }
+        Ok(Self {
+            owner_bytes,
+            total_bytes,
+            owner_results,
+            total_results,
+        })
+    }
 }
 
 pub(super) enum Slot {
@@ -38,10 +66,26 @@ impl Memory {
         }
         Ok(Self {
             state: std::sync::Mutex::new(Tables {
-                result_limits: Some(Limits { owner, total }),
+                result_limits: Some(ResultLimits::new(
+                    owner,
+                    total,
+                    NonZeroUsize::new(super::MAX_EXECUTIONS).ok_or(StoreError::Limit)?,
+                    NonZeroUsize::new(super::MAX_EXECUTIONS).ok_or(StoreError::Limit)?,
+                )?),
                 ..Tables::default()
             }),
         })
+    }
+
+    /// Configure retained-result budgets explicitly.
+    #[must_use]
+    pub fn with_result_budgets(limits: ResultLimits) -> Self {
+        Self {
+            state: std::sync::Mutex::new(Tables {
+                result_limits: Some(limits),
+                ..Tables::default()
+            }),
+        }
     }
 
     pub(super) fn complete_result(
@@ -107,6 +151,8 @@ impl Tables {
         let limits = self.result_limits.as_ref().ok_or(StoreError::Unsupported)?;
         let mut total = 0usize;
         let mut charged_to_owner = 0usize;
+        let mut count = 0usize;
+        let mut owner_count = 0usize;
         let now = Instant::now();
         // Receipts are already bounded. Read each authoritative record at most
         // once for reservation accounting; there is no second quota index.
@@ -120,6 +166,12 @@ impl Tables {
                 Slot::Ready { body, .. } => body.reservation(),
                 Slot::Expired | Slot::Vacant => 0,
             };
+            if matches!(record.output, Slot::Reserved | Slot::Ready { .. }) {
+                count = count.checked_add(1).ok_or(StoreError::Limit)?;
+                if &record.owner == owner {
+                    owner_count = owner_count.checked_add(1).ok_or(StoreError::Limit)?;
+                }
+            }
             total = total.checked_add(bytes).ok_or(StoreError::Limit)?;
             if &record.owner == owner {
                 charged_to_owner = charged_to_owner
@@ -128,12 +180,14 @@ impl Tables {
             }
         }
         let requested = policy.max_bytes().get();
-        if total
-            .checked_add(requested)
-            .is_none_or(|n| n > limits.total.get())
+        if count >= limits.total_results.get()
+            || owner_count >= limits.owner_results.get()
+            || total
+                .checked_add(requested)
+                .is_none_or(|n| n > limits.total_bytes.get())
             || charged_to_owner
                 .checked_add(requested)
-                .is_none_or(|n| n > limits.owner.get())
+                .is_none_or(|n| n > limits.owner_bytes.get())
         {
             return Err(StoreError::Limit);
         }
