@@ -17,7 +17,7 @@ pub(super) struct Cli {
 
 #[derive(clap::Args)]
 pub(super) struct CommonArgs {
-    /// RAEP endpoint origin, for example <http://127.0.0.1:8080>
+    /// RAEP endpoint origin, for example `http://127.0.0.1:8080`
     #[arg(long, global = true)]
     pub(super) endpoint: Option<String>,
     /// Environment variable holding the bearer credential
@@ -32,7 +32,7 @@ pub(super) struct CommonArgs {
     /// RAEP agent identifier for a new session
     #[arg(long, global = true)]
     pub(super) agent: Option<String>,
-    /// Attachment access when reattaching: controller, observe or replace:<attachment-id>
+    /// Attachment access when reattaching: `controller`, `observe` or `replace:<attachment-id>`
     #[arg(long, global = true)]
     pub(super) access: Option<String>,
     /// Extension mechanism name to offer during RAEP negotiation (repeatable)
@@ -66,13 +66,13 @@ pub(super) enum RootCommand {
     },
     /// Invoke one discovered operation with a typed JSON input
     Invoke {
-        /// Resource selector: session, server, agent:<id>, execution:<id>, message:<id>, extension:<kind>:<id>
+        /// Resource selector: `session`, `server`, `agent:<id>`, `execution:<id>`, `message:<id>`, `extension:<kind>:<id>`
         #[arg(long, default_value = "session")]
         resource: String,
         /// Follow RAEP events when the operation starts an asynchronous execution
         #[arg(long)]
         follow: bool,
-        /// Replay RAEP events after "<stream>:<sequence>" when reattaching
+        /// Replay RAEP events after `<stream>:<sequence>` when reattaching
         #[arg(long)]
         after: Option<String>,
         name: String,
@@ -81,7 +81,7 @@ pub(super) enum RootCommand {
     },
     /// Attach (or reattach) and print RAEP events as JSON lines
     Events {
-        /// Replay RAEP events after "<stream>:<sequence>" when reattaching
+        /// Replay RAEP events after `<stream>:<sequence>` when reattaching
         #[arg(long)]
         after: Option<String>,
         /// Stop after this many events
