@@ -32,7 +32,9 @@ impl Store for Inspect {
     }
     async fn read_retained(&self, grant: &ResultReadScope) -> ResultOf<RetainedStatus> {
         let result = self.0.read_retained(grant).await;
-        if let Some(token) = &self.1 {
+        if matches!(&result, Ok(RetainedStatus::Ready(bytes)) if bytes == &[42])
+            && let Some(token) = &self.1
+        {
             token.cancel();
         }
         result
@@ -185,16 +187,18 @@ async fn revoked_during_backend_read_is_denied_at_handoff() -> Result<(), Box<dy
             .next(&owner, &id, cursor)
             .await?
             .ok_or("missing terminal")?;
-        if matches!(event, Observation::Terminal(_)) {
+        if let Observation::Terminal(outcome) = event {
+            assert_eq!(outcome, north_runtime::Outcome::Completed);
             break;
         }
         cursor = at;
     }
-    let reader = s.retained_result_reader(&owner, None, id, contract, grant)?;
+    let reader = s.retained_result_reader(&owner, None, id, contract, grant.clone())?;
     assert!(matches!(
         reader.read().await,
         Err(SupervisionError::Missing)
     ));
+    assert!(grant.is_cancelled());
     stop.cancel();
     worker.await??;
     Ok(())
