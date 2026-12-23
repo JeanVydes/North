@@ -38,11 +38,12 @@ fn request(name: &str, session: Option<SessionId>) -> Check<Submission> {
 
 #[tokio::test]
 async fn count_limits_apply_across_sessions_and_replays_do_not_reserve() -> Check {
-    let bytes = NonZeroUsize::new(16).ok_or("invalid budget")?;
+    let owner_bytes = NonZeroUsize::new(16).ok_or("invalid budget")?;
+    let total_bytes = NonZeroUsize::new(32).ok_or("invalid budget")?;
     let two = NonZeroUsize::new(2).ok_or("invalid budget")?;
     let memory = Memory::with_result_budgets(ResultLimits::new(
-        NonZeroUsize::MIN,
-        bytes,
+        owner_bytes,
+        total_bytes,
         NonZeroUsize::MIN,
         two,
     )?);
@@ -50,6 +51,7 @@ async fn count_limits_apply_across_sessions_and_replays_do_not_reserve() -> Chec
     let bob = owner("bob")?;
     let carol = owner("carol")?;
     let session = SessionId::new("session")?;
+    let other_session = SessionId::new("other-session")?;
     memory
         .create(
             &alice,
@@ -58,14 +60,22 @@ async fn count_limits_apply_across_sessions_and_replays_do_not_reserve() -> Chec
             &session,
         )
         .await?;
-    let first = request("first", None)?;
+    memory
+        .create(
+            &alice,
+            &RequestKey::new("create-other")?,
+            &Fingerprint::new("fp")?,
+            &other_session,
+        )
+        .await?;
+    let first = request("first", Some(session))?;
     assert_eq!(
         memory.admit(&alice, &first).await?,
         Admission::Fresh(first.execution().clone())
     );
     assert!(matches!(
         memory
-            .admit(&alice, &request("other", Some(session))?)
+            .admit(&alice, &request("other", Some(other_session))?)
             .await,
         Err(StoreError::Limit)
     ));
