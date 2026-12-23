@@ -1,5 +1,6 @@
 //! Admission of an authenticated operation into the host supervisor.
-use north_operation_api::{Admission, InvocationView, RuntimeError};
+use north_operation_api::OperationContractId;
+use north_operation_api::{Admission, InvocationView, RetainedCodec, RetentionSpec, RuntimeError};
 use north_runtime::supervisor::{SupervisionError, Supervisor, admit_settling_behavior};
 use north_runtime::{
     Admission as RuntimeAdmission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store,
@@ -9,14 +10,61 @@ use raep_ports::BoxFuture;
 use sha2::{Digest, Sha256};
 use std::any::Any;
 use tokio_util::sync::CancellationToken;
+#[path = "admission/retention.rs"]
+mod retention;
 
 /// Runtime admission bound to one daemon supervisor and owner.
 pub(super) struct Admit<S: Store> {
     pub(super) supervisor: Supervisor<S>,
     pub(super) owner: Owner,
+    pub(super) revoked: CancellationToken,
 }
 
 impl<S: Store + Send + Sync + 'static> Admission for Admit<S> {
+    fn admit_retained(
+        &self,
+        invocation: InvocationView,
+        contract: OperationContractId,
+        policy: RetentionSpec,
+        codec: RetainedCodec,
+        cancellation: CancellationToken,
+        work: BoxFuture<'static, Box<dyn Any + Send>>,
+    ) -> BoxFuture<'static, Result<Vec<u8>, RuntimeError>> {
+        let supervisor = self.supervisor.clone();
+        let owner = self.owner.clone();
+        let revoked = self.revoked.clone();
+        Box::pin(retention::admit(
+            supervisor,
+            owner,
+            revoked,
+            retention::Request {
+                invocation,
+                contract,
+                policy,
+                codec,
+                cancellation,
+                work,
+            },
+        ))
+    }
+
+    fn read_retained(
+        &self,
+        invocation: InvocationView,
+        contract: OperationContractId,
+        policy: RetentionSpec,
+    ) -> BoxFuture<'static, Result<Vec<u8>, RuntimeError>> {
+        let supervisor = self.supervisor.clone();
+        let owner = self.owner.clone();
+        let revoked = self.revoked.clone();
+        Box::pin(async move {
+            let (submission, policy) =
+                retention::prepare(&supervisor, &owner, &revoked, &invocation, contract, policy)
+                    .await?;
+            retention::read(&supervisor, &owner, revoked, &submission, &policy).await
+        })
+    }
+
     fn admit(
         &self,
         invocation: InvocationView,
@@ -48,7 +96,7 @@ impl<S: Store + Send + Sync + 'static> Admission for Admit<S> {
             {
                 return Err(RuntimeError::NotFound);
             }
-            let submission = submission(&invocation, session)?;
+            let submission = submission(&invocation, &owner, session)?;
             let (admission, receiver) = admit_settling_behavior(
                 &supervisor,
                 &owner,
@@ -136,6 +184,7 @@ fn admission_error<E>(error: &SupervisionError<E>) -> RuntimeError {
 /// identity; the fingerprint commits the request semantics RAEP validated.
 fn submission(
     invocation: &InvocationView,
+    owner: &Owner,
     session: Option<SessionId>,
 ) -> Result<Submission, RuntimeError> {
     let key = digest(&[
@@ -147,8 +196,19 @@ fn submission(
         invocation.invocation().as_str().as_bytes(),
         invocation.fingerprint(),
     ]);
+    // RAEP invocation identities are scoped to the target resource. Include
+    // the same scope in North execution identities, including after reclamation.
+    let session_id = session.as_ref().map_or("", SessionId::as_str);
     let execution = digest(&[
-        b"north/host/operation/execution/v1",
+        b"north/host/operation/execution/v2",
+        owner.principal().as_str().as_bytes(),
+        owner.scope().as_str().as_bytes(),
+        if session.is_some() {
+            b"session"
+        } else {
+            b"server"
+        },
+        session_id.as_bytes(),
         invocation.invocation().as_str().as_bytes(),
     ]);
     let key = RequestKey::new(key).map_err(|_| RuntimeError::InvalidIdentifier)?;

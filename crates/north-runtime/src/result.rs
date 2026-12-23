@@ -178,9 +178,22 @@ pub struct ResultReadScope {
     pub(crate) execution: crate::ExecutionId,
     pub(crate) contract: ResultContract,
     pub(crate) revoked: tokio_util::sync::CancellationToken,
+    pub(crate) submission: Option<crate::Submission>,
 }
 
 impl ResultReadScope {
+    /// Verify the complete admission receipt when the grant binds a submission.
+    #[must_use]
+    pub fn matches_receipt(
+        &self,
+        key: &crate::RequestKey,
+        fingerprint: &crate::Fingerprint,
+        policy: Option<&crate::RetentionPolicy>,
+    ) -> bool {
+        self.submission.as_ref().is_none_or(|s| {
+            s.key() == key && s.fingerprint() == fingerprint && s.retention() == policy
+        })
+    }
     /// Canonical owner already authorized by the host.
     #[must_use]
     pub const fn owner(&self) -> &crate::Owner {

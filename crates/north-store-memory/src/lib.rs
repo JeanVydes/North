@@ -2,6 +2,7 @@
 mod codec;
 mod result;
 mod store;
+pub use result::ResultLimits;
 
 const MAX_SESSIONS: usize = 128;
 const MAX_EXECUTIONS: usize = 128;
@@ -48,7 +49,7 @@ impl Default for Memory {
 struct Tables {
     sessions: Vec<Session>,
     executions: Vec<Record>,
-    result_limits: Option<result::Limits>,
+    result_limits: Option<ResultLimits>,
 }
 
 struct Session {

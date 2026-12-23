@@ -1,7 +1,7 @@
 name: Verify binary slice
 on:
   push:
-    branches: [main]
+    branches: [main, feat/block3-authorized-delivery]
     paths: ['Cargo.*', '.cargo/config.toml', 'crates/**', 'tests/**', 'scripts/**', 'deny.toml', 'clippy.toml', '.github/workflows/verify.yml']
   pull_request:
 permissions:

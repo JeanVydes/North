@@ -137,6 +137,8 @@ pub trait Store {
 
     /// Read only under a live grant for the exact scope, checking expiry at disclosure.
     /// This cannot authorize admission/cancellation or recall an already delivered copy.
+    /// When a grant binds a submission, compare its key, fingerprint and policy
+    /// with the stored receipt under the same ordering as the read.
     fn read_retained(
         &self,
         _scope: &crate::ResultReadScope,
@@ -178,9 +180,6 @@ pub trait Store {
 
     /// Verify the exact owner, open session and execution association.
     /// This relationship alone does not grant authorization.
-    ///
-    /// # Errors
-    /// Reports any inability to verify the relationship.
     fn belongs_to_session(
         &self,
         owner: &Owner,
@@ -189,13 +188,8 @@ pub trait Store {
     ) -> impl Future<Output = Stored<bool, Self::Error>> + Send;
 
     /// Look up a prior admission without reserving an ID or consuming capacity.
-    /// Check the current owner and optional open session, then return the original
-    /// execution for an identical scoped request. Ignore the proposed execution ID.
     /// A miss is not a reservation: [`Self::admit`] must repeat the check atomically.
-    ///
-    /// # Errors
-    /// Missing for foreign or closed sessions, conflict if the scoped key already
-    /// commits to another fingerprint. Storage failures must not become misses.
+    /// Missing for foreign or closed sessions; conflict on fingerprint mismatch.
     fn receipt(
         &self,
         owner: &Owner,

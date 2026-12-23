@@ -35,7 +35,7 @@ enum DaemonError<E: std::error::Error + 'static> {
     Settings(#[from] crate::config::ConfigError),
     #[error("operation composition failed")]
     Composition,
-    #[error("extension composition failed")]
+    #[error("extension composition failed: {0}")]
     Extensions(Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -212,7 +212,7 @@ where
     serve_bound(
         runtime,
         protocol,
-        north_store_memory::Memory::new(),
+        operations::memory()?,
         ComposedInput {
             text,
             bindings,

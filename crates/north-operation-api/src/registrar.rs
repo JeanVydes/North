@@ -1,5 +1,6 @@
 //! Host-owned adapters for bounded read-only and supervised operations.
 
+mod retained;
 use crate::{Behavior, InvocationView, OperationError};
 use raep_ports::{InvocationContext, OperationHandler, OperationSpec, RuntimeFuture};
 use raep_server::OperationRegistry;
