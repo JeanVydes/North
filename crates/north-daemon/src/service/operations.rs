@@ -19,6 +19,14 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
+#[path = "operations/retention_limits.rs"]
+mod retention_limits;
+
+pub(super) fn memory()
+-> Result<north_store_memory::Memory, north_runtime::StoreError<std::convert::Infallible>> {
+    retention_limits::memory()
+}
+
 #[path = "operations/admission.rs"]
 mod admission;
 
@@ -53,6 +61,7 @@ impl<S: Store + Send + Sync + 'static> OperationServices<S> {
         let behavior = Behavior::new(Arc::new(admission::Admit {
             supervisor: supervisor.clone(),
             owner: owner.clone(),
+            revoked: revoked.clone(),
         }));
         Ok(Self {
             state: Arc::new(Mutex::new(OperationState {

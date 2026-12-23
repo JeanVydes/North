@@ -212,7 +212,7 @@ where
     serve_bound(
         runtime,
         protocol,
-        north_store_memory::Memory::new(),
+        operations::memory()?,
         ComposedInput {
             text,
             bindings,

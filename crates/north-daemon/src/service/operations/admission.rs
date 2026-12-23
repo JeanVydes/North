@@ -1,5 +1,6 @@
 //! Admission of an authenticated operation into the host supervisor.
-use north_operation_api::{Admission, InvocationView, RuntimeError};
+use north_operation_api::OperationContractId;
+use north_operation_api::{Admission, InvocationView, RetainedCodec, RetentionSpec, RuntimeError};
 use north_runtime::supervisor::{SupervisionError, Supervisor, admit_settling_behavior};
 use north_runtime::{
     Admission as RuntimeAdmission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store,
@@ -9,14 +10,61 @@ use raep_ports::BoxFuture;
 use sha2::{Digest, Sha256};
 use std::any::Any;
 use tokio_util::sync::CancellationToken;
+#[path = "admission/retention.rs"]
+mod retention;
 
 /// Runtime admission bound to one daemon supervisor and owner.
 pub(super) struct Admit<S: Store> {
     pub(super) supervisor: Supervisor<S>,
     pub(super) owner: Owner,
+    pub(super) revoked: CancellationToken,
 }
 
 impl<S: Store + Send + Sync + 'static> Admission for Admit<S> {
+    fn admit_retained(
+        &self,
+        invocation: InvocationView,
+        contract: OperationContractId,
+        policy: RetentionSpec,
+        codec: RetainedCodec,
+        cancellation: CancellationToken,
+        work: BoxFuture<'static, Box<dyn Any + Send>>,
+    ) -> BoxFuture<'static, Result<Vec<u8>, RuntimeError>> {
+        let supervisor = self.supervisor.clone();
+        let owner = self.owner.clone();
+        let revoked = self.revoked.clone();
+        Box::pin(retention::admit(
+            supervisor,
+            owner,
+            revoked,
+            retention::Request {
+                invocation,
+                contract,
+                policy,
+                codec,
+                cancellation,
+                work,
+            },
+        ))
+    }
+
+    fn read_retained(
+        &self,
+        invocation: InvocationView,
+        contract: OperationContractId,
+        policy: RetentionSpec,
+    ) -> BoxFuture<'static, Result<Vec<u8>, RuntimeError>> {
+        let supervisor = self.supervisor.clone();
+        let owner = self.owner.clone();
+        let revoked = self.revoked.clone();
+        Box::pin(async move {
+            let (submission, policy) =
+                retention::prepare(&supervisor, &owner, &revoked, &invocation, contract, policy)
+                    .await?;
+            retention::read(&supervisor, &owner, revoked, &submission, &policy).await
+        })
+    }
+
     fn admit(
         &self,
         invocation: InvocationView,
