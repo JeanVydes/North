@@ -55,3 +55,26 @@ pub struct InferenceResult {
 #[derive(Clone, Copy, Debug, thiserror::Error)]
 #[error("continuity evidence exceeds its supported bounds")]
 pub struct EvidenceError;
+
+/// Host-enforced continuity bounds for one supervised inference request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContinuityLimits {
+    /// Maximum continuity token objects accepted across all messages of one request.
+    pub max_tokens: usize,
+    /// Maximum raw payload bytes accepted for one continuity token.
+    pub max_token_bytes: usize,
+}
+
+impl ContinuityLimits {
+    /// Default host continuity bounds.
+    pub const DEFAULT: Self = Self {
+        max_tokens: 256,
+        max_token_bytes: 64 * 1024,
+    };
+}
+
+impl Default for ContinuityLimits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}

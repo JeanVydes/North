@@ -11,30 +11,45 @@
 //! Continuity is not a request field: it is forwarded from the bound adapter.
 
 use norte::{
-    CacheMechanism, ContinuityAdapter, GenerationCapabilities, Model, ModelRef, ModelRequest,
-    ModelStream,
+    CacheMechanism, ContinuityAdapter, Feature, GenerationCapabilities, Model, ModelRef,
+    ModelRequest, ModelStream,
+    http::{Quirk, Quirks},
 };
 use std::{collections::BTreeSet, sync::Arc};
 
 pub(super) struct Granted {
     inner: Arc<dyn Model>,
+    effective_capabilities: GenerationCapabilities,
     cache_authorized: bool,
 }
 
 impl Granted {
     /// Wraps `inner`; explicit cache boundaries require the explicit mechanism
-    /// in both the resolved capabilities and the deployment grant.
+    /// in both the resolved capabilities and the deployment grant (and no
+    /// `NoPromptCacheBreakpoints` quirk). The exposed capabilities mirror what
+    /// this deployment actually authorizes and supports.
     pub(super) fn new(
         inner: Arc<dyn Model>,
         capabilities: &GenerationCapabilities,
         grant: &BTreeSet<CacheMechanism>,
+        quirks: &Quirks,
     ) -> Self {
+        let cache_authorized = capabilities
+            .cache_mechanisms()
+            .contains(&CacheMechanism::Explicit)
+            && grant.contains(&CacheMechanism::Explicit)
+            && !quirks.contains(&Quirk::NoPromptCacheBreakpoints);
+        let mut effective = capabilities.clone();
+        if !cache_authorized {
+            effective = effective.without_cache_mechanism(CacheMechanism::Explicit);
+        }
+        if quirks.contains(&Quirk::NoPromptCacheKey) {
+            effective = effective.without_feature(Feature::PromptCacheKey);
+        }
         Self {
             inner,
-            cache_authorized: capabilities
-                .cache_mechanisms()
-                .contains(&CacheMechanism::Explicit)
-                && grant.contains(&CacheMechanism::Explicit),
+            effective_capabilities: effective,
+            cache_authorized,
         }
     }
 }
@@ -45,7 +60,7 @@ impl Model for Granted {
         self.inner.reference()
     }
     fn capabilities(&self) -> &GenerationCapabilities {
-        self.inner.capabilities()
+        &self.effective_capabilities
     }
     fn continuity(&self) -> &dyn ContinuityAdapter {
         self.inner.continuity()

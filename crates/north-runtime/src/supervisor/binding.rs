@@ -1,6 +1,6 @@
 //! Tie the native SDK port to the host's deployment commitment.
 use crate::{Fingerprint, InvalidInput, Submission};
-use norte_core::{ContinuityAdapter, Digest, Model, ModelRef, ModelRequest, Part, ReplayDecision};
+use norte_core::{ContinuityAdapter, Digest, Model, ModelRef, ModelRequest, ReplayDecision};
 use std::sync::Arc;
 
 /// Resolved SDK port and its non-secret deployment identity. Not a grant.
@@ -89,37 +89,26 @@ impl BoundModel {
     // Never silently edit the request after the host has committed to it.
     pub(super) fn accepts(&self, input: &ModelRequest, previous: Option<[u8; 32]>) -> bool {
         let replay = previous.is_none_or(|stamp| stamp == self.deployment);
+        let mut visited_parts = 0_usize;
         input.model == self.reference
             && self.port.reference() == &input.model
-            && input
-                .messages
-                .iter()
-                .all(|message| self.replayable(input, &message.parts, 64, replay))
-    }
-
-    // SDK tool results can contain more native parts. Bound recursion even
-    // for trusted embedded callers constructing requests without a decoder.
-    fn replayable(
-        &self,
-        input: &ModelRequest,
-        parts: &[Part],
-        remaining: u8,
-        replay: bool,
-    ) -> bool {
-        parts.iter().all(|part| {
-            if let Part::ToolResult(result) = part {
-                return remaining
-                    .checked_sub(1)
-                    .is_some_and(|depth| self.replayable(input, &result.parts, depth, replay));
-            }
-            part.continuity().is_none_or(|token| {
-                deployment_allows_replay(replay, || {
-                    self.port
-                        .continuity()
-                        .replay(&input.model, &input.messages, token)
-                })
+            && input.messages.iter().all(|message| {
+                message
+                    .try_visit_continuity(64, usize::MAX, &mut visited_parts, &mut |token| {
+                        if deployment_allows_replay(replay, || {
+                            self.port
+                                .continuity()
+                                .replay(&input.model, &input.messages, token)
+                        }) {
+                            Ok(())
+                        } else {
+                            Err(norte_core::Error::ContinuityBlocked(
+                                "deployment or adapter rejected continuity replay".to_owned(),
+                            ))
+                        }
+                    })
+                    .is_ok()
             })
-        })
     }
 }
 

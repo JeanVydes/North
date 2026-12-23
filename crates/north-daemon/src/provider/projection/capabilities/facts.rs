@@ -44,6 +44,9 @@ pub(super) fn apply_facts(
             OperationFact::MinOutputTokens { min } => {
                 capabilities.min_output = Some(min.get());
             }
+            OperationFact::InputTokens { max } => {
+                capabilities.max_input = Some(max.get());
+            }
             OperationFact::Incompatible { left, right }
                 if incompatible_guaranteed(adapter, *left, *right) => {}
             OperationFact::Incompatible { .. }
@@ -67,7 +70,6 @@ pub(super) fn apply_facts(
             | OperationFact::DecisionImages { .. }
             | OperationFact::FileLimits { .. }
             | OperationFact::PreviewFileLimits { .. }
-            | OperationFact::InputTokens { .. }
             | OperationFact::ContextTokens { .. }
             | OperationFact::SegmentTokens { .. }
             | OperationFact::DefaultEffort { .. }
@@ -107,6 +109,7 @@ fn fact_is_overridden(fact: &OperationFact, overrides: &PartialCapabilities) -> 
             .as_ref()
             .is_some_and(|value| value.efforts.is_some()),
         OperationFact::MinOutputTokens { .. } => overrides.min_output.is_some(),
+        OperationFact::InputTokens { .. } => overrides.max_input.is_some(),
         OperationFact::DefaultEffort { .. } => overrides
             .reasoning
             .as_ref()
@@ -119,7 +122,10 @@ fn fact_is_overridden(fact: &OperationFact, overrides: &PartialCapabilities) -> 
             .as_ref()
             .is_some_and(|value| value.can_disable.is_some()),
         OperationFact::Feature {
-            feature: IcrFeature::ForcedToolChoice,
+            feature:
+                IcrFeature::ForcedToolChoice
+                | IcrFeature::PromptCacheKey
+                | IcrFeature::OutputIncludesReasoning,
             ..
         } => overrides.features.is_some(),
         OperationFact::Feature {
@@ -161,6 +167,26 @@ fn apply_feature(
             negatives.features.insert(Feature::ForcedToolChoice);
         }
         OperationFact::Feature {
+            feature: IcrFeature::PromptCacheKey,
+            supported: true,
+        } => feature(capabilities, Feature::PromptCacheKey),
+        OperationFact::Feature {
+            feature: IcrFeature::PromptCacheKey,
+            supported: false,
+        } => {
+            negatives.features.insert(Feature::PromptCacheKey);
+        }
+        OperationFact::Feature {
+            feature: IcrFeature::OutputIncludesReasoning,
+            supported: true,
+        } => feature(capabilities, Feature::OutputIncludesReasoning),
+        OperationFact::Feature {
+            feature: IcrFeature::OutputIncludesReasoning,
+            supported: false,
+        } => {
+            negatives.features.insert(Feature::OutputIncludesReasoning);
+        }
+        OperationFact::Feature {
             feature: IcrFeature::ImplicitCache,
             supported,
         } => cache(
@@ -182,10 +208,14 @@ fn apply_feature(
             cache(capabilities, negatives, CacheMechanism::Automatic, true);
         }
         OperationFact::CacheWrites {
+            max,
             automatic,
             explicit,
             ..
         } => {
+            if let Ok(count) = u8::try_from(max.get()) {
+                capabilities.max_cache_breakpoints = Some(count);
+            }
             cache(
                 capabilities,
                 negatives,

@@ -161,7 +161,7 @@ fn materialize(
     })?;
     let profile = VendorProfile::builder()
         .preset(preset)
-        .quirks(quirks)
+        .quirks(quirks.clone())
         .auth(deployment.credential()?)
         .build()?;
     let url = profile.endpoint(&route)?;
@@ -170,7 +170,12 @@ fn materialize(
         .transport(Arc::new(guard))
         .build()?
         .bind_model(model_id)?;
-    let granted = granted::Granted::new(adapter.bind(binding, caps.clone())?, &caps, &cache_grant);
+    let granted = granted::Granted::new(
+        adapter.bind(binding, caps.clone())?,
+        &caps,
+        &cache_grant,
+        &quirks,
+    );
     Ok(BoundModel::new(Arc::new(granted), stamp))
 }
 
