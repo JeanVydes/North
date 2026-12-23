@@ -229,6 +229,7 @@ impl Tables {
                 &r.owner == scope.owner()
                     && r.session.as_ref() == scope.session()
                     && &r.id == scope.execution()
+                    && scope.matches_receipt(&r.key, &r.fingerprint, r.retention.as_ref())
             })
             .ok_or(StoreError::Missing)?;
         let policy = record

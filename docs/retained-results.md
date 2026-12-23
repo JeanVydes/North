@@ -63,6 +63,12 @@ distinguishes pending, ready, expired, and the known terminal reason for
 unavailability. Ready copies only the initialized prefix. Memory orders the
 copy against Close, rechecks elapsed time after copying and checks monotonic
 revocation before handoff. A previously lawful disclosure cannot be undone.
+
+For Memory, expiry linearizes at the locked read that copies the initialized
+body. An authorized copy already in transit may arrive after its TTL. RAEP
+still checks current authority at transport handoff. A new read at or after
+expiry cannot obtain the body. Production readers also bind the complete
+submission key, fingerprint and retention policy to the stored receipt.
 Revoking this capability is not execution cancellation.
 
 Time is measured from successful settlement using the store's monotonic

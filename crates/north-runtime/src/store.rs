@@ -137,6 +137,8 @@ pub trait Store {
 
     /// Read only under a live grant for the exact scope, checking expiry at disclosure.
     /// This cannot authorize admission/cancellation or recall an already delivered copy.
+    /// When a grant binds a submission, compare its key, fingerprint and policy
+    /// with the stored receipt under the same ordering as the read.
     fn read_retained(
         &self,
         _scope: &crate::ResultReadScope,

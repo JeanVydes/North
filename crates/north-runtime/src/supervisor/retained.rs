@@ -77,8 +77,33 @@ impl<S: crate::Store + Send + Sync + 'static> super::Supervisor<S> {
                 execution,
                 contract,
                 revoked,
+                submission: None,
             },
         })
+    }
+
+    /// Issue a reader bound to the exact admitted request and retention policy.
+    ///
+    /// # Errors
+    /// Rejects unsupported retention, invalid grants or a transient submission.
+    pub fn retained_submission_reader(
+        &self,
+        owner: &crate::Owner,
+        submission: &Submission,
+        revoked: tokio_util::sync::CancellationToken,
+    ) -> super::Supervised<RetainedReader<S>, S::Error> {
+        let policy = submission
+            .retention()
+            .ok_or(super::SupervisionError::Missing)?;
+        let mut reader = self.retained_result_reader(
+            owner,
+            submission.session().cloned(),
+            submission.execution().clone(),
+            policy.contract().clone(),
+            revoked,
+        )?;
+        reader.scope.submission = Some(submission.clone());
+        Ok(reader)
     }
 }
 

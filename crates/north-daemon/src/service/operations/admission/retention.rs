@@ -9,7 +9,7 @@ use north_runtime::{
     RetentionPolicy, Store, Submission,
     supervisor::{Supervisor, admit_settling_behavior},
 };
-use raep_ports::BoxFuture;
+use raep_ports::{BoxFuture, RetainedResultState};
 use std::{any::Any, num::NonZeroU32};
 use tokio_util::sync::CancellationToken;
 
@@ -151,14 +151,12 @@ pub(super) async fn read<S: Store + Send + Sync + 'static>(
     submission: &Submission,
     policy: &RetentionPolicy,
 ) -> Result<Vec<u8>, RuntimeError> {
+    let submission = submission
+        .clone()
+        .with_retention(policy.clone())
+        .map_err(|_| RuntimeError::InvalidIdentifier)?;
     let reader = supervisor
-        .retained_result_reader(
-            owner,
-            submission.session().cloned(),
-            submission.execution().clone(),
-            policy.contract().clone(),
-            revoked,
-        )
+        .retained_submission_reader(owner, &submission, revoked)
         .map_err(|error| admission_error(&error))?;
     match reader
         .read()
@@ -166,23 +164,18 @@ pub(super) async fn read<S: Store + Send + Sync + 'static>(
         .map_err(|error| admission_error(&error))?
     {
         RetainedStatus::Ready(bytes) => Ok(bytes),
-        RetainedStatus::Pending => Err(RuntimeError::Conflict {
-            reason: "result-pending".into(),
+        RetainedStatus::Pending => Err(RuntimeError::ResultUnavailable {
+            state: RetainedResultState::Pending,
         }),
-        RetainedStatus::Expired => Err(RuntimeError::Conflict {
-            reason: "result-expired".into(),
+        RetainedStatus::Expired => Err(RuntimeError::ResultUnavailable {
+            state: RetainedResultState::Expired,
         }),
-        RetainedStatus::Unavailable(Outcome::Cancelled) => Err(RuntimeError::Conflict {
-            reason: "cancelled".into(),
+        RetainedStatus::Unavailable(outcome) => Err(RuntimeError::ResultUnavailable {
+            state: match outcome {
+                Outcome::Cancelled => RetainedResultState::Cancelled,
+                Outcome::Failed => RetainedResultState::Failed,
+                Outcome::Completed | Outcome::Indeterminate => RetainedResultState::Indeterminate,
+            },
         }),
-        RetainedStatus::Unavailable(Outcome::Failed) => Err(RuntimeError::Failed {
-            message: "retained behavior failed".into(),
-            retryable: false,
-        }),
-        RetainedStatus::Unavailable(Outcome::Completed | Outcome::Indeterminate) => {
-            Err(RuntimeError::OutcomeUnknown {
-                message: "retained outcome is unavailable".into(),
-            })
-        }
     }
 }
