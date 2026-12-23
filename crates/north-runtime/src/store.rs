@@ -180,9 +180,6 @@ pub trait Store {
 
     /// Verify the exact owner, open session and execution association.
     /// This relationship alone does not grant authorization.
-    ///
-    /// # Errors
-    /// Reports any inability to verify the relationship.
     fn belongs_to_session(
         &self,
         owner: &Owner,
@@ -191,13 +188,8 @@ pub trait Store {
     ) -> impl Future<Output = Stored<bool, Self::Error>> + Send;
 
     /// Look up a prior admission without reserving an ID or consuming capacity.
-    /// Check the current owner and optional open session, then return the original
-    /// execution for an identical scoped request. Ignore the proposed execution ID.
     /// A miss is not a reservation: [`Self::admit`] must repeat the check atomically.
-    ///
-    /// # Errors
-    /// Missing for foreign or closed sessions, conflict if the scoped key already
-    /// commits to another fingerprint. Storage failures must not become misses.
+    /// Missing for foreign or closed sessions; conflict on fingerprint mismatch.
     fn receipt(
         &self,
         owner: &Owner,
