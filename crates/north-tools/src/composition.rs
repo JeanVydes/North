@@ -105,7 +105,8 @@ impl ToolSnapshot {
             for contribution in contributions {
                 limits.check(DiscoveryResource::Groups, contribution.groups.len())?;
                 let (id, spec) = contribution.validate(&provider.provider)?;
-                retained_bytes = retained_bytes.saturating_add(declaration_bytes(&spec));
+                let budget = limits.declaration_bytes().saturating_sub(retained_bytes);
+                retained_bytes = retained_bytes.saturating_add(declaration_bytes(&spec, budget));
                 limits.check(DiscoveryResource::DeclarationBytes, retained_bytes)?;
                 if entries.contains_key(&id) {
                     return Err(ToolCompositionError::DuplicateToolIdentity(id));

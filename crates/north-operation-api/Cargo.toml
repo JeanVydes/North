@@ -12,6 +12,7 @@ north-extension-api.workspace = true
 raep-ports.workspace = true
 raep-server.workspace = true
 raep-types.workspace = true
+async-trait.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -84,6 +84,29 @@ pub trait Store {
         session: &SessionId,
     ) -> impl Future<Output = Stored<SessionId, Self::Error>> + Send;
 
+    /// Create a session and record agent metadata as one coherent transition
+    /// when the backend supports it.
+    ///
+    /// # Errors
+    /// Conflict on fingerprint mismatch, closed receipt or duplicate ID.
+    fn create_with_agent(
+        &self,
+        owner: &Owner,
+        key: &RequestKey,
+        fingerprint: &Fingerprint,
+        session: &SessionId,
+        agent: &str,
+    ) -> impl Future<Output = Stored<SessionId, Self::Error>> + Send
+    where
+        Self: Sync,
+    {
+        async move {
+            let id = self.create(owner, key, fingerprint, session).await?;
+            self.record_session_agent(owner, &id, agent).await?;
+            Ok(id)
+        }
+    }
+
     /// Foreign and closed sessions are indistinguishable from missing ones.
     ///
     /// # Errors

@@ -1725,6 +1725,7 @@ dependencies = [
 name = "north-operation-api"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "north-domain",
  "north-extension-api",
  "raep-ports",

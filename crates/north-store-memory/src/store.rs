@@ -78,6 +78,50 @@ impl Store for Memory {
             Ok(session.clone())
         })
     }
+
+    fn create_with_agent(
+        &self,
+        owner: &Owner,
+        key: &RequestKey,
+        fingerprint: &Fingerprint,
+        session: &SessionId,
+        agent: &str,
+    ) -> impl std::future::Future<Output = ResultOf<SessionId>> + Send {
+        let agent = agent.to_owned();
+        on_poll(move || {
+            let mut state = lock(&self.state)?;
+            let sessions = &mut state.sessions;
+            if let Some(s) = sessions.iter().find(|s| &s.owner == owner && &s.key == key) {
+                return if s.open && &s.fingerprint == fingerprint {
+                    match &s.agent {
+                        Some(existing) if existing == &agent => Ok(s.id.clone()),
+                        Some(_) => Err(StoreError::Conflict),
+                        None => Err(StoreError::Conflict),
+                    }
+                } else {
+                    Err(StoreError::Conflict)
+                };
+            }
+            if sessions
+                .iter()
+                .any(|s| &s.owner == owner && &s.id == session)
+            {
+                return Err(StoreError::Conflict);
+            }
+            if sessions.len() >= MAX_SESSIONS {
+                return Err(StoreError::Limit);
+            }
+            sessions.push(Session {
+                owner: owner.clone(),
+                key: key.clone(),
+                fingerprint: fingerprint.clone(),
+                id: session.clone(),
+                open: true,
+                agent: Some(agent),
+            });
+            Ok(session.clone())
+        })
+    }
     fn exists(
         &self,
         owner: &Owner,

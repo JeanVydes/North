@@ -159,19 +159,21 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         agent: Option<&str>,
     ) -> Supervised<SessionId, S::Error> {
         self.shared.authorize(owner)?;
-        let id = self
-            .shared
-            .store
-            .create(owner, key, fingerprint, session)
-            .await
-            .map_err(store_error)?;
-        if let Some(agent) = agent {
-            self.shared
-                .store
-                .record_session_agent(owner, &id, agent)
-                .await
-                .map_err(store_error)?;
+        let id = match agent {
+            Some(agent) => {
+                self.shared
+                    .store
+                    .create_with_agent(owner, key, fingerprint, session, agent)
+                    .await
+            }
+            None => {
+                self.shared
+                    .store
+                    .create(owner, key, fingerprint, session)
+                    .await
+            }
         }
+        .map_err(store_error)?;
         Ok(id)
     }
 

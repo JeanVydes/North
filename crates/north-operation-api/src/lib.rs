@@ -12,12 +12,14 @@ mod behavior;
 mod contribution;
 mod error;
 mod registrar;
+mod session_binding;
 
 pub use behavior::{Admission, Behavior, InvocationView, RetainedCodec, RetentionSpec};
 pub use contribution::{OperationContract, OperationContributor, OperationSource};
 pub use error::OperationError;
 pub use north_domain::NorthDomain;
 pub use registrar::{OperationRegistrar, SupervisedWork};
+pub use session_binding::SessionBinding;
 
 pub use raep_ports::{OperationHandler, OperationSpec, RuntimeError, RuntimeFuture};
 pub use raep_types::{
