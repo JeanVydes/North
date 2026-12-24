@@ -2,9 +2,9 @@
 
 | Project | Source identity | Relevant evidence |
 |---|---|---|
-| Norte SDK | Active pin c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82; historical crates.io 0.1.0 source 5303862eed36aa4bc142e9e96d5c0244d1ddc1fb; engineering policy at 8453513 | HTTP vendor and service; core capabilities, descriptors, checks, layers, stream folding, domain parts, and usage; AGENTS.md, clippy.toml, and dependency graph, ownership, and attribution scripts. |
-| RAEP | Active pin 5c42b87a85cf28968bc4d3cbe611d9690a373d70 (typed extension-content codecs); previous cohort pin d91a7857bf7b2bbcf31fea8344ac5a474fe4b8c6; original baseline b086a9bd4074fc854b6373781d1b818ea224f4bb; PR #3 independently evaluated at 7416b363da6e7f50264d3dee6cb5f8e86b0b512a | rfc.md §§4, 9–12; raep-ports runtime and journal; raep-server operations and dispatch; raep-client receive and recovery; scripts/verify.sh and check_dependencies.py. |
-| ICR | 833f4da295f247fd297dc079836c9fad1c9dc20a; registry tree 5986153e3f31f581878264aa38867e8b6e9aecad | Cargo.toml and lockfile; registry/mod.rs and resolution/{contract,mod,outcome}.rs; semantic quirk categories, Knowledge states, snapshot, and attribution scripts. |
+| Norte SDK | Active pin 20b032abee7b0e3379cb7bf15791fa6028b439b4; historical crates.io 0.1.0 source 5303862eed36aa4bc142e9e96d5c0244d1ddc1fb; engineering policy at 8453513 | HTTP vendor and service; core capabilities, descriptors, checks, layers, stream folding, domain parts, and usage; AGENTS.md, clippy.toml, and dependency graph, ownership, and attribution scripts. |
+| RAEP | Active pin 494e03861143362e46f063eb85ccb1d391e5d843 (RAEP 3.0 generic-domain protocol); previous candidate 6e3e5e3810c0917d45619fc2c65bd36ec9a52c91; original baseline b086a9bd4074fc854b6373781d1b818ea224f4bb; PR #3 independently evaluated at 7416b363da6e7f50264d3dee6cb5f8e86b0b512a | rfc.md §§4, 9–12; raep-ports runtime and journal; raep-server operations and dispatch; raep-client receive and recovery; scripts/verify.sh and check_dependencies.py. |
+| ICR | Active pin 8813766b0c58c1afaf3d3a2aa8f2fb24be5538ad | Cargo.toml and lockfile; registry/mod.rs and resolution/{contract,mod,outcome}.rs; semantic quirk categories, Knowledge states, snapshot, and attribution scripts. |
 | Norte Code | PR #39 frozen at be34c802cbc8921615887e015dd45b4d65ccf52d; read-only history | AGENTS.md; core store and commit; agent service/effects and request_projection; client replay_state; RAEP managed expired/workspace_scope, conformance/restart/quarantine; CLI service/test; architecture_check. |
 
 See the [Norte SDK reuse audit](norte-sdk-reuse.md) for the current inventory and the [supervision boundary](decision-0008-supervision-boundary.md) for the concrete lessons from Norte Code.
@@ -24,7 +24,7 @@ See the [Norte SDK reuse audit](norte-sdk-reuse.md) for the current inventory an
 The 2026-12-15 direction supersedes the original crates.io requirement in
 [mandate §20](mandate/00-fundacion.md) and the historical registry override
 in [decision 0001](decision-0001.md) and [decision 0007](decision-0007-sdk-native-supervision.md). North and embedded ICR now use the
-canonical Norte Git repository at `c9ce7b4c64aa18d62ddfce439d55dd9ae3f17f82`.
+canonical Norte Git repository at `20b032abee7b0e3379cb7bf15791fa6028b439b4`.
 ICR uses the same Norte revision. [ICR #14](https://github.com/JeanVydes/ICR/pull/14) records the OpenAI and SubQ Chat Completions and Responses routes relative to their service bases. Its materialized registry snapshot digest is `3b1d173f69c7b0300c45cecfe8cf10d5b5234d126eb8853f0fcf4ac5c1b054f9`. The dependency pin does not change North's executable binding or authorize a destination.
 
 Update reviewed Norte main through a full explicit SHA in manifests and

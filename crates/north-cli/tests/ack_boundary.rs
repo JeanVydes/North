@@ -1,4 +1,4 @@
-//! RAEP 2 §11: exercise the official client at its typed carrier boundary.
+//! RAEP 3.0 §11: exercise the official client at its typed carrier boundary.
 //! No network or database: the peer scripts delivery, not application progress.
 
 use north_domain::Domain;

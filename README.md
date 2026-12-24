@@ -2,7 +2,7 @@
 
 North supervises inference, commits execution state, and enforces host
 authority. It uses Norte SDK for model bindings and inference, ICR for
-reviewed facts, and RAEP 2 as its only protocol. It is not a coding agent
+reviewed facts, and RAEP 3.0 as its only protocol. It is not a coding agent
 or a migration of Norte Code.
 
 The embeddable generation supervisor lives in `north-runtime`. It accepts
@@ -46,11 +46,9 @@ scope = "local"
 
 [daemon.text]
 binding = "text"
-[daemon.text.descriptor]
-id = "north"
-name = "North"
-description = "Single text inference"
-resources = []
+
+[agents]
+directory = "/absolute/agents"
 
 [supervisor]
 parallelism = 2
@@ -114,8 +112,11 @@ may also list `cache = ["explicit"]` to authorize host-marked prompt-cache
 boundaries for that deployment; the resolved capabilities must also declare
 the explicit mechanism, and neither fact alone grants it.
 `activation_limit` bounds how many deployments and bindings one host activates.
-`[daemon.text]` names the default binding and supplies its agent descriptor;
-without it the daemon exposes no inference. Any installed binding may be
+`[daemon.text]` names the optional stock text inference binding; it no longer
+carries an agent descriptor. `[agents] directory` points to the standard
+Agents TOML tree (`config.toml`, `agents/*.toml`, `prompts/`); without it the
+daemon discovers no agents. Agents can be discovered and used for sessions
+without inference. Any installed binding may be
 selected per execution (`north prompt --binding <alias>`); the selection
 grants nothing and the effective binding is authorized before admission. It
 chooses a binding for one execution and is not conversational continuity. A
@@ -153,7 +154,8 @@ MySQL are not stock daemon options.
 Run `north discover --endpoint <origin> --token-env NORTH_DAEMON_TOKEN`
 to print the authenticated RAEP discovery result as one JSON line without
 creating a session or starting inference. The environment variable holds
-the bearer token. The standard daemon exposes one agent and no operations.
+the bearer token. The daemon discovers the agents configured through
+`[agents] directory` and exposes no operations unless a host composes them.
 A trusted Linux host can instead compose the experimental
 `north_daemon::run` with its own model, store, RAEP registry and scoped
 grants. See the [embedding boundary](docs/extensibility-signatures.md).
