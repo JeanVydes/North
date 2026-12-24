@@ -1,10 +1,9 @@
 use super::support::R;
 use norte_core::{Message, Part, Role, TextPart};
 use north_domain::{
-    AdvertisedCapability, AttachAccess, AttachRequest, Attachment, ClientId, DiscoverRequest,
-    Domain, Event, ExecutionAccepted, ExecutionLifecycle, ExecutionOutcome, ExtensionName, Frame,
-    FrameId, InvocationId, Negotiate, NorthDomain, NorthSessionTarget, Request, Response,
-    SessionTarget, SubmitRequest,
+    AdvertisedCapability, Attachment, ClientId, Domain, Event, ExecutionAccepted,
+    ExecutionLifecycle, ExecutionOutcome, ExtensionName, Frame, FrameId, InvocationId, Negotiate,
+    NorthDomain, Request, Response, SubmitRequest,
 };
 use raep_client::Client;
 use raep_net::{Endpoint, NetworkCarrier};
