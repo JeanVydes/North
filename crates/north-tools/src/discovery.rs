@@ -142,7 +142,7 @@ pub(super) fn declaration_bytes(spec: &ToolSpec, limit: usize) -> usize {
     if total > remaining {
         return usize::MAX;
     }
-    remaining -= total;
+    remaining = remaining.saturating_sub(total);
     let parameters = json_cost(&spec.parameters, 0, remaining);
     if parameters == usize::MAX {
         return usize::MAX;
