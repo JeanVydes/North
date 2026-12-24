@@ -10,20 +10,26 @@ from check_cargo_graph import ICR_SOURCE, NORTE_REV, NORTE_SOURCE, RAEP_SOURCE, 
 
 def graph():
     references = {
-        "north-cli": None, "north-runtime": None, "north-daemon": None,
+        "north-cli": None, "north-runtime": None, "north-domain": None,
+        "north-record-codec": None, "north-daemon": None,
         "north-selection": None, "north-extension-api": None,
         "north-extension-host": None, "north-inference-api": None,
+        "north-operation-api": None, "north-conversations": None,
+        "north-conversations-contract": None, "north-agents": None,
+        "north-tools": None,
         **dict.fromkeys(sorted(REQUIRED_SDK), NORTE_SOURCE),
         "raep-client": RAEP_SOURCE, "raep-net": RAEP_SOURCE,
         "raep-http": RAEP_SOURCE, "raep-server": RAEP_SOURCE,
+        "raep-types": RAEP_SOURCE,
         "north-store-memory": None, "north-store-sql": None,
         "icr": ICR_SOURCE,
         "codec-check": REGISTRY,
     }
-    edges = {"north-cli": ["raep-client", "raep-net", "north-selection", "codec-check"],
-             "north-daemon": ["north-runtime", "norte", "icr", "raep-http", "raep-server", "north-selection", "north-extension-api", "north-extension-host", "north-inference-api"],
+    edges = {"north-cli": ["raep-client", "raep-net", "north-domain", "north-selection", "codec-check"],
+             "north-daemon": ["north-runtime", "north-domain", "norte", "icr", "raep-http", "raep-server", "north-selection", "north-extension-api", "north-extension-host", "north-inference-api"],
              "north-extension-host": ["north-extension-api"],
-             "icr": ["norte-types"], "north-runtime": ["norte-core"]}
+             "icr": ["norte-types"], "north-runtime": ["norte-core"],
+             "north-domain": ["norte-core", "raep-types"]}
     nodes = [{"id": key, "deps": [
         {"pkg": dep, "name": f"alias-{dep}", "dep_kinds": [{"kind": None, "target": None}]}
         for dep in edges.get(key, [])
