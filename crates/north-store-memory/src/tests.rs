@@ -1,10 +1,15 @@
 use super::Memory;
-use north_runtime::{Fingerprint, Owner, PrincipalId, RequestKey, ScopeId, SessionId, Store, StoreError};
+use north_runtime::{
+    Fingerprint, Owner, PrincipalId, RequestKey, ScopeId, SessionId, Store, StoreError,
+};
 
 #[tokio::test]
 async fn create_with_agent_is_atomic_and_replay_safe() {
     let store = Memory::new();
-    let owner = Owner::new(PrincipalId::new("p").expect("p"), ScopeId::new("s").expect("s"));
+    let owner = Owner::new(
+        PrincipalId::new("p").expect("p"),
+        ScopeId::new("s").expect("s"),
+    );
     let key = RequestKey::new("k").expect("key");
     let fp = Fingerprint::new("fp").expect("fp");
     let sid = SessionId::new("s1").expect("sid");
@@ -30,7 +35,10 @@ async fn create_with_agent_is_atomic_and_replay_safe() {
 #[tokio::test]
 async fn create_with_agent_rejects_partial_replay_without_agent() {
     let store = Memory::new();
-    let owner = Owner::new(PrincipalId::new("p").expect("p"), ScopeId::new("s").expect("s"));
+    let owner = Owner::new(
+        PrincipalId::new("p").expect("p"),
+        ScopeId::new("s").expect("s"),
+    );
     let key = RequestKey::new("k").expect("key");
     let fp = Fingerprint::new("fp").expect("fp");
     let sid = SessionId::new("s1").expect("sid");
