@@ -160,6 +160,10 @@ async fn raw_peer_presentation_rejected(endpoint: &Endpoint) -> Check {
 
 /// Discovery, service-session creation without any agent, and close,
 /// over the negotiated client.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one sequential protocol round trip covers discovery, service and extension session paths"
+)]
 async fn service_session_round_trip(
     client: &mut Client<
         north_domain::NorthDomain,
