@@ -106,6 +106,7 @@ async fn extension_resources_never_claim_membership_of_a_session() -> Check {
             &RequestKey::new("service-key")?,
             &Fingerprint::new("service-fingerprint")?,
             &stored,
+            None,
         )
         .await?;
     assert!(

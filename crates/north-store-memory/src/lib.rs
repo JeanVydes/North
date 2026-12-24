@@ -5,7 +5,7 @@ mod session;
 mod store;
 pub use result::ResultLimits;
 
-const MAX_SESSIONS: usize = 128;
+pub(crate) const MAX_SESSIONS: usize = 128;
 const MAX_EXECUTIONS: usize = 128;
 
 use north_runtime::{
@@ -53,13 +53,13 @@ struct Tables {
     result_limits: Option<ResultLimits>,
 }
 
-struct Session {
-    owner: Owner,
-    id: SessionId,
-    key: RequestKey,
-    fingerprint: Fingerprint,
-    open: bool,
-    agent: Option<String>,
+pub(crate) struct Session {
+    pub(crate) owner: Owner,
+    pub(crate) id: SessionId,
+    pub(crate) key: RequestKey,
+    pub(crate) fingerprint: Fingerprint,
+    pub(crate) open: bool,
+    pub(crate) agent: Option<String>,
 }
 
 struct Record {
@@ -179,3 +179,6 @@ impl Memory {
         Ok(next)
     }
 }
+
+#[cfg(test)]
+mod tests;

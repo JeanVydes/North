@@ -1,8 +1,51 @@
 //! Session metadata helpers.
-use super::{ResultOf, Tables};
-use north_runtime::{Owner, SessionId, SessionKind, StoreError};
+use super::{MAX_SESSIONS, ResultOf, Session, Tables};
+use north_runtime::{Fingerprint, Owner, RequestKey, SessionId, SessionKind, StoreError};
 
 impl Tables {
+    pub(super) fn create_with_agent_record(
+        &mut self,
+        owner: &Owner,
+        key: &RequestKey,
+        fingerprint: &Fingerprint,
+        session: &SessionId,
+        agent: String,
+    ) -> ResultOf<SessionId> {
+        if let Some(s) = self
+            .sessions
+            .iter()
+            .find(|s| &s.owner == owner && &s.key == key)
+        {
+            return if s.open && &s.fingerprint == fingerprint {
+                match &s.agent {
+                    Some(existing) if existing == &agent => Ok(s.id.clone()),
+                    Some(_) | None => Err(StoreError::Conflict),
+                }
+            } else {
+                Err(StoreError::Conflict)
+            };
+        }
+        if self
+            .sessions
+            .iter()
+            .any(|s| &s.owner == owner && &s.id == session)
+        {
+            return Err(StoreError::Conflict);
+        }
+        if self.sessions.len() >= MAX_SESSIONS {
+            return Err(StoreError::Limit);
+        }
+        self.sessions.push(Session {
+            owner: owner.clone(),
+            key: key.clone(),
+            fingerprint: fingerprint.clone(),
+            id: session.clone(),
+            open: true,
+            agent: Some(agent),
+        });
+        Ok(session.clone())
+    }
+
     pub(super) fn session_agent_of(
         &self,
         owner: &Owner,

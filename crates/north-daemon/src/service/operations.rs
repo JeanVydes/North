@@ -10,8 +10,7 @@ use north_extension_api::{CompositionError, ExtensionId, ExtensionManifest};
 use north_extension_host::{HostError, HostServiceDeclaration, HostServiceSet, HostServiceSource};
 use north_operation_api::{
     Behavior, OperationContract, OperationContractId, OperationContributor, OperationError,
-    OperationRegistrar, OperationRegistry, OperationSource, ScopeCheck, SessionBinding,
-    SessionBindingContract,
+    OperationRegistrar, OperationRegistry, OperationSource, ScopeCheck, SessionBindingContract,
 };
 use north_runtime::supervisor::Supervisor;
 use north_runtime::{Owner, Store};
@@ -21,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "operations/admission.rs"]
 mod admission;
+#[path = "session_binding.rs"]
+mod session_binding;
 
 /// Maximum number of operation contributions (one `contribute` call
 /// per source) a single daemon composition may accept. Sized for the
@@ -173,43 +174,11 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for OperationServices<S
     ) -> Result<HostServiceSet, HostError> {
         let mut set = HostServiceSet::new();
         set.provide::<OperationContract>(Arc::new(self.handle(manifest)))?;
-        set.provide::<SessionBindingContract>(Arc::new(SessionBindingService {
+        set.provide::<SessionBindingContract>(Arc::new(session_binding::SessionBindingService {
             supervisor: self.supervisor.clone(),
             owner: self.owner.clone(),
         }))?;
         Ok(set)
-    }
-}
-
-struct SessionBindingService<S: Store> {
-    supervisor: Supervisor<S>,
-    owner: Owner,
-}
-
-#[async_trait::async_trait]
-impl<S: Store + Send + Sync + 'static> SessionBinding for SessionBindingService<S> {
-    async fn agent_for_session(
-        &self,
-        _principal: &raep_types::Principal,
-        session: &raep_types::SessionId,
-    ) -> Result<Option<String>, north_operation_api::RuntimeError> {
-        let id = north_runtime::SessionId::new(session.as_str())
-            .map_err(|_| north_operation_api::RuntimeError::InvalidIdentifier)?;
-        self.supervisor
-            .session_agent(&self.owner, &id)
-            .await
-            .map_err(|error| match error {
-                north_runtime::supervisor::SupervisionError::Missing => {
-                    north_operation_api::RuntimeError::NotFound
-                }
-                north_runtime::supervisor::SupervisionError::Unsupported => {
-                    north_operation_api::RuntimeError::Unsupported
-                }
-                _ => north_operation_api::RuntimeError::Failed {
-                    message: "session lookup failed".to_owned(),
-                    retryable: false,
-                },
-            })
     }
 }
 
