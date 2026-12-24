@@ -93,19 +93,22 @@ pub(super) async fn follow_execution<C: Carrier<NorthDomain>>(
     execution: &ExecutionId,
     early: Vec<Envelope<Event>>,
     output: &mut (impl AsyncWrite + Unpin),
+    undelivered: &mut bool,
 ) -> Result<(), Error<C::Error>> {
     // Buffered events were confirmed locally (stream bookkeeping) but
-    // deliberately not acknowledged on the wire: acknowledgement now
-    // follows their actual delivery to the consumer, in batch.
+    // deliberately not acknowledged on the wire yet. Deliver every early
+    // event, including observations after the selected execution's terminal
+    // one: stopping at the terminal would silently drop the rest while a
+    // cumulative ACK covers the whole confirmed prefix.
     let mut early_terminal = None;
     for envelope in &early {
         output::event_line(envelope, output).await?;
-        if terminal_for(&envelope.message, execution) {
+        if early_terminal.is_none() && terminal_for(&envelope.message, execution) {
             early_terminal = Some(envelope.message.clone());
-            break;
         }
     }
     if !early.is_empty() {
+        *undelivered = false;
         acknowledge(client).await?;
     }
     if let Some(message) = &early_terminal {

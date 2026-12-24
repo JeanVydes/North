@@ -22,6 +22,7 @@ pub(super) async fn call<C: Carrier<NorthDomain>>(
     options: &SessionOptions,
     command: InvokeCommand,
     output: &mut (impl AsyncWrite + Unpin),
+    undelivered: &mut bool,
 ) -> Result<(), Error<C::Error>> {
     let mut matches = catalog
         .operations
@@ -58,21 +59,24 @@ pub(super) async fn call<C: Carrier<NorthDomain>>(
     };
     let id = send(client, Request::Invoke(request)).await?;
     let response = if command.follow {
-        let (response, early) = answer_events(client, &id).await?;
+        let (response, early) = answer_events(client, &id, undelivered).await?;
         if let Response::Invoked(InvocationOutcome::Started(execution)) = &response {
             let line = output::json_value(&InvocationOutcome::<()>::Started(execution.clone()))?;
             output::json_line(&line, output).await?;
-            match events::follow_execution(client, execution, early, output).await {
+            match events::follow_execution(client, execution, early, output, undelivered).await {
                 Ok(()) => return Ok(()),
                 Err(error) => return Err(error),
             }
         }
-        // Immediate result with racing events: deliver the buffered
-        // events before acknowledging them, then print the result.
+        // Immediate result with racing events: deliver all buffered events
+        // before acknowledging them. If any write fails, `undelivered`
+        // stays true and cleanup refuses to ACK or close past the undelivered
+        // prefix.
         for envelope in &early {
             output::event_line(envelope, output).await?;
         }
         if !early.is_empty() {
+            *undelivered = false;
             acknowledge(client).await?;
         }
         response
@@ -163,6 +167,7 @@ pub(super) async fn answer_visible<C: Carrier<NorthDomain>>(
 async fn answer_events<C: Carrier<NorthDomain>>(
     client: &mut Client<NorthDomain, C>,
     id: &FrameId,
+    undelivered: &mut bool,
 ) -> Result<(Response, Vec<north_domain::Envelope<north_domain::Event>>), Error<C::Error>> {
     let mut events = Vec::new();
     let mut charged = 0usize;
@@ -180,6 +185,10 @@ async fn answer_events<C: Carrier<NorthDomain>>(
                 }
                 charged = charged.saturating_add(size);
                 events.push(envelope.clone());
+                // Until the caller prints (or deliberately routes) this
+                // event, the confirmed client cursor must never be
+                // acknowledged by cleanup.
+                *undelivered = true;
                 client.confirm_processed(&item)?;
             }
             _ => return reply(item, id).map(|response| (response, events)),

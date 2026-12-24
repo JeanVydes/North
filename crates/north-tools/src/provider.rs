@@ -2,7 +2,8 @@
 
 use crate::contribution::ToolContribution;
 pub use crate::error::ToolProviderError;
-use norte_core::ToolName;
+use norte_core::{AnyFunction, ToolName};
+use std::sync::Arc;
 use north_extension_api::ServiceContract;
 
 /// Supplies the tools an extension currently offers.
@@ -28,10 +29,35 @@ pub trait ToolProvider: Send + Sync {
         true
     }
 
+    /// Whether this provider still authorizes the exact captured contribution.
+    ///
+    /// The default preserves the name-based grant of static providers.
+    /// Providers that can retire a contribution and later publish a different
+    /// contribution under the same name MUST override this method and check
+    /// the contribution identity (for example pointer equality of the captured
+    /// `Arc<dyn AnyFunction>`), so a new grant for a reused name can never
+    /// reactivate an old captured executor. `function` is the exact executor
+    /// captured by the snapshot.
+    fn permits_contribution(&self, name: &ToolName, _function: &Arc<dyn AnyFunction>) -> bool {
+        self.permits(name)
+    }
+
     /// Whether a previously produced result may enter a new provider request.
     /// Providers with separate disclosure grants can override this check.
     fn permits_disclosure(&self, name: &ToolName) -> bool {
         self.permits(name)
+    }
+
+    /// Whether the exact captured contribution may disclose a prior result.
+    ///
+    /// Dynamic providers that override [`Self::permits_contribution`] should
+    /// override this as well when disclosure has an independent grant.
+    fn permits_disclosure_contribution(
+        &self,
+        name: &ToolName,
+        _function: &Arc<dyn AnyFunction>,
+    ) -> bool {
+        self.permits_disclosure(name)
     }
 }
 

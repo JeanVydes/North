@@ -1,6 +1,7 @@
 //! The concrete North application vocabulary used with generic RAEP 3.0.
 #![warn(missing_docs)]
 
+mod exposure;
 mod identity;
 mod interaction;
 mod message;
@@ -20,6 +21,7 @@ pub use raep_types::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use exposure::{expose_message, expose_part, reasoning_exposed};
 pub use identity::{
     NorthAgent, NorthAgentId, NorthIdentifierError, NorthMessageId, NorthResource,
     NorthResourceKind, NorthSessionTarget,

@@ -161,7 +161,6 @@ fn load_definitions(
     Ok(definitions)
 }
 
-
 /// An empty immutable registry with no default agent.
 ///
 /// Used when the host is configured without a standard agent directory; no

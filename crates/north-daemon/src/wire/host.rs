@@ -117,17 +117,19 @@ impl<S: Store + Send + Sync + 'static> AgentDiscovery<NorthDomain> for Host<S> {
                 .agents
                 .list()
                 .into_iter()
-                .map(|definition| raep_types::DomainAgentDescriptor::<NorthDomain> {
-                    agent: NorthAgent {
-                        id: definition.id.clone(),
-                        name: definition.name.as_str().to_owned(),
-                        description: definition
-                            .description
-                            .as_ref()
-                            .map(|description| description.as_str().to_owned()),
+                .map(
+                    |definition| raep_types::DomainAgentDescriptor::<NorthDomain> {
+                        agent: NorthAgent {
+                            id: definition.id.clone(),
+                            name: definition.name.as_str().to_owned(),
+                            description: definition
+                                .description
+                                .as_ref()
+                                .map(|description| description.as_str().to_owned()),
+                        },
+                        resources: Vec::new(),
                     },
-                    resources: Vec::new(),
-                })
+                )
                 .collect())
         })
     }

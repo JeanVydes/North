@@ -82,6 +82,10 @@ pub(super) struct Exchange<C: Carrier<NorthDomain>> {
     client: Client<NorthDomain, C>,
     owned: Option<OwnedSession>,
     result: Result<(), Error<C::Error>>,
+    /// Whether some event was confirmed locally (advancing the client cursor)
+    /// without yet being delivered to the consumer. Cleanup must not send a
+    /// cumulative ACK or close while this is true.
+    undelivered: bool,
 }
 
 #[cfg(test)]
@@ -132,11 +136,21 @@ pub(super) async fn execute_with<C: Carrier<NorthDomain>>(
     };
     let mut client = Client::connect(carrier, offer, WINDOW).await?;
     let mut owned = None;
-    let result = run(&mut client, &mut owned, command, &options, output).await;
+    let mut undelivered = false;
+    let result = run(
+        &mut client,
+        &mut owned,
+        command,
+        &options,
+        output,
+        &mut undelivered,
+    )
+    .await;
     Ok(Exchange {
         client,
         owned,
         result,
+        undelivered,
     })
 }
 
@@ -146,6 +160,7 @@ async fn run<C: Carrier<NorthDomain>>(
     command: CommandKind,
     options: &SessionOptions,
     output: &mut (impl AsyncWrite + Unpin),
+    undelivered: &mut bool,
 ) -> Result<(), Error<C::Error>> {
     let discovery = send(client, Request::Discover(DiscoverRequest {})).await?;
     let Response::Discovery(catalog) = reply(next(client).await?, &discovery)? else {
@@ -178,7 +193,7 @@ async fn run<C: Carrier<NorthDomain>>(
             prompt::submit_only(client, &attached, text, binding, owned, output).await
         }
         CommandKind::Invoke(command) => {
-            invoke::call(client, &catalog, owned, options, *command, output).await
+            invoke::call(client, &catalog, owned, options, *command, output, undelivered).await
         }
         CommandKind::Events(command) => {
             events::events(client, &catalog, owned, options, command, output).await

@@ -1,11 +1,11 @@
 use super::support::R;
-use north_domain::{
-    AdvertisedCapability, AttachAccess, AttachRequest, Attachment, ClientId, Domain,
-    DiscoverRequest, Event, ExecutionAccepted, ExecutionLifecycle, ExecutionOutcome,
-    ExtensionName, Frame, FrameId, InvocationId, Negotiate, NorthDomain, NorthSessionTarget,
-    Request, Response, SessionTarget, SubmitRequest,
-};
 use norte_core::{Message, Part, Role, TextPart};
+use north_domain::{
+    AdvertisedCapability, AttachAccess, AttachRequest, Attachment, ClientId, DiscoverRequest,
+    Domain, Event, ExecutionAccepted, ExecutionLifecycle, ExecutionOutcome, ExtensionName, Frame,
+    FrameId, InvocationId, Negotiate, NorthDomain, NorthSessionTarget, Request, Response,
+    SessionTarget, SubmitRequest,
+};
 use raep_client::Client;
 use raep_net::{Endpoint, NetworkCarrier};
 use std::{fs, net::SocketAddr, os::unix::fs::PermissionsExt, process::Command};

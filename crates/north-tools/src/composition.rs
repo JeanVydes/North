@@ -64,13 +64,23 @@ impl ToolSnapshot {
         limits: &DiscoveryLimits,
     ) -> Result<Self, ToolCompositionError> {
         limits.check(DiscoveryResource::Providers, providers.len())?;
+        let deadline = std::time::Instant::now().checked_add(limits.total_wait());
         let mut extensions = BTreeSet::new();
         let mut entries: BTreeMap<ToolId, Entry> = BTreeMap::new();
         let mut retained_bytes = 0_usize;
         for provider in providers {
             extensions.insert(provider.provider.clone());
+            let remaining = deadline
+                .and_then(|deadline| deadline.checked_duration_since(std::time::Instant::now()))
+                .unwrap_or(std::time::Duration::ZERO);
+            if remaining.is_zero() {
+                return Err(ToolCompositionError::DiscoveryTimeout {
+                    provider: provider.provider.clone(),
+                });
+            }
+            let budget = limits.wait().min(remaining);
             let contributions =
-                match tokio::time::timeout(limits.wait(), provider.service.tools()).await {
+                match tokio::time::timeout(budget, provider.service.tools()).await {
                     Err(_) => {
                         return Err(ToolCompositionError::DiscoveryTimeout {
                             provider: provider.provider.clone(),
@@ -137,7 +147,11 @@ impl ToolSnapshot {
     pub fn permits_disclosure(&self, id: &ToolId) -> bool {
         self.entries
             .get(id)
-            .is_some_and(|entry| entry.provider.permits_disclosure(&id.name))
+            .is_some_and(|entry| {
+                entry
+                    .provider
+                    .permits_disclosure_contribution(&id.name, &entry.function)
+            })
     }
 
     /// One available tool by identity.
@@ -194,6 +208,7 @@ impl ToolSnapshot {
             let grant = ToolAccess {
                 provider: Arc::clone(&entry.provider),
                 name: id.name.clone(),
+                function: Arc::clone(&entry.function),
             };
             access.insert(spec.name.clone(), grant.clone());
             functions.push(Arc::new(CapturedFunction::new(

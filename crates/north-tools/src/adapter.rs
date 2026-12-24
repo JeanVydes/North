@@ -28,17 +28,22 @@ pub(super) struct CapturedFunction {
 pub struct ToolAccess {
     pub(super) provider: Arc<dyn ToolProvider>,
     pub(super) name: ToolName,
+    pub(super) function: Arc<dyn AnyFunction>,
 }
 
 impl ToolAccess {
     /// Rechecks both execution and disclosure grants for live progress.
     #[must_use]
     pub fn permits_progress(&self) -> bool {
-        self.permitted() && self.provider.permits_disclosure(&self.name)
+        self.permitted()
+            && self
+                .provider
+                .permits_disclosure_contribution(&self.name, &self.function)
     }
 
     pub(super) fn permitted(&self) -> bool {
-        self.provider.permits(&self.name)
+        self.provider
+            .permits_contribution(&self.name, &self.function)
     }
 }
 

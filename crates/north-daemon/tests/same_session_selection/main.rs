@@ -16,8 +16,8 @@ mod startup;
 mod support;
 
 use north_domain::{
-    AttachAccess, AttachRequest, DiscoverRequest, ExecutionOutcome, InvocationId, NorthSessionTarget,
-    Request, Response, SessionTarget,
+    AttachAccess, AttachRequest, DiscoverRequest, ExecutionOutcome, InvocationId,
+    NorthSessionTarget, Request, Response, SessionTarget,
 };
 use raep_net::Endpoint;
 use std::{
@@ -64,11 +64,8 @@ async fn one_session_two_bindings_and_unknown_rejected_before_provider() -> R {
     )?;
 
     let mut client = connect(&endpoint).await?;
-    let Response::Discovery(catalog) = exchange(
-        &mut client,
-        Request::Discover(DiscoverRequest {}),
-    )
-    .await?
+    let Response::Discovery(catalog) =
+        exchange(&mut client, Request::Discover(DiscoverRequest {})).await?
     else {
         return Err("no discovery".into());
     };

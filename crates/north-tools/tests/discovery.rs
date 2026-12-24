@@ -235,3 +235,104 @@ async fn exposed_names_resolve_to_their_original_identities() -> Check {
     assert_eq!(text(&second), "from second");
     Ok(())
 }
+
+struct DynamicProvider {
+    current: std::sync::Mutex<Arc<dyn AnyFunction>>,
+}
+
+#[async_trait::async_trait]
+impl ToolProvider for DynamicProvider {
+    async fn tools(&self) -> Result<Vec<ToolContribution>, ToolProviderError> {
+        let function = self
+            .current
+            .lock()
+            .map_err(|_| ToolProviderError::WorkerStopped)?
+            .clone();
+        Ok(vec![ToolContribution {
+            function,
+            groups: std::collections::BTreeSet::new(),
+        }])
+    }
+
+    fn permits_contribution(
+        &self,
+        _name: &norte_core::ToolName,
+        function: &Arc<dyn AnyFunction>,
+    ) -> bool {
+        self.current
+            .lock()
+            .is_ok_and(|current| Arc::ptr_eq(&current, function))
+    }
+}
+
+#[tokio::test]
+async fn republishing_a_name_does_not_reactivate_the_old_executor() -> Check {
+    let (old, _) = common::StubTool::new("search", ToolOutput::text("old"));
+    let old: Arc<dyn AnyFunction> = Arc::new(old);
+    let provider = Arc::new(DynamicProvider {
+        current: std::sync::Mutex::new(Arc::clone(&old)),
+    });
+    let service: Arc<dyn ToolProvider> = Arc::clone(&provider) as Arc<dyn ToolProvider>;
+    let reference = north_extension_api::ProvidedServiceRef {
+        provider: extension_id("dynamic"),
+        service,
+    };
+    let before = ToolSnapshot::collect(std::slice::from_ref(&reference)).await?;
+    let selection = ToolSelection {
+        include: vec![ToolSelector::Extension(extension_id("dynamic"))],
+        ..ToolSelection::default()
+    };
+    let old_registry = before.compose(&selection)?;
+    let context = ToolContext::new();
+    let first = old_registry
+        .execute(&context, &tool_name("search"), json!({}))
+        .await?;
+    assert!(matches!(
+        first.parts.first(),
+        Some(norte_core::Part::Text(part)) if part.text == "old"
+    ));
+
+    let (replacement, _) = common::StubTool::new("search", ToolOutput::text("new"));
+    let replacement: Arc<dyn AnyFunction> = Arc::new(replacement);
+    if let Ok(mut current) = provider.current.lock() {
+        *current = Arc::clone(&replacement);
+    }
+    // The captured old executor is no longer authorized even though the
+    // provider publishes the same tool name again.
+    assert!(
+        old_registry
+            .execute(&context, &tool_name("search"), json!({}))
+            .await
+            .is_err()
+    );
+    let after = ToolSnapshot::collect(&[reference]).await?;
+    let new_registry = after.compose(&selection)?;
+    let output = new_registry
+        .execute(&context, &tool_name("search"), json!({}))
+        .await?;
+    assert!(matches!(
+        output.parts.first(),
+        Some(norte_core::Part::Text(part)) if part.text == "new"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn aggregate_discovery_wait_is_bounded() -> Check {
+    let limits = DiscoveryLimits::default()
+        .with_wait(Duration::from_secs(30))
+        .with_total_wait(Duration::from_millis(50));
+    let started = std::time::Instant::now();
+    let result =
+        ToolSnapshot::collect_with(&[provider_of("blocked", Arc::new(Blocked))], &limits).await;
+    assert!(matches!(
+        result,
+        Err(ToolCompositionError::DiscoveryTimeout { .. })
+    ));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "aggregate deadline was not enforced"
+    );
+    assert_eq!(DiscoveryLimits::default().total_wait(), Duration::from_secs(60));
+    Ok(())
+}

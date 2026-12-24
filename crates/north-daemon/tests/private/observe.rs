@@ -6,7 +6,7 @@ use super::*;
 use norte_core::{
     CallId, Citation, CitationSource, ContinuityFragment, ContinuityScope, ContinuitySemantics,
     ContinuityToken, ExtensionPart, FinishReason, MediaKind, MediaMetadata, MimeType, Part,
-    ProviderTool, ReasoningVisibility, TextPart, Usage, WireFamily,
+    ProviderTool, ReasoningPart, ReasoningVisibility, TextPart, ToolResultPart, Usage, WireFamily,
 };
 use north_runtime::{
     Fingerprint, PrincipalId, RequestKey, ScopeId, Submission,
@@ -184,8 +184,9 @@ fn every_native_event_kind_is_forwarded_verbatim() -> Result<(), Box<dyn std::er
         name: "search".into(),
     };
     let events = native_kinds(call, &tool)?;
+    let mut position = opened();
     for event in events {
-        let (token, projected) = opened()
+        let (token, projected) = position
             .project(&id, Cursor::new(3), native(event.clone()))?
             .ok_or("missing projection")?;
         assert!(
@@ -198,6 +199,7 @@ fn every_native_event_kind_is_forwarded_verbatim() -> Result<(), Box<dyn std::er
             visible(&id, NorthMessageEvent::Stream(event.clone())),
             "{event:?}"
         );
+        position = Position::decode(&token)?;
     }
     Ok(())
 }
@@ -570,4 +572,63 @@ async fn settled_projection() -> Check<(Observations<Memory>, ExecutionId, Arc<m
         id,
         control,
     ))
+}
+
+#[test]
+fn unknown_reasoning_delta_is_withheld() -> Result<(), Box<dyn std::error::Error>> {
+    let id = ExecutionId::generate();
+    let projected = opened().project(
+        &id,
+        Cursor::new(3),
+        native(StreamEvent::ReasoningDelta {
+            index: 7,
+            text: "unknown visibility".into(),
+        }),
+    )?;
+    assert!(projected.is_none());
+    Ok(())
+}
+
+#[test]
+fn nested_restricted_reasoning_is_withheld() -> Result<(), Box<dyn std::error::Error>> {
+    let id = ExecutionId::generate();
+    let nested = Part::ToolResult(ToolResultPart {
+        call_id: CallId::new(),
+        parts: vec![
+            Part::Text(TextPart::new("visible")),
+            Part::Reasoning(ReasoningPart {
+                visibility: ReasoningVisibility::Redacted,
+                text: "secret nested".into(),
+                continuity: None,
+            }),
+        ],
+        structured: None,
+        is_error: false,
+    });
+    let (_, event) = opened()
+        .project(
+            &id,
+            Cursor::new(3),
+            native(StreamEvent::Part {
+                index: 0,
+                part: nested,
+            }),
+        )?
+        .ok_or("missing sanitized tool result")?;
+    let Event::Message(Observed {
+        value: NorthMessageEvent::Stream(StreamEvent::Part { part, .. }),
+        ..
+    }) = event
+    else {
+        return Err("expected part event".into());
+    };
+    let Part::ToolResult(result) = part else {
+        return Err("expected tool result".into());
+    };
+    assert_eq!(result.parts.len(), 1);
+    assert!(matches!(
+        result.parts.first(),
+        Some(Part::Text(part)) if part.text == "visible"
+    ));
+    Ok(())
 }

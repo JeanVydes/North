@@ -6,13 +6,21 @@ use std::time::Duration;
 
 /// Bounds applied while consulting providers.
 ///
-/// The wait bounds each provider call. Counts and declaration bytes bound the
-/// retained snapshot. Schema *expansion* is owned by the Norte SDK
-/// (`AnyFunction::spec`); these limits measure the already-expanded
-/// declaration and therefore bound storage, not expansion cost.
+/// `wait` bounds each individual provider call and `total_wait` bounds the
+/// aggregate discovery wait across all providers (default 60 s), so the
+/// worst case is one explicit global deadline rather than `wait * providers`.
+/// Counts and declaration bytes bound the retained snapshot. Each provider
+/// is responsible for bounding the work and allocation inside its own
+/// [`crate::ToolProvider::tools`] implementation before returning its
+/// contribution vector; these limits enforce the retained snapshot after
+/// the provider returns, including all validation and schema-cost checks.
+/// Schema *expansion* is owned by the Norte SDK (`AnyFunction::spec`); these
+/// limits measure the already-expanded declaration and therefore bound
+/// storage, not expansion cost.
 #[derive(Clone, Copy, Debug)]
 pub struct DiscoveryLimits {
     wait: Duration,
+    total_wait: Duration,
     providers: usize,
     provider_contributions: usize,
     contributions: usize,
@@ -24,6 +32,7 @@ impl Default for DiscoveryLimits {
     fn default() -> Self {
         Self {
             wait: Duration::from_secs(30),
+            total_wait: Duration::from_secs(60),
             providers: 64,
             provider_contributions: 256,
             contributions: 1024,
@@ -44,6 +53,19 @@ impl DiscoveryLimits {
     #[must_use]
     pub fn with_wait(mut self, wait: Duration) -> Self {
         self.wait = wait;
+        self
+    }
+
+    /// How long all providers together may take.
+    #[must_use]
+    pub fn total_wait(&self) -> Duration {
+        self.total_wait
+    }
+
+    /// Replaces the aggregate discovery wait.
+    #[must_use]
+    pub fn with_total_wait(mut self, total_wait: Duration) -> Self {
+        self.total_wait = total_wait;
         self
     }
 

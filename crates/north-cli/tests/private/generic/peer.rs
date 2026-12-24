@@ -56,7 +56,10 @@ impl Carrier<NorthDomain> for Peer {
 
     fn send(&mut self, frame: Frame) -> impl Future<Output = io::Result<()>> + Send {
         match frame {
-            Frame::Control(_) => self.seen.push("control"),
+            Frame::Control(envelope) => match envelope.message {
+                Control::Ack(_) => self.seen.push("ack"),
+                _ => self.seen.push("control"),
+            },
             Frame::Request(envelope) => {
                 let id = envelope.header.id;
                 match envelope.message {
@@ -104,13 +107,16 @@ impl Carrier<NorthDomain> for Peer {
                     Request::Invoke(request) => {
                         self.seen.push("invoke");
                         if request.contract.name.as_str() == "test.async" {
+                            // Events race the correlated response so the CLI
+                            // must buffer them and acknowledge only after
+                            // delivering them.
+                            self.release_events();
                             self.respond(
                                 id,
                                 Response::Invoked(InvocationOutcome::Started(
                                     self.async_execution.clone(),
                                 )),
                             );
-                            self.release_events();
                         } else {
                             self.respond(
                                 id,
@@ -265,6 +271,12 @@ pub(super) fn events(execution: &ExecutionId) -> Vec<Event> {
             observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
                 outcome: ExecutionOutcome::Completed { stop_reason: None },
             }),
+        }),
+        // An observation after the selected execution's terminal event still
+        // belongs to the confirmed prefix and must be delivered before ACK.
+        Event::Execution(ExecutionObservationPayload {
+            execution_id: ExecutionId::generate(),
+            observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Active),
         }),
     ]
 }

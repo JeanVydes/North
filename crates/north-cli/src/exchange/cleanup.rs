@@ -80,7 +80,14 @@ impl<C: Carrier<NorthDomain>> Exchange<C> {
 
     async fn finish_cleanup(&mut self, deadline: Instant) -> Cleanup {
         let mut report = Cleanup::default();
-        if let Some(owned) = self.owned.as_ref() {
+        // A cumulative ACK would cover every locally confirmed event,
+        // including buffered events that were never delivered because the
+        // command failed while writing them. Closing could also consume and
+        // acknowledge racing events. In that case only transport shutdown is
+        // attempted; no ACK or Close is sent.
+        if !self.undelivered
+            && let Some(owned) = self.owned.as_ref()
+        {
             if current(&self.client, owned) {
                 report.ack = until(deadline, ack(&mut self.client)).await.err();
                 // Never send Close after a failed ACK. A carrier send failure

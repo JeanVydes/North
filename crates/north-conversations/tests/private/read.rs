@@ -1,14 +1,14 @@
-//! Read-page budget and snapshot-pinned output oracles.
+//! Read-page budget, snapshot pinning and native-message output oracles.
 
 use super::*;
 use crate::{
-    MessageEntry, MessageEvidence, MessagePage, MessageProvenance, MessageRef, SegmentId, Sequence,
+    MessageEvidence, MessageEntry, MessagePage, MessageProvenance, MessageRef, SegmentId,
+    Sequence,
 };
 use norte_core::{Digest, Message, Part, Role, TextPart};
 use north_conversations_contract::{
-    EntryWire, MAX_READ_BYTES, MessageProvenanceWire, ReadConversationOutput,
+    MAX_READ_BYTES, MessageProvenanceWire, ReadConversationOutput,
 };
-use std::num::NonZeroUsize;
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -41,66 +41,62 @@ fn entry(conversation: ConversationId, sequence: u64, text: &str) -> MessageEntr
     }
 }
 
-fn empty_response(
-    conversation: ConversationId,
-    snap: &ConversationSnapshot,
-) -> ReadConversationOutput {
+fn response_for(conversation: ConversationId, snap: &ConversationSnapshot, entry: &MessageEntry) -> ReadConversationOutput {
     ReadConversationOutput {
         conversation: conversation.to_string(),
         snapshot: snapshot_to_wire(snap),
-        entries: Vec::new(),
+        entries: vec![entry_to_wire(entry)],
         next: None,
     }
 }
 
 #[test]
-fn budget_counts_the_complete_serialized_response() -> Check {
+fn budget_counts_complete_frame_and_final_next_before_accepting() -> Check {
     let conversation = ConversationId::generate();
     let snap = snapshot(conversation);
-    let empty = empty_response(conversation, &snap);
-    let empty_len = serde_json::to_vec(&empty)?.len();
-    assert!(fits_response(&empty));
-    // The text itself is smaller than MAX_READ_BYTES in both cases, but the
-    // second response exceeds the budget only once the envelope, snapshot,
-    // entry identity and JSON structure are counted too.
-    let under = "x".repeat(
+    let probe_entry = entry(conversation, 0, "");
+    let probe = response_for(conversation, &snap, &probe_entry);
+    let envelope = envelope_overhead()?;
+    let target = MAX_READ_BYTES
+        .saturating_sub(envelope)
+        .saturating_sub(serialized_len(&probe)?);
+    let largest_without_next = "x".repeat(target);
+    let probe_largest = response_for(conversation, &snap, &entry(conversation, 0, &largest_without_next));
+    assert_eq!(
+        serialized_len(&probe_largest)? + envelope,
         MAX_READ_BYTES
-            .saturating_sub(empty_len)
-            .saturating_sub(1024),
     );
-    let mut ok = empty.clone();
-    ok.entries.push(EntryWire {
-        sequence: 0,
-        segment: SegmentId::root(conversation).to_string(),
-        item: crate::ItemId::generate().to_string(),
-        message: Message::new(Role::Assistant, vec![Part::Text(TextPart::new(under))]),
-        provenance: MessageProvenanceWire::Model,
-    });
-    assert!(fits_response(&ok));
-    assert!(serde_json::to_vec(&ok)?.len() <= MAX_READ_BYTES);
-    let over = "x".repeat(MAX_READ_BYTES.saturating_sub(empty_len));
-    let mut too_big = empty;
-    too_big.entries.push(EntryWire {
-        sequence: 0,
-        segment: SegmentId::root(conversation).to_string(),
-        item: crate::ItemId::generate().to_string(),
-        message: Message::new(Role::Assistant, vec![Part::Text(TextPart::new(over))]),
-        provenance: MessageProvenanceWire::Model,
-    });
-    assert!(!fits_response(&too_big));
-    assert!(serde_json::to_vec(&too_big)?.len() > MAX_READ_BYTES);
+    let mut pinned = probe_largest.clone();
+    pinned.next = Some(0);
+    assert!(serialized_len(&pinned)? + envelope > MAX_READ_BYTES);
+
+    // With a second entry in the backend page, the first entry's response
+    // must include `next: 0`; it no longer fits, and since it is the first
+    // entry of the page the read is rejected explicitly rather than returning
+    // an over-budget frame or truncating content.
+    let page = MessagePage {
+        entries: vec![
+            entry(conversation, 0, &largest_without_next),
+            entry(conversation, 1, "second"),
+        ],
+        next: None,
+    };
+    assert!(matches!(
+        read_page(conversation, &snap, &page),
+        Err(RuntimeError::Conflict { .. })
+    ));
     Ok(())
 }
 
 #[test]
-fn read_page_stops_before_an_entry_that_does_not_fit() -> Check {
+fn read_page_stops_before_an_entry_that_does_not_fit_and_reports_next() -> Check {
     let conversation = ConversationId::generate();
     let snap = snapshot(conversation);
-    let small = "x".repeat(MAX_READ_BYTES);
+    let large = "x".repeat(MAX_READ_BYTES);
     let page = MessagePage {
         entries: vec![
             entry(conversation, 0, "small"),
-            entry(conversation, 1, &small),
+            entry(conversation, 1, &large),
         ],
         next: None,
     };
@@ -109,6 +105,11 @@ fn read_page_stops_before_an_entry_that_does_not_fit() -> Check {
     };
     assert_eq!(output.entries.len(), 1);
     assert_eq!(output.next, Some(0));
+    assert_eq!(
+        output.entries.first().map(|entry| entry.provenance.clone()),
+        Some(MessageProvenanceWire::Model)
+    );
+    assert!(serialized_len(&output)? + envelope_overhead()? <= MAX_READ_BYTES);
     Ok(())
 }
 
@@ -128,7 +129,6 @@ fn read_page_rejects_a_single_entry_that_cannot_fit() {
 
 #[test]
 fn page_limit_bounds_are_kept() {
-    let _ = NonZeroUsize::MIN;
     assert!(page_limit(Some(0)).is_err());
     assert!(page_limit(Some(257)).is_err());
     assert!(page_limit(Some(256)).is_ok());

@@ -6,10 +6,10 @@ use crate::{
     CommitReceipt, ContentRevision, ConversationId, ConversationSnapshot, ConversationVersion,
     ItemId, MessageEntry, MessageProvenance, Revision, SegmentId, Sequence,
 };
-use norte_core::{Digest, Part};
+use norte_core::Digest;
 use north_conversations_contract::{
-    ConversationReceiptWire, ConversationSnapshotWire, EntryWire, MessageBoundaryWire,
-    MessageProvenanceWire,
+    ConversationReceiptWire, ConversationSnapshotWire, EntryEvidenceWire, EntryWire,
+    MessageBoundaryWire, MessageProvenanceWire, ToolDisclosureWire, ToolReferenceWire,
 };
 use north_operation_api::RuntimeError;
 use std::str::FromStr;
@@ -63,63 +63,30 @@ fn provenance_to_wire(provenance: &MessageProvenance) -> MessageProvenanceWire {
     }
 }
 
-/// Removes continuity tokens from a native message, recursively.
-///
-/// Continuity material is host-internal replay state, never part of the
-/// conversation content a remote reader receives. Every part kind and its
-/// order survives; only `continuity` fields are cleared. Reasoning parts at
-/// `Redacted`/`Omitted` visibility also have their text cleared.
-pub(super) fn sanitized_message(message: &norte_core::Message) -> norte_core::Message {
-    let mut message = message.clone();
-    message.parts = message.parts.iter().map(sanitized_part).collect();
-    message
-}
-
-fn sanitized_part(source: &Part) -> Part {
-    match source.clone() {
-        Part::Text(mut part) => {
-            part.continuity = None;
-            Part::Text(part)
-        }
-        Part::Reasoning(mut part) => {
-            part.continuity = None;
-            if matches!(
-                part.visibility,
-                norte_core::ReasoningVisibility::Redacted
-                    | norte_core::ReasoningVisibility::Omitted
-            ) {
-                part.text.clear();
-            }
-            Part::Reasoning(part)
-        }
-        Part::ToolCall(mut part) => {
-            part.continuity = None;
-            Part::ToolCall(part)
-        }
-        Part::ProviderToolCall(mut part) => {
-            part.continuity = None;
-            Part::ProviderToolCall(part)
-        }
-        Part::ProviderToolResult(mut part) => {
-            part.continuity = None;
-            Part::ProviderToolResult(part)
-        }
-        Part::ToolResult(mut part) => {
-            part.parts = part.parts.iter().map(sanitized_part).collect();
-            Part::ToolResult(part)
-        }
-        other => other,
-    }
-}
-
 /// Converts one stored message entry to the canonical remote entry.
 pub(super) fn entry_to_wire(entry: &MessageEntry) -> EntryWire {
+    let tool_disclosures = entry
+        .evidence
+        .disclosures
+        .iter()
+        .map(|disclosure| ToolDisclosureWire {
+            call: disclosure.call.to_string(),
+            tool: disclosure.tool.as_ref().map(|tool| ToolReferenceWire {
+                extension: tool.extension.as_str().to_owned(),
+                name: tool.name.as_str().to_owned(),
+            }),
+        })
+        .collect();
     EntryWire {
         sequence: entry.sequence.get(),
         segment: entry.reference.segment_id.to_string(),
         item: entry.reference.item_id.to_string(),
-        message: sanitized_message(&entry.message),
+        message: north_domain::expose_message(&entry.message),
         provenance: provenance_to_wire(&entry.provenance),
+        evidence: EntryEvidenceWire {
+            continuity_withheld: entry.evidence.continuity.is_some(),
+            tool_disclosures,
+        },
     }
 }
 

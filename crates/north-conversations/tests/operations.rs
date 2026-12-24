@@ -152,9 +152,26 @@ async fn invoke_raw<I: Serialize>(
     contract: &OperationContractId,
     input: I,
 ) -> Check<Response> {
+    invoke_raw_with(
+        client,
+        binding,
+        contract,
+        InvocationId::generate(),
+        input,
+    )
+    .await
+}
+
+async fn invoke_raw_with<I: Serialize>(
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
+    binding: &Attachment,
+    contract: &OperationContractId,
+    invocation: InvocationId,
+    input: I,
+) -> Check<Response> {
     let wire = serde_json::to_vec(&Call {
         attachment: &binding.attachment,
-        invocation: InvocationId::generate(),
+        invocation,
         contract,
         resource: ResourceRef::Session(binding.session.clone()),
         input,
@@ -177,6 +194,22 @@ async fn invoke<O: DeserializeOwned, I: Serialize>(
             serde_json::to_string(&response)?
         )
         .into());
+    };
+    let bytes = serde_json::to_vec(&value)?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
+async fn invoke_with<O: DeserializeOwned, I: Serialize>(
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
+    binding: &Attachment,
+    contract: &OperationContractId,
+    invocation: InvocationId,
+    input: I,
+) -> Check<O> {
+    let Response::Invoked(InvocationOutcome::Returned(value)) =
+        invoke_raw_with(client, binding, contract, invocation, input).await?
+    else {
+        return Err("expected returned invocation".into());
     };
     let bytes = serde_json::to_vec(&value)?;
     Ok(serde_json::from_slice(&bytes)?)
@@ -220,15 +253,13 @@ fn seeded_store() -> Check<(
     Ok((service, id))
 }
 
-async fn attach_agent(
+async fn attach_service(
     client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
 ) -> Check<Attachment> {
     let Response::Attached(binding) = exchange(
         client,
         Request::Attach(AttachRequest {
-            target: SessionTarget::Create(NorthSessionTarget::Agent(north_domain::AgentId::new(
-                "north",
-            )?)),
+            target: SessionTarget::Create(NorthSessionTarget::Service),
             access: AttachAccess::AcquireController,
             invocation: InvocationId::generate(),
             after: None,
@@ -269,7 +300,7 @@ async fn exercise(
     for expected in OPS {
         assert!(names.contains(&expected), "{names:?} missing {expected}");
     }
-    let binding = attach_agent(&mut client).await?;
+    let binding = attach_service(&mut client).await?;
 
     let created: north_conversations_contract::CreateConversationOutput = invoke(
         &mut client,
@@ -294,6 +325,45 @@ async fn exercise(
     assert_eq!(got.name, "demo");
     assert_eq!(got.content_revision, 0);
 
+    // RAEP admission retention makes an exact retry return the original
+    // conversation instead of creating another one; conflicting content under
+    // the same invocation is rejected.
+    let retry_invocation = InvocationId::generate();
+    let first_retry: north_conversations_contract::CreateConversationOutput = invoke_with(
+        &mut client,
+        &binding,
+        &contract("north.conversations.create")?,
+        retry_invocation.clone(),
+        CreateConversationInput {
+            name: "idempotent".to_owned(),
+        },
+    )
+    .await?;
+    let replayed: north_conversations_contract::CreateConversationOutput = invoke_with(
+        &mut client,
+        &binding,
+        &contract("north.conversations.create")?,
+        retry_invocation.clone(),
+        CreateConversationInput {
+            name: "idempotent".to_owned(),
+        },
+    )
+    .await?;
+    assert_eq!(first_retry.conversation, replayed.conversation);
+    assert!(matches!(
+        invoke_raw_with(
+            &mut client,
+            &binding,
+            &contract("north.conversations.create")?,
+            retry_invocation,
+            CreateConversationInput {
+                name: "different".to_owned(),
+            },
+        )
+        .await?,
+        Response::Rejected(_)
+    ));
+
     let listed: ListConversationsOutput = invoke(
         &mut client,
         &binding,
@@ -304,7 +374,7 @@ async fn exercise(
         },
     )
     .await?;
-    assert_eq!(listed.conversations.len(), 2);
+    assert_eq!(listed.conversations.len(), 3);
 
     let read: ReadConversationOutput = invoke(
         &mut client,
@@ -552,6 +622,7 @@ async fn standard_conversation_operations_over_the_real_carrier() -> Check {
         north_store_memory::Memory::new(),
         Idle(model, GenerationCapabilities::default()),
         [0; 32],
+        north_agents::empty_registry(),
         stop.clone().cancelled_owned(),
         move |_| {
             ready

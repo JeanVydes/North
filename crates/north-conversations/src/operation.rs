@@ -144,22 +144,20 @@ pub(crate) fn page_limit(requested: Option<usize>) -> Result<PageLimit, RuntimeE
     PageLimit::new(size).map_err(|error| store_error(&error))
 }
 
-/// Exact standard contracts owned by this source.
-fn standard_contracts() -> Result<Vec<OperationContractId>, OperationError> {
-    [
-        (CREATE_NAME, CREATE_VERSION),
-        (LIST_NAME, LIST_VERSION),
-        (GET_NAME, GET_VERSION),
-        (READ_NAME, READ_VERSION),
-        (RESOLVE_NAME, RESOLVE_VERSION),
-        (RENAME_NAME, RENAME_VERSION),
-        (FORK_NAME, FORK_VERSION),
-        (REVERT_NAME, REVERT_VERSION),
-        (DELETE_NAME, DELETE_VERSION),
-    ]
-    .into_iter()
-    .map(|(name, version)| op_id(name, version))
-    .collect()
+/// Whether `contract` is one of the standard contracts this source owns.
+fn is_standard_contract(contract: &OperationContractId) -> bool {
+    matches!(
+        (contract.name.as_str(), contract.version.as_str()),
+        (CREATE_NAME, CREATE_VERSION)
+            | (LIST_NAME, LIST_VERSION)
+            | (GET_NAME, GET_VERSION)
+            | (READ_NAME, READ_VERSION)
+            | (RESOLVE_NAME, RESOLVE_VERSION)
+            | (RENAME_NAME, RENAME_VERSION)
+            | (FORK_NAME, FORK_VERSION)
+            | (REVERT_NAME, REVERT_VERSION)
+            | (DELETE_NAME, DELETE_VERSION)
+    )
 }
 
 /// Standard [`OperationSource`] exposing the complete conversation
@@ -179,7 +177,6 @@ fn standard_contracts() -> Result<Vec<OperationContractId>, OperationError> {
 /// conversation ownership from RAEP session identity.
 pub struct ConversationOperationSource {
     store: Arc<Store>,
-    contracts: Vec<OperationContractId>,
 }
 
 impl ConversationOperationSource {
@@ -189,56 +186,49 @@ impl ConversationOperationSource {
     /// Returns [`OperationError`] if any canonical contract identifier is
     /// invalid.
     pub fn standard(store: Arc<Store>) -> Result<Arc<dyn OperationSource>, OperationError> {
-        Ok(Arc::new(ConversationOperationSource {
-            store,
-            contracts: standard_contracts()?,
-        }))
+        Ok(Arc::new(ConversationOperationSource { store }))
     }
 }
 
 impl OperationSource for ConversationOperationSource {
     fn register(&self, registrar: &mut OperationRegistrar<'_>) -> Result<(), OperationError> {
-        let id = |index: usize| -> Result<OperationContractId, OperationError> {
-            self.contracts
-                .get(index)
-                .cloned()
-                .ok_or(OperationError::Unavailable)
-        };
+        // Each handler is paired with its own named contract right at the
+        // registration site; there is no positional contract table.
         registrar.register_supervised(create::CreateOperation {
             store: Arc::clone(&self.store),
-            id: id(0)?,
+            id: op_id(CREATE_NAME, CREATE_VERSION)?,
         })?;
         registrar.register_read_only(list::ListOperation {
             store: Arc::clone(&self.store),
-            id: id(1)?,
+            id: op_id(LIST_NAME, LIST_VERSION)?,
         })?;
         registrar.register_read_only(get::GetOperation {
             store: Arc::clone(&self.store),
-            id: id(2)?,
+            id: op_id(GET_NAME, GET_VERSION)?,
         })?;
         registrar.register_read_only(read::ReadOperation {
             store: Arc::clone(&self.store),
-            id: id(3)?,
+            id: op_id(READ_NAME, READ_VERSION)?,
         })?;
         registrar.register_read_only(resolve::ResolveOperation {
             store: Arc::clone(&self.store),
-            id: id(4)?,
+            id: op_id(RESOLVE_NAME, RESOLVE_VERSION)?,
         })?;
         registrar.register_supervised(rename::RenameOperation {
             store: Arc::clone(&self.store),
-            id: id(5)?,
+            id: op_id(RENAME_NAME, RENAME_VERSION)?,
         })?;
         registrar.register_supervised(fork::ForkOperation {
             store: Arc::clone(&self.store),
-            id: id(6)?,
+            id: op_id(FORK_NAME, FORK_VERSION)?,
         })?;
         registrar.register_supervised(revert::RevertOperation {
             store: Arc::clone(&self.store),
-            id: id(7)?,
+            id: op_id(REVERT_NAME, REVERT_VERSION)?,
         })?;
         registrar.register_supervised(delete::DeleteOperation {
             store: Arc::clone(&self.store),
-            id: id(8)?,
+            id: op_id(DELETE_NAME, DELETE_VERSION)?,
         })
     }
 
@@ -246,7 +236,7 @@ impl OperationSource for ConversationOperationSource {
         let Some(contract) = &check.operation else {
             return false;
         };
-        if !self.contracts.contains(contract) {
+        if !is_standard_contract(contract) {
             return false;
         }
         match (&check.scope, &check.resource) {

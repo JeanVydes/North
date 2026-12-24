@@ -9,14 +9,7 @@ use north_domain::{
 };
 use raep_client::Client;
 use raep_net::Endpoint;
-use std::{
-    error::Error,
-    fs,
-    net::SocketAddr,
-    path::Path,
-    process::Command,
-    time::Duration,
-};
+use std::{error::Error, fs, net::SocketAddr, path::Path, process::Command, time::Duration};
 
 type Check<T = ()> = Result<T, Box<dyn Error>>;
 const TOKEN: &str = "north-fixture-only-agents-bearer-00001";
@@ -116,9 +109,7 @@ async fn configured_agent_is_discovered_and_session_created_without_text() -> Ch
             (),
             Request::Attach(AttachRequest {
                 after: None,
-                target: SessionTarget::Create(NorthSessionTarget::Agent(
-                    agent.agent.id.clone(),
-                )),
+                target: SessionTarget::Create(NorthSessionTarget::Agent(agent.agent.id.clone())),
                 access: AttachAccess::AcquireController,
                 invocation: InvocationId::generate(),
             }),

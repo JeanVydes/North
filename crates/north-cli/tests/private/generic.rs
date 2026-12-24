@@ -36,10 +36,11 @@ async fn async_invoke_follows_generic_raep_events() -> Result<(), Error<io::Erro
     result?;
     let text = String::from_utf8(output).map_err(|_| Error::Protocol)?;
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 3, "{text}");
+    assert_eq!(lines.len(), 4, "{text}");
     assert!(lines[0].starts_with("{\"started\":"));
     assert!(lines[1].contains("event.execution"));
     assert!(lines[2].contains("event.execution"));
+    assert!(lines[3].contains("event.execution"));
     assert!(seen.contains("attach-create"));
     assert!(seen.contains("close"));
     Ok(())
@@ -132,6 +133,66 @@ async fn cancel_sends_raep_cancel_and_prints_response() -> Result<(), Error<io::
     assert!(text.contains("response.cancellation_requested"), "{text}");
     assert!(text.contains(execution.as_str()), "{text}");
     assert!(seen.contains("cancel"));
+    Ok(())
+}
+
+struct FailingOutput;
+
+impl tokio::io::AsyncWrite for FailingOutput {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        _: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        std::task::Poll::Ready(Err(io::Error::other("output closed")))
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn output_failure_never_acknowledges_buffered_events() -> Result<(), Error<io::Error>> {
+    let execution = ExecutionId::generate();
+    let (carrier, seen) = peer(execution.clone(), events(&execution))?;
+    let command = CommandKind::Invoke(Box::new(InvokeCommand {
+        contract: contract("test.async")?,
+        input: "{}".to_owned(),
+        resource: ResourceSpec::Session,
+        follow: true,
+        after: None,
+    }));
+    let mut output = FailingOutput;
+    let exchange = execute_with(
+        carrier,
+        command,
+        SessionOptions::default(),
+        Vec::new(),
+        &mut output,
+    )
+    .await?;
+    let (result, _) = exchange.finish(deadline()).await;
+    assert!(matches!(result, Err(Error::Output(_))));
+    assert!(
+        !seen.contains("ack"),
+        "cleanup must not acknowledge buffered undelivered events"
+    );
+    assert!(
+        !seen.contains("close"),
+        "cleanup must not close past an undelivered confirmed prefix"
+    );
+    assert!(seen.contains("shutdown"));
     Ok(())
 }
 

@@ -57,6 +57,9 @@ impl SupervisedWork for ForkOperation {
                 segment_id: segment_from_wire(&input.segment)?,
                 item_id: item_from_wire(&input.item)?,
             };
+            // Same identity rule as create: fresh canonical UUIDv7 values;
+            // RAEP admission retention and North supervisor replay, not a
+            // hash-forged UUID, provide exact-retry idempotency.
             let destination = ConversationId::generate();
             let name = ConversationName::new(input.name).map_err(|error| store_error(&error))?;
             let request = ForkConversation {

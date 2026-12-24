@@ -49,6 +49,14 @@ impl SupervisedWork for CreateOperation {
                 return Err(cancelled_failure());
             }
             let name = ConversationName::new(input.name).map_err(|error| store_error(&error))?;
+            // Fresh canonical UUIDv7 identities. Exact-retry idempotency is
+            // supplied by RAEP's retained admission response for the exact
+            // operation key/fingerprint and by North's supervisor replay of
+            // the stable invocation key; the handler is not re-run in that
+            // window. Once admission retention is lost (for example a
+            // volatile restart without a durable RAEP journal), the effect is
+            // outside the offered idempotency guarantee and no fabricated
+            // time-ordered UUID is derived from the invocation.
             let conversation = ConversationId::generate();
             let operation = OperationId::generate();
             let request = CreateConversation {

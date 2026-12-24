@@ -243,9 +243,7 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for HostServices<S> {
     fn provided(&self) -> BTreeSet<HostServiceDeclaration> {
         let mut set = self.inference.provided();
         set.extend(self.operations.provided());
-        if let Ok(declaration) =
-            HostServiceDeclaration::new::<north_agents::AgentsContract>()
-        {
+        if let Ok(declaration) = HostServiceDeclaration::new::<north_agents::AgentsContract>() {
             set.insert(declaration);
         }
         set

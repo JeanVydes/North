@@ -1584,6 +1584,7 @@ dependencies = [
  "futures-util",
  "jiff",
  "norte-core",
+ "north-agents",
  "north-conversations-contract",
  "north-daemon",
  "north-domain",

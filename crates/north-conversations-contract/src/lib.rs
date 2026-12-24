@@ -65,11 +65,23 @@ pub const DELETE_VERSION: &str = "0.1.0";
 pub const DEFAULT_LIMIT: usize = 64;
 /// Maximum accepted page size for list and read operations.
 pub const MAX_LIMIT: usize = 256;
-/// Maximum serialized bytes of one complete read response, envelope included.
+/// Maximum serialized bytes of one complete read response frame, including
+/// the RAEP response envelope. The measurement conservatively uses the
+/// maximum i64 timestamp width and UUID-length frame identifiers; see
+/// `north-conversations` for the exact encoder-side bound.
 pub const MAX_READ_BYTES: usize = 256 * 1024;
 
 /// Exact identity of one committed conversation position used to pin
 /// pagination across append and segment transitions.
+///
+/// These fields are the backend-independent snapshot guarantee: `segment`
+/// and `through` identify the operative position, `commit` is the opaque
+/// integrity/identity token of that position, the two revisions describe
+/// whole-conversation and operative-history versions, `record_count` is the
+/// retained record accounting used by compaction capacity checks, and
+/// `transition_seed_messages` is the number of initial messages introduced by
+/// a compaction-like successor. None of these describes a physical file
+/// encoding; a backend maps its own snapshot identity onto them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ConversationSnapshotWire {
@@ -104,8 +116,11 @@ pub enum MessageProvenanceWire {
 }
 
 /// One committed conversation entry carrying the complete native Norte
-/// message. Continuity tokens are withheld; every part kind, part order,
-/// role and message origin is preserved.
+/// message. Continuity tokens are withheld by the shared remote exposure
+/// policy; every part kind, part order, role and message origin is preserved.
+/// The evidence disposition is explicit: a stored continuity proof is
+/// reported as withheld (never transmitted), while safe tool-disclosure
+/// metadata is projected typedly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EntryWire {
@@ -120,6 +135,43 @@ pub struct EntryWire {
     pub message: norte_core::Message,
     /// Semantic application origin.
     pub provenance: MessageProvenanceWire,
+    /// Explicit evidence disposition for this entry.
+    pub evidence: EntryEvidenceWire,
+}
+
+/// Evidence disposition of one committed entry.
+///
+/// Continuity proofs are host-internal replay authority and are never
+/// returned; `continuity_withheld` makes their presence explicit so a
+/// reader never mistakes this message read for full longitudinal evidence
+/// recovery. Tool disclosures are safe provenance metadata.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EntryEvidenceWire {
+    /// A continuity proof was stored and is withheld from remote exposure.
+    pub continuity_withheld: bool,
+    /// Original tool identities recorded for tool results in this entry.
+    pub tool_disclosures: Vec<ToolDisclosureWire>,
+}
+
+/// Original identity of one disclosed tool result.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolDisclosureWire {
+    /// Native call identity.
+    pub call: String,
+    /// Original provider identity, or none for a locally generated error.
+    pub tool: Option<ToolReferenceWire>,
+}
+
+/// Extension provenance and local name of a disclosed tool.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ToolReferenceWire {
+    /// Publishing extension identity.
+    pub extension: String,
+    /// Local tool name inside that extension.
+    pub name: String,
 }
 
 /// One unchanged logical modification receipt.

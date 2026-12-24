@@ -74,9 +74,17 @@ impl SupervisedWork for RevertOperation {
                 };
                 let result = store.revert(&mut writer, request, &waiter);
                 let released = store.release_writer(writer);
-                let receipt = result?;
-                released?;
-                receipt.ok_or(crate::StoreError::NotFound { conversation })
+                match result {
+                    // A commit that already happened is authoritative: a later
+                    // release error must not make a committed effect look
+                    // unexecuted or trigger a retry.
+                    Ok(Some(receipt)) => Ok(receipt),
+                    Ok(None) => {
+                        released?;
+                        Err(crate::StoreError::NotFound { conversation })
+                    }
+                    Err(error) => Err(error),
+                }
             })
             .await
             .map_err(|_| blocking_failure())?

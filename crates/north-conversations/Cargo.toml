@@ -10,6 +10,7 @@ publish = false
 async-trait.workspace = true
 jiff.workspace = true
 north-conversations-contract.workspace = true
+north-domain.workspace = true
 north-extension-api.workspace = true
 north-inference-api.workspace = true
 north-operation-api.workspace = true
@@ -25,10 +26,10 @@ tokio-util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+north-agents.workspace = true
 futures-util.workspace = true
 jiff.workspace = true
 north-daemon.workspace = true
-north-domain.workspace = true
 north-runtime.workspace = true
 north-store-memory.workspace = true
 norte-core.workspace = true

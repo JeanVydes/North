@@ -192,29 +192,22 @@ impl Position {
                 }
             }
             StreamEvent::ReasoningDelta { index, .. }
-                if matches!(
+                if !matches!(
                     self.reasoning.get(&index),
                     Some(
-                        norte_core::ReasoningVisibility::Redacted
-                            | norte_core::ReasoningVisibility::Omitted
+                        norte_core::ReasoningVisibility::Full
+                            | norte_core::ReasoningVisibility::Summary
                     )
                 ) =>
             {
+                // Fail closed: a reasoning delta is observable only after an
+                // explicit Full/Summary start was recorded for that index.
                 Ok(None)
             }
             StreamEvent::Part { index, part } => {
-                let part = sanitized(part);
-                if matches!(
-                    &part,
-                    norte::Part::Reasoning(part)
-                        if matches!(
-                            part.visibility,
-                            norte_core::ReasoningVisibility::Redacted
-                                | norte_core::ReasoningVisibility::Omitted
-                        )
-                ) {
+                let Some(part) = north_domain::expose_part(&part) else {
                     return Ok(None);
-                }
+                };
                 self.forward(id, next, StreamEvent::Part { index, part })
             }
             other => self.forward(id, next, other),
@@ -238,39 +231,6 @@ impl Position {
             ))),
             Progress::Closed | Progress::Settled => Err(RuntimeError::InvalidIdentifier),
         }
-    }
-}
-
-/// Removes embedded continuity tokens from a whole part, recursively for
-/// tool results. Continuity material is host-internal replay state and
-/// never crosses the remote boundary inside a part.
-fn sanitized(part: norte::Part) -> norte::Part {
-    match part {
-        norte::Part::Text(mut part) => {
-            part.continuity = None;
-            norte::Part::Text(part)
-        }
-        norte::Part::Reasoning(mut part) => {
-            part.continuity = None;
-            norte::Part::Reasoning(part)
-        }
-        norte::Part::ToolCall(mut part) => {
-            part.continuity = None;
-            norte::Part::ToolCall(part)
-        }
-        norte::Part::ProviderToolCall(mut part) => {
-            part.continuity = None;
-            norte::Part::ProviderToolCall(part)
-        }
-        norte::Part::ProviderToolResult(mut part) => {
-            part.continuity = None;
-            norte::Part::ProviderToolResult(part)
-        }
-        norte::Part::ToolResult(mut part) => {
-            part.parts = part.parts.into_iter().map(sanitized).collect();
-            norte::Part::ToolResult(part)
-        }
-        other => other,
     }
 }
 
