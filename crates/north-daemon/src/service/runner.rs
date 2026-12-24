@@ -1,5 +1,6 @@
 //! The embeddable daemon entry point and its supervision binding.
 
+use super::input::ComposedInput;
 use super::operations::{HostServices, OperationServices};
 use super::{
     Arc, BoundModel, CancellationToken, DaemonError, End, ExtensionSetup, Future, Host, Model,
@@ -51,6 +52,7 @@ where
             )),
             agents,
             grants: std::collections::BTreeMap::new(),
+            retention: crate::retention::RetentionLimits::default(),
             extensions: None,
         },
         shutdown,
@@ -58,19 +60,6 @@ where
     )
     .await?;
     Ok(())
-}
-
-/// Inference inputs shared by the stock, embedded and composed entrypoints.
-pub(super) struct ComposedInput {
-    pub(super) text: Option<wire::TextServices>,
-    pub(super) agents: Arc<dyn north_agents::AgentRegistry>,
-    pub(super) bindings: std::collections::BTreeMap<north_selection::BindingAlias, BoundModel>,
-    pub(super) default: Option<north_selection::BindingAlias>,
-    pub(super) grants: std::collections::BTreeMap<
-        north_extension_api::ExtensionId,
-        std::collections::BTreeSet<north_selection::BindingAlias>,
-    >,
-    pub(super) extensions: Option<ExtensionSetup>,
 }
 
 pub(super) async fn serve_bound<
@@ -103,6 +92,7 @@ pub(super) async fn serve_bound<
     let gate = Arc::new(OperationGate::default());
     let activation = Arc::new(crate::inference::Activation::new());
     let revoked = CancellationToken::new();
+    let retention = input.retention;
     let prepared = prepare_services(
         &supervisor,
         &owner,
@@ -119,6 +109,7 @@ pub(super) async fn serve_bound<
         prepared,
         Arc::clone(&input.agents),
         input.extensions,
+        retention,
     )
     .await;
     let agents = Arc::clone(&input.agents);
@@ -198,13 +189,14 @@ async fn start_host<S, P>(
     prepared: Result<PreparedServices<S, P>, DaemonError<S::Error>>,
     agents: Arc<dyn north_agents::AgentRegistry>,
     extensions: Option<ExtensionSetup>,
+    retention: crate::retention::RetentionLimits,
 ) -> Result<HostOps, DaemonError<S::Error>>
 where
     S: Store + Send + Sync + 'static,
     P: Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
 {
     let ((ops, permits), source, text) = prepared?;
-    let operations = OperationServices::new(ops, supervisor, owner, revoked)
+    let operations = OperationServices::new(ops, supervisor, owner, revoked, retention)
         .map_err(|_| DaemonError::Composition)?;
     let services = HostServices {
         inference: source,

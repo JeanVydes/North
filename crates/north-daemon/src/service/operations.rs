@@ -78,10 +78,13 @@ impl<S: Store + Send + Sync + 'static> OperationServices<S> {
         supervisor: &Supervisor<S>,
         owner: &Owner,
         revoked: CancellationToken,
+        retention: crate::retention::RetentionLimits,
     ) -> Result<Self, CompositionError> {
         let behavior = Behavior::new(Arc::new(admission::Admit {
             supervisor: supervisor.clone(),
             owner: owner.clone(),
+            revoked: revoked.clone(),
+            retention,
         }));
         Ok(Self {
             state: Arc::new(Mutex::new(OperationState {

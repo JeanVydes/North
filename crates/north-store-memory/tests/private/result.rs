@@ -16,7 +16,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 /// Transparent ownership for this white-box test: no simulated returns, time or writes.
-struct Inspect(Arc<Memory>);
+pub(crate) struct Inspect(pub(crate) Arc<Memory>, pub(crate) Option<CancellationToken>);
 macro_rules! forward {
     ($($method:ident ($($arg:ident : $ty:ty),* $(,)?) -> $out:ty);* $(;)?) => {
         $(async fn $method(&self, $($arg: $ty),*) -> ResultOf<$out> {
@@ -30,8 +30,17 @@ impl Store for Inspect {
     fn check_result_support(&self) -> ResultOf<()> {
         self.0.check_result_support()
     }
+    async fn read_retained(&self, grant: &ResultReadScope) -> ResultOf<RetainedStatus> {
+        let result = self.0.read_retained(grant).await;
+        if matches!(&result, Ok(RetainedStatus::Ready(bytes)) if bytes == &[42])
+            && let Some(token) = &self.1
+        {
+            token.cancel();
+        }
+        result
+    }
     forward! {
-        read_retained(grant: &ResultReadScope) -> RetainedStatus;
+
         create(o: &Owner, k: &RequestKey, f: &Fingerprint, s: &SessionId) -> SessionId;
         exists(o: &Owner, s: &SessionId) -> bool;
         close(o: &Owner, s: &SessionId) -> ();
@@ -46,7 +55,7 @@ impl Store for Inspect {
     }
 }
 
-fn submission(name: &str) -> Result<Submission, north_runtime::InvalidInput> {
+pub(crate) fn submission(name: &str) -> Result<Submission, north_runtime::InvalidInput> {
     Ok(Submission::new(
         None,
         RequestKey::new(name)?,
@@ -62,8 +71,14 @@ async fn full_receipt_table_releases_expired_body_without_reading_or_removing_it
     let memory = Arc::new(Memory::with_result_limits(cap, cap)?);
     let owner = Owner::new(PrincipalId::new("p")?, ScopeId::new("scope")?);
     let stop = CancellationToken::new();
-    let (s, worker) =
-        Supervisor::start(Inspect(memory.clone()), &owner, cap, cap, stop.clone()).await?;
+    let (s, worker) = Supervisor::start(
+        Inspect(memory.clone(), None),
+        &owner,
+        cap,
+        cap,
+        stop.clone(),
+    )
+    .await?;
     let policy = RetentionPolicy::new(
         ResultContract::new("number", NonZeroU32::MIN)?,
         ResultLifetime::Elapsed(NonZeroU64::MIN),
@@ -128,6 +143,62 @@ async fn full_receipt_table_releases_expired_body_without_reading_or_removing_it
     inspect(true)?; // No result read and no intervening sweep.
     let original = submission("body")?.with_retention(policy)?;
     assert_eq!(memory.receipt(&owner, &original).await?, Some(id));
+    stop.cancel();
+    worker.await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn revoked_during_backend_read_is_denied_at_handoff() -> Result<(), Box<dyn Error>> {
+    let cap = NonZeroUsize::MIN;
+    let memory = Arc::new(Memory::with_result_limits(cap, cap)?);
+    let owner = Owner::new(PrincipalId::new("p")?, ScopeId::new("scope")?);
+    let grant = CancellationToken::new();
+    let stop = CancellationToken::new();
+    let (s, worker) = Supervisor::start(
+        Inspect(memory, Some(grant.clone())),
+        &owner,
+        cap,
+        cap,
+        stop.clone(),
+    )
+    .await?;
+    let contract = ResultContract::new("number", NonZeroU32::MIN)?;
+    let policy = RetentionPolicy::new(
+        contract.clone(),
+        ResultLifetime::Elapsed(NonZeroU64::MAX),
+        cap,
+    );
+    let request = submission("read-race")?.retaining(policy, |n: u8, bytes| {
+        *bytes.first_mut().ok_or(())? = n;
+        Ok::<_, ()>(1)
+    })?;
+    let (Admission::Fresh(id), None) = admit_behavior(&s, &owner, request, |_, _, _| {
+        Ok::<_, ()>(std::future::ready(42))
+    })
+    .await?
+    else {
+        return Err("expected fresh".into());
+    };
+    let mut cursor = Cursor::new(0);
+    loop {
+        let (at, event) = s
+            .observations()
+            .next(&owner, &id, cursor)
+            .await?
+            .ok_or("missing terminal")?;
+        if let Observation::Terminal(outcome) = event {
+            assert_eq!(outcome, north_runtime::Outcome::Completed);
+            break;
+        }
+        cursor = at;
+    }
+    let reader = s.retained_result_reader(&owner, None, id, contract, grant.clone())?;
+    assert!(matches!(
+        reader.read().await,
+        Err(SupervisionError::Missing)
+    ));
+    assert!(grant.is_cancelled());
     stop.cancel();
     worker.await??;
     Ok(())

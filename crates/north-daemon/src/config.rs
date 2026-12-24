@@ -57,6 +57,8 @@ struct Settings {
     #[serde(default)]
     inference: InferenceSettings,
     #[serde(default)]
+    retention: crate::retention::RetentionLimits,
+    #[serde(default)]
     #[allow(
         clippy::zero_sized_map_values,
         reason = "the extensions table is decoded by the extension host boundary; here it is only tolerated"
@@ -155,6 +157,7 @@ pub(crate) struct Instance {
         std::collections::BTreeSet<BindingAlias>,
     >,
     pub(crate) inference_default: Option<BindingAlias>,
+    pub(crate) retention: crate::retention::RetentionLimits,
 }
 
 impl Instance {
@@ -168,8 +171,12 @@ impl Instance {
             storage,
             extension_grants,
             inference,
+            retention,
             extensions: _extensions,
         } = read_settings(File::open(path).map_err(|_| ConfigError::Io)?)?;
+        if !retention.valid() {
+            return Err(ConfigError::Invalid);
+        }
         let extension_grants = validate_grants(provider.as_ref(), extension_grants)?;
         // The inference default is its own composition choice; it does not
         // depend on whether the stock RAEP text operation is exposed.
@@ -228,6 +235,7 @@ impl Instance {
             agents_directory,
             extension_grants,
             inference_default: inference.default_binding,
+            retention,
         })
     }
 }

@@ -207,6 +207,7 @@ version = "0.1.0"
         &supervisor,
         &owner,
         stop.clone(),
+        crate::retention::RetentionLimits::default(),
     )?;
     let running = initialize_all(vec![registration], &root, &services).await?;
     let finished = services.finish(|_| false);

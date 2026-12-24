@@ -1,4 +1,6 @@
-//! Host-owned adapters for bounded read-only and supervised operations.
+//! Host-owned adapters for bounded read-only, supervised and host-retained operations.
+
+mod retained;
 
 use crate::{Behavior, InvocationView, OperationError};
 use crate::{InvocationContext, NorthDomain, OperationRegistry, ResourceRef};

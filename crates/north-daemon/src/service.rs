@@ -33,7 +33,7 @@ enum DaemonError<E: std::error::Error + 'static> {
     Settings(#[from] crate::config::ConfigError),
     #[error("operation composition failed")]
     Composition,
-    #[error("extension composition failed")]
+    #[error("extension composition failed: {0}")]
     Extensions(Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -121,6 +121,7 @@ struct LoadedInstance {
         north_extension_api::ExtensionId,
         std::collections::BTreeSet<north_selection::BindingAlias>,
     >,
+    retention: crate::retention::RetentionLimits,
     #[cfg(feature = "stock-sqlite")]
     database: Option<PathBuf>,
 }
@@ -136,6 +137,7 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
         agents_directory,
         extension_grants,
         inference_default,
+        retention,
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
     // Bindings are installed independently of the stock RAEP text endpoint:
     // a configuration may expose native inference services to extensions
@@ -170,6 +172,7 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
         bindings,
         default: inference_default,
         grants: extension_grants,
+        retention,
         #[cfg(feature = "stock-sqlite")]
         database,
     })
@@ -191,6 +194,7 @@ where
         bindings,
         default,
         grants,
+        retention,
         #[cfg(feature = "stock-sqlite")]
         database,
     } = loaded;
@@ -207,6 +211,7 @@ where
                     bindings,
                     default,
                     grants,
+                    retention,
                     extensions,
                 },
                 shutdown,
@@ -219,13 +224,14 @@ where
     serve_bound(
         runtime,
         protocol,
-        north_store_memory::Memory::new(),
+        retention.memory()?,
         ComposedInput {
             text,
             agents,
             bindings,
             default,
             grants,
+            retention,
             extensions,
         },
         shutdown,
@@ -256,6 +262,7 @@ mod admin;
 mod composed;
 mod drain;
 mod extensions;
+mod input;
 mod operations;
 mod runner;
 
@@ -276,5 +283,6 @@ pub(super) fn reserved_host_services() -> Result<
 }
 pub use composed::{CompiledComposition, CompiledExtension, start_composed};
 use extensions::ExtensionSetup;
+use input::ComposedInput;
 pub use runner::run;
-use runner::{ComposedInput, serve_bound, shutdown_signal};
+use runner::{serve_bound, shutdown_signal};

@@ -66,6 +66,35 @@ fn reject_invalid_toml_without_source_details() {
 }
 
 #[test]
+fn retention_limits_default_merge_and_validate() -> Result<(), ConfigError> {
+    let defaults = read_settings(MINIMAL.as_bytes())?;
+    assert_eq!(defaults.retention.max_result_bytes(), 1024 * 1024);
+    assert_eq!(defaults.retention.max_ttl_millis(), 300_000);
+    assert!(defaults.retention.valid());
+
+    let partial = format!("{MINIMAL}\n[retention]\nmax_result_bytes = 2048\n");
+    let merged = read_settings(partial.as_bytes())?;
+    assert_eq!(merged.retention.max_result_bytes(), 2048);
+    assert_eq!(merged.retention.max_ttl_millis(), 300_000);
+    assert!(merged.retention.valid());
+
+    for invalid in [
+        "[retention]\nmax_result_bytes = 0\n",
+        "[retention]\nowner_bytes = 1024\ntotal_bytes = 512\n",
+        "[retention]\nowner_results = 4\ntotal_results = 2\n",
+        "[retention]\nmax_result_bytes = 2048\nowner_bytes = 1024\n",
+        "[retention]\nunknown = 1\n",
+    ] {
+        match read_settings(format!("{MINIMAL}\n{invalid}").as_bytes()) {
+            Ok(settings) => assert!(!settings.retention.valid(), "{invalid} unexpectedly valid"),
+            Err(ConfigError::Format) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn bounded_read_accepts_exact_size_only() -> Result<(), ConfigError> {
     let limit = usize::try_from(CONFIG_LIMIT).map_err(|_| ConfigError::Invalid)?;
     let mut source = MINIMAL.as_bytes().to_vec();

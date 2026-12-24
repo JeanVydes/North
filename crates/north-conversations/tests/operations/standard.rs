@@ -50,11 +50,11 @@ pub(super) async fn exercise(
         .iter()
         .map(|op: &OperationDescriptor| op.id.name.as_str())
         .collect();
-    for expected in OPS {
-        assert!(names.contains(&expected), "{names:?} missing {expected}");
-    }
+    assert!(
+        OPS.iter().all(|expected| names.contains(expected)),
+        "{names:?}"
+    );
     let binding = attach_service(&mut client).await?;
-
     let created: north_conversations_contract::CreateConversationOutput = invoke(
         &mut client,
         &binding,
@@ -77,7 +77,6 @@ pub(super) async fn exercise(
     .await?;
     assert_eq!(got.name, "demo");
     assert_eq!(got.content_revision, 0);
-
     // RAEP admission retention makes an exact retry return the original
     // conversation instead of creating another one; conflicting content under
     // the same invocation is rejected.
@@ -116,7 +115,6 @@ pub(super) async fn exercise(
         .await?,
         Response::Rejected(_)
     ));
-
     let listed: ListConversationsOutput = invoke(
         &mut client,
         &binding,

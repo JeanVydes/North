@@ -13,7 +13,7 @@ mod contribution;
 mod error;
 mod registrar;
 
-pub use behavior::{Admission, Behavior, InvocationView};
+pub use behavior::{Admission, Behavior, InvocationView, RetainedCodec, RetentionSpec};
 pub use contribution::{OperationContract, OperationContributor, OperationSource};
 pub use error::OperationError;
 pub use north_domain::NorthDomain;

@@ -4,6 +4,7 @@
 mod config;
 mod inference;
 mod provider;
+mod retention;
 mod service;
 mod wire;
 
