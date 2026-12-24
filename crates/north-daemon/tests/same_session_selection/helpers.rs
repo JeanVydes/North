@@ -135,7 +135,13 @@ pub(super) async fn submit_and_collect(
     // read admission
     let execution;
     loop {
-        let frame = client.receive().await?.ok_or("eof")?.frame;
+        let processed = client.receive().await?.ok_or("eof")?;
+        let frame = processed.frame.clone();
+        if matches!(processed.delivery, raep_client::Delivery::Deliver { .. })
+            && matches!(&frame, Frame::Event(_))
+        {
+            client.confirm_processed(&processed)?;
+        }
         if let Frame::Response(r) = frame {
             assert_eq!(corr, r.header.metadata.request);
             match r.message {
@@ -150,7 +156,13 @@ pub(super) async fn submit_and_collect(
     }
     let execution = execution.ok_or("no execution")?;
     loop {
-        let frame = client.receive().await?.ok_or("eof")?.frame;
+        let processed = client.receive().await?.ok_or("eof")?;
+        let frame = processed.frame.clone();
+        if matches!(processed.delivery, raep_client::Delivery::Deliver { .. })
+            && matches!(&frame, Frame::Event(_))
+        {
+            client.confirm_processed(&processed)?;
+        }
         if let Frame::Event(ev) = frame
             && let Event::Execution(payload) = ev.message
             && payload.execution_id == execution
