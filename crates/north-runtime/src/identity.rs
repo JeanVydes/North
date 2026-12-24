@@ -135,77 +135,29 @@ impl SessionKind {
         ))
     }
 
-    /// Binds an agent session to a concrete agent identity.
-    ///
-    /// The agent id is length-prefixed so the original fingerprint remains
-    /// recoverable and the format is unambiguous.
-    ///
-    /// # Errors
-    /// Returns [`InvalidInput`] if the combined value violates fingerprint
-    /// bounds.
-    pub fn bind_agent(
-        agent_id: &str,
-        fingerprint: &Fingerprint,
-    ) -> Result<Fingerprint, InvalidInput> {
-        let id_len = agent_id.len();
-        Fingerprint::new(format!(
-            "{}:agent:{}:{}{}",
-            Self::PREFIX,
-            id_len,
-            agent_id,
-            fingerprint.as_str()
-        ))
-    }
-
-    /// Reads a kind bound by [`Self::bind`] or [`Self::bind_agent`].
+    /// Reads a kind bound by [`Self::bind`].
     #[must_use]
     pub fn from_bound(fingerprint: &Fingerprint) -> Option<Self> {
         let rest = fingerprint
             .as_str()
             .strip_prefix(Self::PREFIX)?
             .strip_prefix(':')?;
-        let (kind, payload) = rest.split_once(':')?;
-        if payload.is_empty() {
+        let (kind, digest) = rest.split_once(':')?;
+        if digest.is_empty() {
             return None;
         }
         match kind {
             "service" => Some(Self::Service),
-            "agent" => {
-                // Accept both legacy `agent:<digest>` and current
-                // `agent:<len>:<id><digest>` forms.
-                let _ = Self::agent_from_bound_payload(payload);
-                Some(Self::Agent)
-            }
+            "agent" => Some(Self::Agent),
             "extension" => Some(Self::Extension),
             _ => None,
         }
     }
 
-    /// Extracts the concrete agent id from an agent-bound fingerprint.
+    /// Agent identity is session metadata, not encoded in the admission fingerprint.
     #[must_use]
-    pub fn agent_from_bound(fingerprint: &Fingerprint) -> Option<&str> {
-        let rest = fingerprint
-            .as_str()
-            .strip_prefix(Self::PREFIX)?
-            .strip_prefix(':')?;
-        let (kind, payload) = rest.split_once(':')?;
-        if kind != "agent" {
-            return None;
-        }
-        Self::agent_from_bound_payload(payload)
-    }
-
-    fn agent_from_bound_payload(payload: &str) -> Option<&str> {
-        let (len_text, rest) = payload.split_once(':')?;
-        let len: usize = len_text.parse().ok()?;
-        if len == 0 || rest.len() <= len || !rest.is_char_boundary(len) {
-            return None;
-        }
-        let (agent_id, digest) = rest.split_at(len);
-        if digest.is_empty() {
-            return None;
-        }
-        Some(agent_id)
+    pub fn agent_from_bound(_fingerprint: &Fingerprint) -> Option<&str> {
+        None
     }
 }
 /// Identity of a storage partition, not a grant or a bearer credential.

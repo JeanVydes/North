@@ -112,7 +112,7 @@ pub trait Store {
     /// Returns the concrete agent id bound to an open owned agent session.
     ///
     /// Foreign, missing, closed and non-agent sessions return `None`. A
-    /// backend that does not persist session kinds returns
+    /// backend that does not persist session metadata returns
     /// [`StoreError::Unsupported`].
     ///
     /// # Errors
@@ -123,6 +123,22 @@ pub trait Store {
         _session: &SessionId,
     ) -> impl Future<Output = Stored<Option<String>, Self::Error>> + Send {
         std::future::ready(Err(StoreError::Unsupported))
+    }
+
+    /// Records concrete agent metadata for an open owned agent session.
+    ///
+    /// This is session metadata and is not part of the admission fingerprint
+    /// or request key. Backends that do not persist this metadata may ignore it.
+    ///
+    /// # Errors
+    /// Reports storage unavailability or corruption.
+    fn record_session_agent(
+        &self,
+        _owner: &Owner,
+        _session: &SessionId,
+        _agent: &str,
+    ) -> impl Future<Output = Stored<(), Self::Error>> + Send {
+        std::future::ready(Ok(()))
     }
 
     /// Close an owned session idempotently.

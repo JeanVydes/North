@@ -58,6 +58,7 @@ struct Session {
     key: RequestKey,
     fingerprint: Fingerprint,
     open: bool,
+    agent: Option<String>,
 }
 
 struct Record {

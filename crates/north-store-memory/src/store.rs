@@ -73,6 +73,7 @@ impl Store for Memory {
                 fingerprint: fingerprint.clone(),
                 id: session.clone(),
                 open: true,
+                agent: None,
             });
             Ok(session.clone())
         })
@@ -109,9 +110,32 @@ impl Store for Memory {
                 .sessions
                 .iter()
                 .find(|entry| &entry.owner == owner && &entry.id == session && entry.open)
-                .and_then(|entry| {
-                    SessionKind::agent_from_bound(&entry.fingerprint).map(str::to_owned)
-                }))
+                .and_then(|entry| entry.agent.clone()))
+        })
+    }
+
+    fn record_session_agent(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+        agent: &str,
+    ) -> impl std::future::Future<Output = ResultOf<()>> + Send {
+        let agent = agent.to_owned();
+        on_poll(move || {
+            let mut state = lock(&self.state)?;
+            let entry = state
+                .sessions
+                .iter_mut()
+                .find(|entry| &entry.owner == owner && &entry.id == session && entry.open)
+                .ok_or(StoreError::Missing)?;
+            match &entry.agent {
+                Some(existing) if existing == &agent => Ok(()),
+                Some(_) => Err(StoreError::Conflict),
+                None => {
+                    entry.agent = Some(agent);
+                    Ok(())
+                }
+            }
         })
     }
     fn close(

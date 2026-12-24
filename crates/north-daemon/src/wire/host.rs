@@ -166,15 +166,19 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
             // actually selects an inference binding, and it is bound into the
             // Submit request identity there.
             let (key, fingerprint) = identity(ctx, None)?;
-            let fingerprint = match agent_id {
-                Some(agent) => SessionKind::bind_agent(agent.as_str(), &fingerprint),
-                None => kind.bind(&fingerprint),
-            }
-            .map_err(|_| RuntimeError::InvalidIdentifier)?;
+            let fingerprint = kind
+                .bind(&fingerprint)
+                .map_err(|_| RuntimeError::InvalidIdentifier)?;
             let proposed = session_id(&SessionId::generate())?;
             let id = self
                 .supervisor
-                .create(&self.owner, &key, &fingerprint, &proposed)
+                .create(
+                    &self.owner,
+                    &key,
+                    &fingerprint,
+                    &proposed,
+                    agent_id.as_ref().map(north_domain::NorthAgentId::as_str),
+                )
                 .await
                 .map_err(|error| failure(&error))?;
             SessionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)

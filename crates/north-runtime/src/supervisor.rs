@@ -156,13 +156,23 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         key: &RequestKey,
         fingerprint: &Fingerprint,
         session: &SessionId,
+        agent: Option<&str>,
     ) -> Supervised<SessionId, S::Error> {
         self.shared.authorize(owner)?;
-        self.shared
+        let id = self
+            .shared
             .store
             .create(owner, key, fingerprint, session)
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        if let Some(agent) = agent {
+            self.shared
+                .store
+                .record_session_agent(owner, &id, agent)
+                .await
+                .map_err(store_error)?;
+        }
+        Ok(id)
     }
 
     /// Check whether an owned session is still open.
