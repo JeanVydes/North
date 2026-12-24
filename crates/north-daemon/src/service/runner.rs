@@ -2,10 +2,11 @@
 
 use super::operations::{HostServices, OperationServices};
 use super::{
-    AgentDescriptor, AgentId, Arc, BoundModel, CancellationToken, DaemonError, End, ExtensionSetup,
-    Future, Host, Model, Observations, OperationGate, OperationRegistry, RuntimeSettings,
-    ScopeCheck, Store, Supervisor, TcpListener, io, task, wire,
+    Arc, BoundModel, CancellationToken, DaemonError, End, ExtensionSetup, Future, Host, Model,
+    Observations, OperationGate, OperationRegistry, RuntimeSettings, ScopeCheck, Store, Supervisor,
+    TcpListener, io, task, wire,
 };
+use north_domain::{NorthAgent, NorthAgentId};
 use north_runtime::Owner;
 /// Run a loopback daemon with operations explicitly supplied by a trusted host.
 /// The host owns the store lease through shutdown. Compose synchronously, without
@@ -42,11 +43,10 @@ where
             )]),
             default: Some(north_selection::BindingAlias::new("text")?),
             text: Some(wire::TextServices::new(
-                AgentDescriptor {
-                    id: AgentId::new("north")?,
+                NorthAgent {
+                    id: NorthAgentId::new("north")?,
                     name: "North".to_owned(),
                     description: Some("Single text inference".to_owned()),
-                    resources: vec![],
                 },
                 north_selection::BindingAlias::new("text")?,
                 std::collections::BTreeMap::from([(

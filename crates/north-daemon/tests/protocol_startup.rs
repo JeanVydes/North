@@ -3,7 +3,12 @@
 
 mod startup;
 
-use raep_client::Client;
+use north_domain::{
+    AdvertisedCapability, AttachAccess, AttachRequest, AttachmentId, Control, DiscoverRequest,
+    Domain, Envelope, ErrorCode, Frame, FrameId, InvocationId, NorthSessionTarget, Request,
+    ResourceRef, ResourceRequest, Response, SessionTarget, StandardCapability, StandardErrorCode,
+};
+use raep_client::{Carrier, Client};
 use raep_net::Endpoint;
 use raep_types::{ClientId, Negotiate};
 use std::{
@@ -90,15 +95,166 @@ async fn memory_daemon_applies_protocol_limits_before_ready() -> Check {
     let endpoint = Endpoint::new(origin, TOKEN)?;
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: north_domain::NorthDomain::identity().unwrap(),
         capabilities: vec![],
     };
     let mut client = tokio::time::timeout(Duration::from_secs(5), async {
-        let carrier = endpoint.websocket().await?;
+        let carrier = endpoint.websocket::<north_domain::NorthDomain>().await?;
         Ok::<_, Box<dyn Error>>(Client::connect(carrier, offer, 4).await?)
     })
     .await??;
     assert_eq!(client.handshake().hello.limits.replay_buffer_events, 19);
+    assert!(
+        !client
+            .handshake()
+            .hello
+            .capabilities
+            .contains(&AdvertisedCapability::Known(
+                StandardCapability::Presentation
+            ))
+    );
+    assert!(
+        !client
+            .handshake()
+            .welcome
+            .capabilities
+            .contains(StandardCapability::Presentation)
+    );
+    service_session_round_trip(&mut client).await?;
     tokio::time::timeout(Duration::from_secs(5), client.shutdown()).await??;
-    assert!(matches!(upstream.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock));
+    raw_peer_presentation_rejected(&endpoint).await?;
+
+    Ok(())
+}
+
+/// A peer that bypasses client-side negotiation checks still gets an
+/// explicit protocol rejection from the server.
+async fn raw_peer_presentation_rejected(endpoint: &Endpoint) -> Check {
+    let mut carrier = endpoint.websocket::<north_domain::NorthDomain>().await?;
+    let Some(Frame::Control(Envelope {
+        message: Control::Hello(hello),
+        ..
+    })) = carrier.recv().await?
+    else {
+        return Err("missing raw hello".into());
+    };
+    assert!(!hello.capabilities.contains(&AdvertisedCapability::Known(
+        StandardCapability::Presentation
+    )));
+    carrier
+        .send(
+            Envelope::new(
+                FrameId::generate(),
+                0,
+                (),
+                Control::Negotiate(Negotiate {
+                    client: ClientId::generate(),
+                    domain: north_domain::NorthDomain::identity()?,
+                    capabilities: vec![],
+                }),
+            )
+            .into(),
+        )
+        .await?;
+    let Some(Frame::Control(Envelope {
+        message: Control::Welcome(welcome),
+        ..
+    })) = carrier.recv().await?
+    else {
+        return Err("missing raw welcome".into());
+    };
+    assert!(
+        !welcome
+            .capabilities
+            .contains(StandardCapability::Presentation)
+    );
+    carrier
+        .send(
+            Envelope::new(
+                FrameId::generate(),
+                0,
+                (),
+                Request::Presentation(ResourceRequest {
+                    attachment: AttachmentId::generate(),
+                    resource: ResourceRef::Server,
+                }),
+            )
+            .into(),
+        )
+        .await?;
+    let Some(Frame::Response(rejected)) = carrier.recv().await? else {
+        return Err("missing raw rejection".into());
+    };
+    assert!(matches!(
+        rejected.message,
+        Response::Rejected(error)
+            if error.code == ErrorCode::Standard(StandardErrorCode::CapabilityRequired)
+    ));
+    carrier.shutdown().await?;
+    Ok(())
+}
+
+/// Discovery, service-session creation without any agent, and close,
+/// over the negotiated client.
+async fn service_session_round_trip(
+    client: &mut Client<
+        north_domain::NorthDomain,
+        raep_net::NetworkCarrier<north_domain::NorthDomain>,
+    >,
+) -> Check {
+    let discovery_id = client
+        .send(Envelope::new(
+            FrameId::generate(),
+            0,
+            (),
+            Request::Discover(DiscoverRequest {}),
+        ))
+        .await?;
+    let Frame::Response(discovery) = client.receive().await?.ok_or("missing discovery")?.frame
+    else {
+        return Err("not a response".into());
+    };
+    assert_eq!(discovery.header.metadata.request, discovery_id);
+    let Response::Discovery(catalog) = discovery.message else {
+        return Err("missing discovery result".into());
+    };
+    assert_eq!(catalog.agents.len(), 0);
+    assert_eq!(catalog.operations.len(), 0);
+    let attach_id = client
+        .send(Envelope::new(
+            FrameId::generate(),
+            0,
+            (),
+            Request::Attach(AttachRequest {
+                after: None,
+                target: SessionTarget::Create(NorthSessionTarget::Service),
+                access: AttachAccess::AcquireController,
+                invocation: InvocationId::generate(),
+            }),
+        ))
+        .await?;
+    let Frame::Response(attach) = client.receive().await?.ok_or("missing attach")?.frame else {
+        return Err("not a response".into());
+    };
+    assert_eq!(attach.header.metadata.request, attach_id);
+    let Response::Attached(binding) = attach.message else {
+        return Err("missing service session".into());
+    };
+    let close = client
+        .send(Envelope::new(
+            FrameId::generate(),
+            0,
+            (),
+            Request::Close(north_domain::CloseRequest {
+                attachment: binding.attachment,
+                invocation: InvocationId::generate(),
+            }),
+        ))
+        .await?;
+    let Frame::Response(closed) = client.receive().await?.ok_or("missing close")?.frame else {
+        return Err("not a response".into());
+    };
+    assert_eq!(closed.header.metadata.request, close);
+    assert!(matches!(closed.message, Response::Closed(_)));
     Ok(())
 }

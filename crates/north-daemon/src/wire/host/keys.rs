@@ -1,7 +1,8 @@
 //! Stable RAEP request identity and its host binding.
+use north_domain::NorthResource;
+use north_operation_api::{InvocationContext, ResourceRef};
 use north_runtime::{Fingerprint, RequestKey};
-use raep_ports::{InvocationContext, RuntimeError};
-use raep_types::ResourceRef;
+use raep_ports::RuntimeError;
 use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
@@ -12,7 +13,10 @@ pub(super) fn identity(
     binding: &[u8; 32],
 ) -> Result<(RequestKey, Fingerprint), RuntimeError> {
     let (kind, resource) = match ctx.key().resource() {
-        ResourceRef::Agent(id) => ("request.attach:create:agent", id.as_str()),
+        ResourceRef::Domain(NorthResource::Agent(id)) => {
+            ("request.attach:create:agent", id.as_str())
+        }
+        ResourceRef::Server => ("request.attach:create:service", "server"),
         ResourceRef::Session(id) => ("request.submit:session", id.as_str()),
         _ => return Err(RuntimeError::InvalidIdentifier),
     };

@@ -1,15 +1,19 @@
 //! Scripted RAEP peer for the generic CLI tests.
 
 use crate::exchange::Error;
-use raep_client::Carrier;
-use raep_types::{
+use north_domain::Domain;
+use north_domain::NorthAgent;
+use north_domain::NorthDomain;
+use north_domain::{
     AgentDescriptor, AgentId, AttachAccess, AttachMode, Attachment, AttachmentId, CapabilitySet,
     ConnectionId, Control, Correlation, DiscoveryResult, Envelope, Event, EventPosition,
     ExecutionId, ExecutionLifecycle, ExecutionObservation, ExecutionObservationPayload,
     ExecutionOutcome, Frame, FrameId, Hello, HelloLimits, Idempotency, InvocationMode,
-    InvocationOutcome, OperationContractId, OperationDescriptor, Request, ResourceKind, Response,
-    Sequence, SessionId, SessionTarget, SideEffect, StreamId, StreamPosition, Welcome,
+    InvocationOutcome, NorthSessionTarget, OperationContractId, OperationDescriptor, Request,
+    ResourceKind, Response, Sequence, SessionId, SessionTarget, SideEffect, StreamId,
+    StreamPosition, Welcome,
 };
+use raep_client::Carrier;
 use std::{
     collections::VecDeque,
     future::ready,
@@ -47,7 +51,7 @@ pub(super) struct Peer {
     sequence: u64,
 }
 
-impl Carrier for Peer {
+impl Carrier<NorthDomain> for Peer {
     type Error = io::Error;
 
     fn send(&mut self, frame: Frame) -> impl Future<Output = io::Result<()>> + Send {
@@ -62,9 +66,11 @@ impl Carrier for Peer {
                             id,
                             Response::Discovery(DiscoveryResult {
                                 agents: vec![AgentDescriptor {
-                                    id: AgentId::generate(),
-                                    name: "test".into(),
-                                    description: None,
+                                    agent: NorthAgent {
+                                        id: AgentId::generate(),
+                                        name: "test".into(),
+                                        description: None,
+                                    },
                                     resources: vec![],
                                 }],
                                 operations: self.operations.clone(),
@@ -72,8 +78,16 @@ impl Carrier for Peer {
                         );
                     }
                     Request::Attach(request) => match request.target {
-                        SessionTarget::Create(_) => {
+                        SessionTarget::Create(NorthSessionTarget::Agent(_)) => {
                             self.seen.push("attach-create");
+                            self.respond(id, Response::Attached(self.binding.clone()));
+                        }
+                        SessionTarget::Create(NorthSessionTarget::Service) => {
+                            self.seen.push("attach-create-service");
+                            self.respond(id, Response::Attached(self.binding.clone()));
+                        }
+                        SessionTarget::Create(_) => {
+                            self.seen.push("unexpected-attach-target");
                             self.respond(id, Response::Attached(self.binding.clone()));
                         }
                         SessionTarget::Existing(session) => {
@@ -173,7 +187,7 @@ fn descriptor<E: std::error::Error + 'static>(
         id: contract(name)?,
         title: name.to_owned(),
         description: None,
-        scope: raep_types::Scope::Extension(name.parse().map_err(|_| Error::Protocol)?),
+        scope: north_domain::Scope::Extension(name.parse().map_err(|_| Error::Protocol)?),
         input_schema: true.into(),
         output_schema: true.into(),
         resources: vec![ResourceKind::Session],
@@ -201,6 +215,7 @@ pub(super) fn peer(
     let frames = VecDeque::from([
         control(Control::Hello(Hello {
             server_version: "test".into(),
+            domain: NorthDomain::identity().unwrap(),
             capabilities: vec![],
             limits: HelloLimits {
                 max_frame_bytes: 65_536,
@@ -209,6 +224,7 @@ pub(super) fn peer(
         })),
         control(Control::Welcome(Welcome {
             connection: ConnectionId::generate(),
+            domain: NorthDomain::identity().unwrap(),
             capabilities: CapabilitySet::new(),
         })),
     ]);

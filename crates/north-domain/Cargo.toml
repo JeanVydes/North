@@ -1,0 +1,21 @@
+[package]
+name = "north-domain"
+description = "North application vocabulary for the generic RAEP 3.0 protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+norte-core.workspace = true
+raep-client.workspace = true
+raep-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+raep-client.workspace = true

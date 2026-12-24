@@ -2,11 +2,13 @@
 
 use super::{Error, OwnedSession, WINDOW};
 use crate::args::SessionOptions;
-use raep_client::{Carrier, Client, Correlated, Delivery, Processed};
-use raep_types::{
+use north_domain::NorthDomain;
+use north_domain::{
     AgentId, AttachAccess, AttachMode, AttachRequest, Attachment, Control, Envelope, ErrorCode,
-    ExecutionId, Frame, FrameId, InvocationId, Request, Response, SessionTarget, StreamPosition,
+    ExecutionId, Frame, FrameId, InvocationId, NorthSessionTarget, Request, Response,
+    SessionTarget, StreamPosition,
 };
+use raep_client::{Carrier, Client, Correlated, Delivery, Processed};
 use std::{
     collections::VecDeque,
     time::{SystemTime, UNIX_EPOCH},
@@ -19,8 +21,8 @@ pub(super) fn timestamp<E: std::error::Error + 'static>() -> Result<i64, Error<E
     i64::try_from(elapsed.as_millis()).map_err(|_| Error::Clock)
 }
 
-pub(super) async fn send<C: Carrier>(
-    client: &mut Client<C>,
+pub(super) async fn send<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
     request: Request,
 ) -> Result<FrameId, Error<C::Error>> {
     Ok(client
@@ -33,7 +35,9 @@ pub(super) async fn send<C: Carrier>(
         .await?)
 }
 
-pub(super) async fn next<C: Carrier>(client: &mut Client<C>) -> Result<Processed, Error<C::Error>> {
+pub(super) async fn next<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
+) -> Result<Processed<NorthDomain>, Error<C::Error>> {
     for _ in 0..WINDOW {
         let item = client.receive().await?.ok_or(Error::EndOfStream)?;
         match (&item.frame, &item.delivery) {
@@ -53,7 +57,7 @@ pub(super) async fn next<C: Carrier>(client: &mut Client<C>) -> Result<Processed
 }
 
 pub(super) fn reply<E: std::error::Error + 'static>(
-    item: Processed,
+    item: Processed<NorthDomain>,
     expected: &FrameId,
 ) -> Result<Response, Error<E>> {
     match (item.frame, item.correlation) {
@@ -78,10 +82,10 @@ fn print_binding(binding: &Attachment) {
 }
 
 /// Opens the selected session: attaches to an existing session or creates a
-/// fresh controller attachment on the selected discovered agent.
-pub(super) async fn open<C: Carrier>(
-    client: &mut Client<C>,
-    catalog: &raep_types::DiscoveryResult,
+/// fresh controller attachment on the selected discovered agent or service.
+pub(super) async fn open<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
+    catalog: &north_domain::DiscoveryResult,
     owned: &mut Option<OwnedSession>,
     options: &SessionOptions,
     after: Option<StreamPosition>,
@@ -102,8 +106,12 @@ pub(super) async fn open<C: Carrier>(
     if after.is_some() {
         return Err(Error::Options);
     }
-    let agent = select_agent(catalog, options.agent.as_ref())?;
-    let binding = create(client, &agent, owned).await?;
+    let target = if options.service {
+        NorthSessionTarget::Service
+    } else {
+        NorthSessionTarget::Agent(select_agent(catalog, options.agent.as_ref())?)
+    };
+    let binding = create(client, target, owned).await?;
     if options.keep_session
         && let Some(session) = owned.as_mut()
     {
@@ -116,30 +124,30 @@ pub(super) async fn open<C: Carrier>(
 }
 
 fn select_agent<E: std::error::Error + 'static>(
-    catalog: &raep_types::DiscoveryResult,
+    catalog: &north_domain::DiscoveryResult,
     requested: Option<&AgentId>,
 ) -> Result<AgentId, Error<E>> {
     match requested {
         Some(id) => catalog
             .agents
             .iter()
-            .find(|agent| &agent.id == id)
-            .map(|agent| agent.id.clone())
+            .find(|agent| &agent.agent.id == id)
+            .map(|agent| agent.agent.id.clone())
             .ok_or(Error::Binding),
         None => match catalog.agents.as_slice() {
-            [only] => Ok(only.id.clone()),
+            [only] => Ok(only.agent.id.clone()),
             _ => Err(Error::Binding),
         },
     }
 }
 
-async fn create<C: Carrier>(
-    client: &mut Client<C>,
-    agent: &AgentId,
+async fn create<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
+    target: NorthSessionTarget,
     owned: &mut Option<OwnedSession>,
 ) -> Result<Attachment, Error<C::Error>> {
     let attach = AttachRequest {
-        target: SessionTarget::Create(agent.clone()),
+        target: SessionTarget::Create(target),
         access: AttachAccess::AcquireController,
         invocation: InvocationId::generate(),
         after: None,
@@ -161,9 +169,9 @@ async fn create<C: Carrier>(
     Ok(binding)
 }
 
-async fn attach_existing<C: Carrier>(
-    client: &mut Client<C>,
-    session: &raep_types::SessionId,
+async fn attach_existing<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
+    session: &north_domain::SessionId,
     after: Option<StreamPosition>,
     access: AttachAccess,
 ) -> Result<Attachment, Error<C::Error>> {
@@ -192,10 +200,10 @@ async fn attach_existing<C: Carrier>(
     Ok(binding)
 }
 
-pub(super) async fn admission<C: Carrier>(
-    client: &mut Client<C>,
+pub(super) async fn admission<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
     submit: &FrameId,
-    early: &mut VecDeque<Processed>,
+    early: &mut VecDeque<Processed<NorthDomain>>,
 ) -> Result<ExecutionId, Error<C::Error>> {
     // Observations may race acceptance. Do not expose or confirm them before
     // checking their execution against the correlated receipt.

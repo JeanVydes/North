@@ -76,7 +76,7 @@ struct DaemonSettings {
 #[serde(deny_unknown_fields)]
 pub(crate) struct TextService {
     pub(crate) binding: BindingAlias,
-    pub(crate) descriptor: raep_types::AgentDescriptor,
+    pub(crate) descriptor: north_domain::NorthAgent,
 }
 
 #[derive(Deserialize)]
@@ -191,9 +191,6 @@ impl Instance {
         };
         runtime.validate()?;
         if let Some(text) = &daemon.text {
-            if !text.descriptor.resources.is_empty() {
-                return Err(ConfigError::Invalid);
-            }
             // The configured default is an installed alias; the host never
             // silently falls back to another binding.
             if let Some(provider) = &provider

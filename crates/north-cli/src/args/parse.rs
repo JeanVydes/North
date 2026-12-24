@@ -7,11 +7,11 @@ use super::{
 };
 use crate::{Error, MAX_PROMPT_BYTES};
 use clap::Parser;
-use north_selection::BindingAlias;
-use raep_types::{
+use north_domain::{
     AgentId, AttachAccess, AttachmentId, ExecutionId, ExtensionName, ExtensionResourceRef,
     MessageId, OperationContractId, ResourceId, Sequence, SessionId, StreamId, StreamPosition,
 };
+use north_selection::BindingAlias;
 use std::ffi::OsString;
 use std::str::FromStr;
 use std::time::Duration;
@@ -40,6 +40,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Erro
         timeout_seconds,
         session,
         agent,
+        service,
         access,
         offers,
         print_session,
@@ -51,6 +52,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Erro
             || timeout_seconds.is_some()
             || session.is_some()
             || agent.is_some()
+            || service
             || access.is_some()
             || !offers.is_empty()
             || print_session
@@ -64,7 +66,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Erro
         }
         return Ok(Action::Serve(config));
     }
-    let option_values = (session, agent, access, print_session, keep_session);
+    let option_values = (session, agent, service, access, print_session, keep_session);
     let options = session_options(option_values)?;
     let (command, timeout) = remote_command(cli.command, timeout_seconds)?;
     let mut parsed_offers = std::collections::BTreeSet::new();
@@ -73,6 +75,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Erro
     }
     let session_unused = options.session.is_some()
         || options.agent.is_some()
+        || options.service
         || options.access.is_some()
         || options.print_session
         || options.keep_session;
@@ -84,7 +87,15 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Erro
         CommandKind::Events(command) => command.after.is_some(),
         _ => false,
     };
-    if after_without_session && options.session.is_none() {
+    if after_without_session && options.session.is_none() && !options.service {
+        return Err(Error::Arguments);
+    }
+    if options.service
+        && matches!(
+            command,
+            CommandKind::Prompt { .. } | CommandKind::Submit { .. }
+        )
+    {
         return Err(Error::Arguments);
     }
     let endpoint = resolve_endpoint(endpoint, token_env)?;
@@ -98,9 +109,10 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Erro
 }
 
 fn session_options(
-    (session, agent, access, print_session, keep_session): (
+    (session, agent, service, access, print_session, keep_session): (
         Option<String>,
         Option<String>,
+        bool,
         Option<String>,
         bool,
         bool,
@@ -112,7 +124,7 @@ fn session_options(
     let agent = agent
         .map(|value| AgentId::from_str(&value).map_err(|_| Error::Arguments))
         .transpose()?;
-    if session.is_some() && agent.is_some() {
+    if (session.is_some() && (agent.is_some() || service)) || (agent.is_some() && service) {
         return Err(Error::Arguments);
     }
     let access = access.map(|value| access_spec(&value)).transpose()?;
@@ -122,6 +134,7 @@ fn session_options(
     Ok(SessionOptions {
         session,
         agent,
+        service,
         access,
         print_session,
         keep_session,

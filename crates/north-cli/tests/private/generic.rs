@@ -6,8 +6,8 @@ mod peer;
 use super::{Error, execute_with};
 use crate::CommandKind;
 use crate::args::{CancelCommand, EventsCommand, InvokeCommand, ResourceSpec, SessionOptions};
+use north_domain::ExecutionId;
 use peer::{contract, deadline, events, peer};
-use raep_types::ExecutionId;
 use std::io;
 
 #[tokio::test]
@@ -40,6 +40,37 @@ async fn async_invoke_follows_generic_raep_events() -> Result<(), Error<io::Erro
     assert!(lines[2].contains("event.execution"));
     assert!(seen.contains("attach-create"));
     assert!(seen.contains("close"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn service_session_needs_no_agent() -> Result<(), Error<io::Error>> {
+    let execution = ExecutionId::generate();
+    let (carrier, seen) = peer(execution, vec![])?;
+    let command = CommandKind::Invoke(Box::new(InvokeCommand {
+        contract: contract("test.echo")?,
+        input: "{}".to_owned(),
+        resource: ResourceSpec::Session,
+        follow: false,
+        after: None,
+    }));
+    let mut output = Vec::new();
+    let exchange = execute_with(
+        carrier,
+        command,
+        SessionOptions {
+            service: true,
+            ..SessionOptions::default()
+        },
+        Vec::new(),
+        &mut output,
+    )
+    .await?;
+    let (result, _) = exchange.finish(deadline()).await;
+    result?;
+    let text = String::from_utf8(output).map_err(|_| Error::Protocol)?;
+    assert_eq!(text.trim(), "{}");
+    assert!(seen.contains("attach-create-service"));
     Ok(())
 }
 

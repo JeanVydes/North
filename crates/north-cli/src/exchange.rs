@@ -10,14 +10,14 @@ use super::CommandKind;
 use crate::args::SessionOptions;
 pub(super) use cleanup::Cleanup;
 use cleanup::OwnedSession;
+use north_domain::NorthAssemblyError as AssemblyError;
+use north_domain::NorthDomain;
+use north_domain::{
+    AdvertisedCapability, AttachAccess, ClientId, DiscoverRequest, Domain, ExtensionName,
+    Negotiate, Request, Response, StandardErrorCode,
+};
 use output::Output;
-use raep_client::{
-    AssemblyError, Carrier, Client, ClientError, ConnectError, NextError, SendError,
-};
-use raep_types::{
-    AdvertisedCapability, AttachAccess, ClientId, DiscoverRequest, ExtensionName, Negotiate,
-    Request, Response, StandardErrorCode,
-};
+use raep_client::{Carrier, Client, ClientError, ConnectError, NextError, SendError};
 use session::{next, open, reply, send};
 use tokio::io::AsyncWrite;
 
@@ -77,15 +77,15 @@ pub(super) enum Error<E: std::error::Error + 'static> {
     ControlCharacter,
 }
 
-pub(super) struct Exchange<C: Carrier> {
-    client: Client<C>,
+pub(super) struct Exchange<C: Carrier<NorthDomain>> {
+    client: Client<NorthDomain, C>,
     owned: Option<OwnedSession>,
     result: Result<(), Error<C::Error>>,
 }
 
 #[cfg(test)]
 #[cfg(test)]
-pub(super) async fn execute<C: Carrier>(
+pub(super) async fn execute<C: Carrier<NorthDomain>>(
     carrier: C,
     command: CommandKind,
     output: &mut (impl AsyncWrite + Unpin),
@@ -100,7 +100,7 @@ pub(super) async fn execute<C: Carrier>(
     .await
 }
 
-pub(super) async fn execute_with<C: Carrier>(
+pub(super) async fn execute_with<C: Carrier<NorthDomain>>(
     carrier: C,
     command: CommandKind,
     options: SessionOptions,
@@ -126,6 +126,7 @@ pub(super) async fn execute_with<C: Carrier>(
         .collect();
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: NorthDomain::identity().map_err(|_| Error::Protocol)?,
         capabilities,
     };
     let mut client = Client::connect(carrier, offer, WINDOW).await?;
@@ -138,8 +139,8 @@ pub(super) async fn execute_with<C: Carrier>(
     })
 }
 
-async fn run<C: Carrier>(
-    client: &mut Client<C>,
+async fn run<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
     owned: &mut Option<OwnedSession>,
     command: CommandKind,
     options: &SessionOptions,

@@ -1,13 +1,15 @@
 //! Inject carrier faults after a correlated response, not a second RAEP client.
-use raep_client::Carrier;
-use raep_types::SessionTarget;
-use raep_types::{
+use north_domain::Domain;
+use north_domain::NorthDomain;
+use north_domain::SessionTarget;
+use north_domain::{
     AgentDescriptor, AgentId, AttachMode, Attachment, AttachmentId, CapabilitySet, ConnectionId,
     Control, Correlation, DiscoveryResult, Envelope, Event, EventPosition, ExecutionAccepted,
     ExecutionId, ExecutionLifecycle, ExecutionObservation, ExecutionObservationPayload,
-    ExecutionOutcome, Frame, FrameId, Hello, HelloLimits, InvocationOutcome, OperationDescriptor,
-    Request, Response, Sequence, SessionId, StreamId, StreamPosition, Welcome,
+    ExecutionOutcome, Frame, FrameId, Hello, HelloLimits, InvocationOutcome, NorthAgent,
+    OperationDescriptor, Request, Response, Sequence, SessionId, StreamId, StreamPosition, Welcome,
 };
+use raep_client::Carrier;
 use std::time::Duration;
 use std::{
     collections::VecDeque,
@@ -70,6 +72,7 @@ pub(crate) fn peer(fault: Fault) -> Peer {
         frames: VecDeque::from([
             control(Control::Hello(Hello {
                 server_version: "cleanup".into(),
+                domain: NorthDomain::identity().unwrap(),
                 capabilities: vec![],
                 limits: HelloLimits {
                     max_frame_bytes: 65_536,
@@ -78,6 +81,7 @@ pub(crate) fn peer(fault: Fault) -> Peer {
             })),
             control(Control::Welcome(Welcome {
                 connection: ConnectionId::generate(),
+                domain: NorthDomain::identity().unwrap(),
                 capabilities: CapabilitySet::new(),
             })),
         ]),
@@ -128,7 +132,7 @@ impl Peer {
     }
 }
 
-impl Carrier for Peer {
+impl Carrier<NorthDomain> for Peer {
     type Error = io::Error;
 
     fn send(&mut self, frame: Frame) -> impl Future<Output = io::Result<()>> + Send {
@@ -145,9 +149,11 @@ impl Carrier for Peer {
                     id,
                     Response::Discovery(DiscoveryResult {
                         agents: vec![AgentDescriptor {
-                            id: AgentId::generate(),
-                            name: "test".into(),
-                            description: None,
+                            agent: NorthAgent {
+                                id: AgentId::generate(),
+                                name: "test".into(),
+                                description: None,
+                            },
                             resources: vec![],
                         }],
                         operations: self.operations.clone(),

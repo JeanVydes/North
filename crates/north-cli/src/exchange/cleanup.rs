@@ -1,10 +1,11 @@
 //! Finish one proven disposable session without changing the command's outcome.
 use super::session::{send, timestamp};
 use super::{Error, Exchange, invoke};
-use raep_client::{Carrier, Client, NextError, SendError};
-use raep_types::{
+use north_domain::NorthDomain;
+use north_domain::{
     Attachment, AttachmentId, CloseRequest, InvocationId, Request, Response, SessionId,
 };
+use raep_client::{Carrier, Client, NextError, SendError};
 use std::fmt;
 use tokio::time::{Instant, timeout_at};
 
@@ -68,7 +69,7 @@ pub(crate) struct Cleanup {
     pub(crate) shutdown: Option<Cause>,
 }
 
-impl<C: Carrier> Exchange<C> {
+impl<C: Carrier<NorthDomain>> Exchange<C> {
     pub(crate) async fn finish(
         mut self,
         deadline: Instant,
@@ -117,13 +118,13 @@ async fn until<T, E: From<Cause>>(
         .map_err(|_| E::from(Cause::Deadline))?
 }
 
-fn current<C: Carrier>(client: &Client<C>, owned: &OwnedSession) -> bool {
+fn current<C: Carrier<NorthDomain>>(client: &Client<NorthDomain, C>, owned: &OwnedSession) -> bool {
     client
         .attachment()
         .is_some_and(|binding| owned.matches(binding))
 }
 
-async fn ack<C: Carrier>(client: &mut Client<C>) -> Result<(), Cause> {
+async fn ack<C: Carrier<NorthDomain>>(client: &mut Client<NorthDomain, C>) -> Result<(), Cause> {
     let at = timestamp::<C::Error>().map_err(|_| Cause::Local)?;
     client
         .acknowledge_confirmed(at)
@@ -150,8 +151,8 @@ impl From<Cause> for CloseFailure {
     }
 }
 
-async fn close<C: Carrier>(
-    client: &mut Client<C>,
+async fn close<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
     owned: &OwnedSession,
     deadline: Instant,
 ) -> Result<(), CloseFailure> {

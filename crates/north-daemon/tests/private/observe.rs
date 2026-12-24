@@ -1,18 +1,19 @@
-//! Regression oracles for the narrow text projection.
+//! Regression oracles for the native-stream projection: every Norte
+//! stream event is forwarded verbatim, usage goes to the usage event,
+//! and settlement framing survives replay from any cursor position.
 
 use super::*;
+use norte_core::{
+    CallId, Citation, CitationSource, ContinuityFragment, ContinuityScope, ContinuitySemantics,
+    ExtensionPart, FinishReason, MediaKind, MediaMetadata, MimeType, Part, ProviderTool,
+    ReasoningVisibility, Usage, WireFamily,
+};
 use north_runtime::{
     Fingerprint, PrincipalId, RequestKey, ScopeId, Submission,
     supervisor::{BoundModel, Supervisor},
 };
 use north_store_memory::Memory;
-use std::{
-    num::NonZeroUsize,
-    sync::atomic::Ordering,
-    task::{Context, Waker},
-    time::Duration,
-};
-use tokio::task::coop;
+use std::{num::NonZeroUsize, sync::atomic::Ordering, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 #[path = "../supervision_parity/model.rs"]
@@ -20,70 +21,238 @@ mod model;
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-fn text(text: &str) -> Observation {
-    Observation::Inference(Box::new(StreamEvent::TextDelta {
-        index: 0,
-        text: text.into(),
-    }))
+fn native(event: StreamEvent) -> Observation {
+    Observation::Inference(Box::new(event))
 }
 
 fn ready() -> Position {
     Position {
         cursor: Cursor::new(1),
-        progress: Progress::BeforeText,
+        progress: Progress::BeforeMessage,
+    }
+}
+
+fn opened() -> Position {
+    Position {
+        cursor: Cursor::new(2),
+        progress: Progress::Opened,
     }
 }
 
 #[test]
-fn observation_replay_preserves_message_identity_and_utf8_offsets()
+fn observation_replay_preserves_opening_and_native_text_events()
 -> Result<(), Box<dyn std::error::Error>> {
     let id = ExecutionId::generate();
-    let first = text("é");
+    let first = native(StreamEvent::TextDelta {
+        index: 0,
+        text: "é".into(),
+    });
     let (opened, event) = ready()
         .project(&id, Cursor::new(2), first.clone())?
         .ok_or("missing opening")?;
     assert!(matches!(
         event,
         Event::Message(Observed {
-            value: MessageEvent::Opened(_),
+            value: NorthMessageEvent::Opened(_),
             ..
         })
     ));
     let (added, part) = Position::decode(&opened)?
         .project(&id, Cursor::new(2), first.clone())?
-        .ok_or("missing part")?;
+        .ok_or("missing stream event")?;
     assert_eq!(
         Position::decode(&opened)?.project(&id, Cursor::new(2), first)?,
-        Some((added.clone(), part))
+        Some((added.clone(), part.clone()))
+    );
+    assert_eq!(
+        part,
+        visible(
+            &id,
+            NorthMessageEvent::Stream(StreamEvent::TextDelta {
+                index: 0,
+                text: "é".into()
+            })
+        )
     );
     let (_, event) = Position::decode(&added)?
-        .project(&id, Cursor::new(3), text("!"))?
+        .project(
+            &id,
+            Cursor::new(3),
+            native(StreamEvent::TextDelta {
+                index: 0,
+                text: "!".into(),
+            }),
+        )?
         .ok_or("missing delta")?;
     assert!(matches!(
         event,
         Event::Message(Observed {
-            value: MessageEvent::PartDelta(PartDelta { offset: 2, .. }),
+            value: NorthMessageEvent::Stream(StreamEvent::TextDelta {
+                index: 0,
+                text,
+            }),
             ..
-        })
+        }) if text == "!"
     ));
+    Ok(())
+}
+
+fn native_kinds(
+    call: CallId,
+    tool: &ProviderTool,
+) -> Result<Vec<StreamEvent>, Box<dyn std::error::Error>> {
+    Ok(vec![
+        StreamEvent::TextStart { index: 0 },
+        StreamEvent::ReasoningStart {
+            index: 1,
+            visibility: ReasoningVisibility::Full,
+        },
+        StreamEvent::ReasoningDelta {
+            index: 1,
+            text: "because".into(),
+        },
+        StreamEvent::RefusalDelta {
+            index: 2,
+            text: "no".into(),
+        },
+        StreamEvent::ToolCallStart {
+            index: 3,
+            call_id: call,
+            name: "calc".into(),
+        },
+        StreamEvent::ToolCallDelta {
+            index: 3,
+            call_id: call,
+            name: Some("calc".into()),
+            arguments: "{}".into(),
+        },
+        StreamEvent::ToolCallDone { index: 3 },
+        StreamEvent::MediaStart {
+            index: 4,
+            kind: MediaKind::Image,
+            mime: MimeType::new("image/png")?,
+            metadata: MediaMetadata::default(),
+        },
+        StreamEvent::MediaChunk {
+            index: 4,
+            bytes: vec![1, 2, 3],
+            last: false,
+        },
+        StreamEvent::MediaMetadata {
+            index: 4,
+            metadata: MediaMetadata::default(),
+        },
+        StreamEvent::ProviderToolCall {
+            index: 5,
+            call_id: call,
+            tool: tool.clone(),
+            input: serde_json::Number::from(0).into(),
+        },
+        StreamEvent::ProviderToolResult {
+            index: 6,
+            call_id: call,
+            tool: tool.clone(),
+            output: serde_json::Number::from(0).into(),
+            citations: vec![],
+        },
+        StreamEvent::Citation {
+            index: 0,
+            citation: Citation {
+                source: CitationSource::Url("https://example.test".into()),
+                title: None,
+            },
+        },
+        StreamEvent::Part {
+            index: 7,
+            part: Part::Extension(ExtensionPart {
+                namespace: "acme".into(),
+                data: serde_json::Number::from(0).into(),
+            }),
+        },
+        StreamEvent::Continuity {
+            index: 0,
+            fragment: ContinuityFragment::new(
+                WireFamily::new("test.wire")?,
+                ContinuityScope::Any,
+                1,
+                ContinuitySemantics::Append,
+                vec![9],
+            ),
+        },
+        StreamEvent::SafetyRatings { ratings: vec![] },
+        StreamEvent::Logprobs {
+            index: 0,
+            entries: vec![],
+        },
+        StreamEvent::ResponseMetadata {
+            http_status: Some(200),
+            retry_count: None,
+            resolved_model: Some("model".into()),
+            provider_request_id: None,
+            provider_response_id: None,
+            provider_conversation_id: None,
+        },
+        StreamEvent::Finish(FinishReason::ToolCalls),
+    ])
+}
+
+#[test]
+fn every_native_event_kind_is_forwarded_verbatim() -> Result<(), Box<dyn std::error::Error>> {
+    let id = ExecutionId::generate();
+    let call = CallId::new();
+    let tool = ProviderTool {
+        namespace: "acme".into(),
+        name: "search".into(),
+    };
+    let events = native_kinds(call, &tool)?;
+    for event in events {
+        let (token, projected) = opened()
+            .project(&id, Cursor::new(3), native(event.clone()))?
+            .ok_or("missing projection")?;
+        assert_eq!(token.as_str(), "3:open", "{event:?}");
+        assert_eq!(
+            projected,
+            visible(&id, NorthMessageEvent::Stream(event.clone())),
+            "{event:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn usage_is_published_on_the_usage_event_at_any_progress() -> Result<(), Box<dyn std::error::Error>>
+{
+    let id = ExecutionId::generate();
+    let mut usage = Usage::default();
+    usage.input_tokens = Some(11);
+    for (position, marker) in [(ready(), "3:ready"), (opened(), "3:open")] {
+        let (token, event) = position
+            .project(
+                &id,
+                Cursor::new(3),
+                native(StreamEvent::Usage(usage.clone())),
+            )?
+            .ok_or("missing usage")?;
+        assert_eq!(token.as_str(), marker);
+        assert!(matches!(
+            event,
+            Event::Usage(Observed { value, .. }) if value.input_tokens == Some(11)
+        ));
+    }
     Ok(())
 }
 
 #[test]
 fn uncertain_settlement_is_not_a_retryable_failure() -> Result<(), RuntimeError> {
     let id = ExecutionId::generate();
-    let last_text = Position {
-        cursor: Cursor::new(2),
-        progress: Progress::Appending(NonZeroU64::MIN),
-    };
     let terminal = Observation::Terminal(Outcome::Indeterminate);
-    let (closed, event) = last_text
+    let (closed, event) = opened()
         .project(&id, Cursor::new(3), terminal.clone())?
         .ok_or(RuntimeError::InvalidIdentifier)?;
     assert!(matches!(
         event,
         Event::Message(Observed {
-            value: MessageEvent::Closed(_),
+            value: NorthMessageEvent::Closed(_),
             ..
         })
     ));
@@ -107,47 +276,94 @@ fn uncertain_settlement_is_not_a_retryable_failure() -> Result<(), RuntimeError>
 }
 
 #[tokio::test]
-async fn hidden_observations_yield_without_consuming_the_cursor() -> Check {
-    tokio::time::timeout(Duration::from_secs(5), check_cooperation()).await?
+async fn native_stream_is_projected_without_loss() -> Check {
+    tokio::time::timeout(Duration::from_secs(5), check_full_stream()).await?
 }
 
-async fn check_cooperation() -> Check {
+async fn check_full_stream() -> Check {
     let (projection, id, control) = settled_projection().await?;
+    let mut events = Vec::new();
     let mut after = None;
-    let last_text = loop {
+    loop {
         let (position, event) = projected(&projection, &id, after.as_ref()).await?;
+        let settled = matches!(
+            &event,
+            Event::Execution(payload)
+                if matches!(
+                    payload.observation,
+                    ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled { .. })
+                )
+        );
         if matches!(
             event,
             Event::Message(Observed {
-                value: MessageEvent::PartAdded(_),
+                value: NorthMessageEvent::Closed(_),
                 ..
             })
         ) {
-            break position;
+            assert!(
+                position.as_str().ends_with(":closed"),
+                "{}",
+                position.as_str()
+            );
         }
+        if settled {
+            assert!(
+                position.as_str().ends_with(":done"),
+                "{}",
+                position.as_str()
+            );
+        }
+        events.push(event);
         after = Some(position);
-    };
-
-    let mut waiting = projection.next(&id, Some(&last_text));
-    while coop::has_budget_remaining() {
-        coop::consume_budget().await;
+        if settled {
+            break;
+        }
     }
-    assert!(
-        waiting
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_pending(),
-        "reading committed hidden observations must respect exhausted budget"
-    );
-    drop(waiting);
-
-    let (closed, event) = projected(&projection, &id, Some(&last_text)).await?;
-    assert_eq!(closed.as_str(), "6:closed");
-    assert_eq!(event, visible(&id, MessageEvent::Closed(message_id(&id)?)));
-    let (terminal, event) = projected(&projection, &id, Some(&closed)).await?;
-    assert_eq!(terminal.as_str(), "7:done");
+    assert_eq!(events.len(), 10, "{events:?}");
+    assert!(matches!(
+        &events[2],
+        Event::Message(Observed {
+            value: NorthMessageEvent::Opened(_),
+            ..
+        })
+    ));
+    assert!(matches!(
+        &events[3],
+        Event::Message(Observed {
+            value: NorthMessageEvent::Stream(StreamEvent::TextStart { index: 0 }),
+            ..
+        })
+    ));
+    assert!(matches!(&events[4],
+        Event::Message(Observed {
+            value: NorthMessageEvent::Stream(StreamEvent::TextDelta { index: 0, text })
+            ,
+            ..
+        }) if text.as_str() == "sample output"
+    ));
+    assert!(matches!(&events[5],
+        Event::Usage(Observed { value, .. }) if value.input_tokens == Some(11)
+    ));
+    assert!(matches!(
+        &events[6],
+        Event::Message(Observed {
+            value: NorthMessageEvent::Stream(StreamEvent::Finish(FinishReason::Length)),
+            ..
+        })
+    ));
+    assert!(matches!(&events[7],
+        Event::Usage(Observed { value, .. }) if value.input_tokens == Some(13)
+    ));
+    assert!(matches!(
+        &events[8],
+        Event::Message(Observed {
+            value: NorthMessageEvent::Closed(_),
+            ..
+        })
+    ));
     assert_eq!(
-        event,
+        events[9],
         lifecycle(
             &id,
             ExecutionLifecycle::Settled {
@@ -155,7 +371,7 @@ async fn check_cooperation() -> Check {
             },
         )
     );
-    assert_eq!(projection.next(&id, Some(&terminal)).await?, None);
+    assert_eq!(projection.next(&id, after.as_ref()).await?, None);
     assert_eq!(control.calls.load(Ordering::SeqCst), 1);
     Ok(())
 }
@@ -164,7 +380,7 @@ async fn projected(
     projection: &Observations<Memory>,
     id: &ExecutionId,
     after: Option<&ObservationCursor>,
-) -> Check<(ObservationCursor, Event)> {
+) -> Check<(ObservationCursor, Event<NorthDomain>)> {
     projection
         .next(id, after)
         .await?

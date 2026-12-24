@@ -1,25 +1,31 @@
 //! Deterministic projection. A cursor can stop between two wire observations
 //! derived from one immutable host record, without consuming the record twice.
+//!
+//! Every native inference event is forwarded verbatim as a
+//! [`NorthMessageEvent::Stream`] value — text, reasoning, refusal,
+//! tool-call, media, provider-tool, citation, continuity and metadata
+//! events alike. Usage is published on RAEP's dedicated usage event
+//! instead. Nothing is hidden: an unrecognized native event still
+//! advances the stream rather than being dropped or failing the walk.
 
 use super::{
     OperationGate,
     host::{execution_id, failure},
 };
 use norte::StreamEvent;
+use north_domain::{NorthDomain, NorthMessageEvent, NorthMessageId};
 use north_runtime::{Cursor, Observation, Outcome, Owner, Store, supervisor::ObservationReader};
 use raep_ports::{ExecutionObservationPort, ObservationCursor, RuntimeError, RuntimeFuture};
 use raep_types::{
-    ContentPart, ErrorCode, Event, ExecutionId, ExecutionLifecycle, ExecutionObservation,
-    ExecutionObservationPayload, ExecutionOutcome, MessageEvent, MessageId, Observed, PartAdded,
-    PartDelta, StandardErrorCode,
+    ErrorCode, Event, ExecutionId, ExecutionLifecycle, ExecutionObservation,
+    ExecutionObservationPayload, ExecutionOutcome, Observed, StandardErrorCode,
 };
-use std::{num::NonZeroU64, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 enum Progress {
-    BeforeText,
+    BeforeMessage,
     Opened,
-    Appending(NonZeroU64),
     Closed,
     Settled,
 }
@@ -37,24 +43,24 @@ impl Position {
             .ok_or(RuntimeError::InvalidIdentifier)?;
         let cursor = Cursor::new(index.parse().map_err(|_| RuntimeError::InvalidIdentifier)?);
         let progress = match marker {
-            "ready" => Progress::BeforeText,
+            "ready" => Progress::BeforeMessage,
             "open" => Progress::Opened,
             "closed" => Progress::Closed,
             "done" => Progress::Settled,
-            bytes => {
-                Progress::Appending(bytes.parse().map_err(|_| RuntimeError::InvalidIdentifier)?)
-            }
+            _ => return Err(RuntimeError::InvalidIdentifier),
         };
         Ok(Self { cursor, progress })
     }
 
-    fn emit(self, event: Event) -> Result<(ObservationCursor, Event), RuntimeError> {
+    fn emit(
+        self,
+        event: Event<NorthDomain>,
+    ) -> Result<(ObservationCursor, Event<NorthDomain>), RuntimeError> {
         let marker = match self.progress {
-            Progress::BeforeText => "ready".into(),
-            Progress::Opened => "open".into(),
-            Progress::Appending(bytes) => bytes.to_string(),
-            Progress::Closed => "closed".into(),
-            Progress::Settled => "done".into(),
+            Progress::BeforeMessage => "ready",
+            Progress::Opened => "open",
+            Progress::Closed => "closed",
+            Progress::Settled => "done",
         };
         Ok((
             ObservationCursor::new(format!("{}:{marker}", self.cursor.get()))?,
@@ -67,33 +73,22 @@ impl Position {
         id: &ExecutionId,
         next: Cursor,
         item: Observation,
-    ) -> Result<Option<(ObservationCursor, Event)>, RuntimeError> {
+    ) -> Result<Option<(ObservationCursor, Event<NorthDomain>)>, RuntimeError> {
         let (cursor, progress, event) = match (item, self.progress) {
-            (Observation::Started, Progress::BeforeText) => (
+            (Observation::Started, Progress::BeforeMessage) => (
                 next,
-                Progress::BeforeText,
+                Progress::BeforeMessage,
                 lifecycle(id, ExecutionLifecycle::Active),
             ),
             (Observation::Inference(native), _) => {
-                let text = match *native {
-                    StreamEvent::TextDelta { text, .. } => text,
-                    StreamEvent::Part {
-                        part: norte::Part::Text(part),
-                        ..
-                    } => part.text,
-                    _ => return Ok(None),
-                };
-                if text.is_empty() {
-                    return Ok(None);
-                }
-                return self.project_text(id, next, text).map(Some);
+                return self.project_native(id, next, *native).map(Some);
             }
-            (Observation::Terminal(_), Progress::Appending(_)) => (
+            (Observation::Terminal(_), Progress::Opened) => (
                 self.cursor,
                 Progress::Closed,
-                visible(id, MessageEvent::Closed(message_id(id)?)),
+                visible(id, NorthMessageEvent::Closed(message_id(id)?)),
             ),
-            (Observation::Terminal(outcome), Progress::Closed | Progress::BeforeText) => {
+            (Observation::Terminal(outcome), Progress::Closed | Progress::BeforeMessage) => {
                 let phase = ExecutionLifecycle::Settled {
                     outcome: settlement(outcome),
                 };
@@ -104,76 +99,50 @@ impl Position {
         Self { cursor, progress }.emit(event).map(Some)
     }
 
-    fn project_text(
+    fn project_native(
         &self,
         id: &ExecutionId,
         next: Cursor,
-        text: String,
-    ) -> Result<(ObservationCursor, Event), RuntimeError> {
-        let message = message_id(id)?;
-        if matches!(self.progress, Progress::BeforeText) {
-            let opened = Self {
+        event: StreamEvent,
+    ) -> Result<(ObservationCursor, Event<NorthDomain>), RuntimeError> {
+        if let StreamEvent::Usage(usage) = event {
+            return Self {
+                cursor: next,
+                progress: self.progress,
+            }
+            .emit(Event::Usage(Observed {
+                execution: id.clone(),
+                value: usage,
+            }));
+        }
+        match self.progress {
+            Progress::BeforeMessage => Self {
                 cursor: self.cursor,
                 progress: Progress::Opened,
-            };
-            return opened.emit(visible(id, MessageEvent::Opened(message)));
+            }
+            .emit(visible(id, NorthMessageEvent::Opened(message_id(id)?))),
+            Progress::Opened => Self {
+                cursor: next,
+                progress: Progress::Opened,
+            }
+            .emit(visible(id, NorthMessageEvent::Stream(event))),
+            Progress::Closed | Progress::Settled => Err(RuntimeError::InvalidIdentifier),
         }
-        let offset = match self.progress {
-            Progress::Opened => None,
-            Progress::Appending(offset) => Some(offset),
-            _ => return Err(RuntimeError::InvalidIdentifier),
-        };
-        let (length, part) = fragment(message, text, offset)?;
-        Self {
-            cursor: next,
-            progress: Progress::Appending(length),
-        }
-        .emit(visible(id, part))
     }
 }
 
-fn message_id(id: &ExecutionId) -> Result<MessageId, RuntimeError> {
-    MessageId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
+fn message_id(id: &ExecutionId) -> Result<NorthMessageId, RuntimeError> {
+    NorthMessageId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
 }
 
-fn advance(offset: u64, text: &str) -> Result<NonZeroU64, RuntimeError> {
-    u64::try_from(text.len())
-        .ok()
-        .and_then(|n| offset.checked_add(n))
-        .and_then(NonZeroU64::new)
-        .ok_or(RuntimeError::InvalidIdentifier)
-}
-
-fn fragment(
-    message: MessageId,
-    text: String,
-    prior: Option<NonZeroU64>,
-) -> Result<(NonZeroU64, MessageEvent), RuntimeError> {
-    let length = advance(prior.map_or(0, NonZeroU64::get), &text)?;
-    let part = match prior {
-        None => MessageEvent::PartAdded(PartAdded {
-            message,
-            index: 0,
-            part: ContentPart::Text(text),
-        }),
-        Some(bytes) => MessageEvent::PartDelta(PartDelta {
-            message,
-            index: 0,
-            offset: bytes.get(),
-            text,
-        }),
-    };
-    Ok((length, part))
-}
-
-fn lifecycle(id: &ExecutionId, phase: ExecutionLifecycle) -> Event {
+fn lifecycle(id: &ExecutionId, phase: ExecutionLifecycle) -> Event<NorthDomain> {
     Event::Execution(ExecutionObservationPayload {
         execution_id: id.clone(),
         observation: ExecutionObservation::Lifecycle(phase),
     })
 }
 
-fn visible(id: &ExecutionId, value: MessageEvent) -> Event {
+fn visible(id: &ExecutionId, value: NorthMessageEvent) -> Event<NorthDomain> {
     Event::Message(Observed {
         execution: id.clone(),
         value,
@@ -217,18 +186,18 @@ impl<S: Store> Observations<S> {
     }
 }
 
-impl<S: Store + Send + Sync + 'static> ExecutionObservationPort for Observations<S> {
+impl<S: Store + Send + Sync + 'static> ExecutionObservationPort<NorthDomain> for Observations<S> {
     fn next<'a>(
         &'a self,
         id: &'a ExecutionId,
         after: Option<&'a ObservationCursor>,
-    ) -> RuntimeFuture<'a, Option<(ObservationCursor, Event)>> {
+    ) -> RuntimeFuture<'a, Option<(ObservationCursor, Event<NorthDomain>)>> {
         Box::pin(async move {
             let _operation = self.gate.enter()?;
             let Some(token) = after else {
                 let start = Position {
                     cursor: Cursor::new(0),
-                    progress: Progress::BeforeText,
+                    progress: Progress::BeforeMessage,
                 };
                 return start
                     .emit(lifecycle(id, ExecutionLifecycle::Admitted))
@@ -239,8 +208,9 @@ impl<S: Store + Send + Sync + 'static> ExecutionObservationPort for Observations
                 return Ok(None);
             }
             let execution = execution_id(id)?;
-            // Hiding a native event advances only the private host cursor.
-            // It does not create a RAEP frame, delivery position or ACK.
+            // Every native event becomes exactly one wire observation.
+            // The loop only guards the theoretical empty-projection case;
+            // the cursor never advances past a record without emitting it.
             for _ in 0..=16_384 {
                 let Some((next, item)) = self
                     .reader

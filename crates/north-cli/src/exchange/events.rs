@@ -3,17 +3,18 @@
 use super::session::{next, open, send, timestamp};
 use super::{Error, MAX_EVENTS, OwnedSession, invoke, output};
 use crate::args::{CancelCommand, EventsCommand, SessionOptions};
-use raep_client::{Carrier, Client};
-use raep_types::{
+use north_domain::NorthDomain;
+use north_domain::{
     CancelRequest, DiscoveryResult, Envelope, Event, ExecutionId, ExecutionLifecycle,
     ExecutionObservation, Frame, InvocationId, Request,
 };
+use raep_client::{Carrier, Client};
 use tokio::io::AsyncWrite;
 
 /// Prints RAEP events on the current session stream until the requested
 /// count, the terminal event of a selected execution, or transport end.
-pub(super) async fn events<C: Carrier>(
-    client: &mut Client<C>,
+pub(super) async fn events<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
     catalog: &DiscoveryResult,
     owned: &mut Option<OwnedSession>,
     options: &SessionOptions,
@@ -21,9 +22,9 @@ pub(super) async fn events<C: Carrier>(
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<C::Error>> {
     let access = if options.session.is_some() {
-        raep_types::AttachAccess::Observe
+        north_domain::AttachAccess::Observe
     } else {
-        raep_types::AttachAccess::AcquireController
+        north_domain::AttachAccess::AcquireController
     };
     let _binding = open(client, catalog, owned, options, command.after, access).await?;
     let mut seen = 0usize;
@@ -54,8 +55,8 @@ pub(super) async fn events<C: Carrier>(
 
 /// Sends one RAEP cancellation request for an execution and prints its
 /// correlated protocol response.
-pub(super) async fn cancel<C: Carrier>(
-    client: &mut Client<C>,
+pub(super) async fn cancel<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
     catalog: &DiscoveryResult,
     owned: &mut Option<OwnedSession>,
     options: &SessionOptions,
@@ -68,7 +69,7 @@ pub(super) async fn cancel<C: Carrier>(
         owned,
         options,
         None,
-        raep_types::AttachAccess::AcquireController,
+        north_domain::AttachAccess::AcquireController,
     )
     .await?;
     let request = Request::Cancel(CancelRequest {
@@ -84,8 +85,8 @@ pub(super) async fn cancel<C: Carrier>(
 
 /// Consumes RAEP events for an asynchronous operation until its terminal
 /// execution event, printing every delivered event envelope as JSON.
-pub(super) async fn follow_execution<C: Carrier>(
-    client: &mut Client<C>,
+pub(super) async fn follow_execution<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
     execution: &ExecutionId,
     early: Vec<Envelope<Event>>,
     output: &mut (impl AsyncWrite + Unpin),

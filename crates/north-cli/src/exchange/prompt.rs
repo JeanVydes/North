@@ -2,44 +2,43 @@
 
 use std::{collections::VecDeque, num::NonZeroUsize};
 
-use north_selection::BindingAlias;
-use raep_client::{Carrier, MessageAssembler};
-use raep_types::{
-    Attachment, Content, ContentPart, Event, ExecutionId, ExecutionOutcome, Frame, InvocationId,
-    Message, MessageId, Request, SubmitRequest,
+use north_domain::NorthMessageAssembler as MessageAssembler;
+use north_domain::{
+    Attachment, Event, ExecutionId, ExecutionOutcome, ExtensionPart, Frame, InvocationId, Message,
+    NorthDomain, Part, Request, Role, SubmitRequest, TextPart,
 };
+use north_selection::BindingAlias;
 use tokio::io::AsyncWrite;
 
 use super::session::{admission, next, send};
 use super::{Client, Error, MAX_EVENTS, MAX_OUTPUT_BYTES, Output, output};
-use raep_client::Processed;
+use raep_client::{Carrier, Processed};
 
 fn request<E: std::error::Error + 'static>(
     binding: &Attachment,
     text: String,
     selected: Option<&BindingAlias>,
 ) -> Result<SubmitRequest, Error<E>> {
-    let mut parts = vec![ContentPart::Text(text)];
+    let mut parts = vec![Part::Text(TextPart::new(text))];
     if let Some(alias) = selected {
         let selection = north_selection::Selection {
             binding: alias.clone(),
         };
-        parts.push(ContentPart::Extension(
-            selection.extension_content().map_err(|_| Error::Protocol)?,
-        ));
+        let content = selection.extension_content().map_err(|_| Error::Protocol)?;
+        parts.push(Part::Extension(ExtensionPart {
+            namespace: content.name.to_string(),
+            data: content.payload,
+        }));
     }
     Ok(SubmitRequest {
         attachment: binding.attachment.clone(),
         invocation: InvocationId::generate(),
-        message: Message {
-            id: MessageId::generate(),
-            content: Content::new(parts).map_err(|_| Error::Limit)?,
-        },
+        message: Message::new(Role::User, parts),
     })
 }
 
-pub(super) async fn submit<C: Carrier>(
-    client: &mut Client<C>,
+pub(super) async fn submit<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
     binding: &Attachment,
     text: String,
     selected: Option<BindingAlias>,
@@ -59,8 +58,8 @@ pub(super) async fn submit<C: Carrier>(
 }
 
 /// Admits one input and prints its execution receipt without consuming events.
-pub(super) async fn submit_only<C: Carrier>(
-    client: &mut Client<C>,
+pub(super) async fn submit_only<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
     binding: &Attachment,
     text: String,
     selected: Option<BindingAlias>,
@@ -71,15 +70,15 @@ pub(super) async fn submit_only<C: Carrier>(
     let mut early = VecDeque::new();
     let execution = admission(client, &submit, &mut early).await?;
     // Confirm racing observations but do not consume their content.
-    let line = serde_json::to_string(&raep_types::ExecutionAccepted { execution })
+    let line = serde_json::to_string(&north_domain::ExecutionAccepted { execution })
         .map_err(|_| Error::Protocol)?;
     output::json_line(&line, output).await
 }
 
-async fn consume<C: Carrier>(
-    client: &mut Client<C>,
+async fn consume<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
     execution: &ExecutionId,
-    mut early: VecDeque<Processed>,
+    mut early: VecDeque<Processed<NorthDomain>>,
     mut assembler: MessageAssembler,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<C::Error>> {

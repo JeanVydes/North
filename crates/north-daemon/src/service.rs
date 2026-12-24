@@ -11,13 +11,11 @@ use crate::{
     wire::{self, Host, Observations, OperationGate},
 };
 use norte::Model;
+use north_operation_api::{OperationRegistry, ScopeCheck};
 use north_runtime::{
     Store,
     supervisor::{BoundModel, SupervisionError, Supervisor},
 };
-use raep_ports::ScopeCheck;
-use raep_server::OperationRegistry;
-use raep_types::{AgentDescriptor, AgentId};
 
 #[derive(Debug, Error)]
 enum DaemonError<E: std::error::Error + 'static> {

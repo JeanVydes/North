@@ -1,13 +1,13 @@
 //! Explicit catalog output is separate from streamed prompt text and error diagnostics.
 use super::{Error, MAX_OUTPUT_BYTES};
-use raep_types::{
-    ContentPart, ErrorCode, Event, ExecutionObservation, ExecutionOutcome, MessageEvent,
-    StandardErrorCode,
+use north_domain::{
+    ErrorCode, Event, ExecutionObservation, ExecutionOutcome, MessageEvent, Part,
+    StandardErrorCode, StreamEvent,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 pub(super) async fn catalog<E: std::error::Error + 'static>(
-    discovery: &raep_types::DiscoveryResult,
+    discovery: &north_domain::DiscoveryResult,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<E>> {
     // Serialize only the public, scoped response, not a connection or envelope.
@@ -32,7 +32,7 @@ pub(super) async fn json_line<E: std::error::Error + 'static>(
 }
 
 pub(super) async fn event_line<E: std::error::Error + 'static>(
-    envelope: &raep_types::Envelope<raep_types::Event>,
+    envelope: &north_domain::Envelope<north_domain::Event>,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<E>> {
     let line = serde_json::to_string(envelope).map_err(|_| Error::Protocol)?;
@@ -67,14 +67,24 @@ pub(super) async fn present<'a, E: std::error::Error + 'static>(
     let text = match event {
         Event::Message(observed) => match &observed.value {
             MessageEvent::Opened(_) | MessageEvent::Closed(_) => return Ok(None),
-            MessageEvent::PartAdded(part) if part.index == 0 => {
-                let ContentPart::Text(text) = &part.part else {
-                    return Err(Error::Protocol);
-                };
-                text
-            }
-            MessageEvent::PartDelta(delta) => &delta.text,
-            MessageEvent::PartAdded(_) => return Err(Error::Protocol),
+            // Prompt output is the model's visible text: text and refusal
+            // content (streamed or whole). Every other native event
+            // (reasoning, tool calls, media, provider tools, metadata)
+            // stays on the wire for `events` but is not terminal text.
+            MessageEvent::Stream(event) => match event {
+                StreamEvent::TextDelta { text, .. } | StreamEvent::RefusalDelta { text, .. } => {
+                    text
+                }
+                StreamEvent::Part {
+                    part: Part::Text(part),
+                    ..
+                } => &part.text,
+                StreamEvent::Part {
+                    part: Part::Refusal(part),
+                    ..
+                } => &part.text,
+                _ => return Ok(None),
+            },
         },
         Event::Execution(phase) => {
             return Ok(match &phase.observation {

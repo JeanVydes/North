@@ -1,18 +1,19 @@
 //! Installed text bindings and the inference selection content they read.
 
-use super::{AgentDescriptor, BTreeMap, BoundModel, ContentPart, RuntimeError};
+use super::{BTreeMap, BoundModel, NorthAgent, RuntimeError};
+use raep_types::{ExtensionContent, ExtensionName};
 
-/// Installed text bindings: one agent descriptor, one default alias and the
-/// rest selectable per execution through the inference selection part.
+/// Installed text bindings: one public agent descriptor, one default alias and
+/// the rest selectable per execution through the inference selection part.
 pub(crate) struct TextServices {
-    pub(crate) descriptor: AgentDescriptor,
+    pub(crate) descriptor: NorthAgent,
     pub(crate) default: north_selection::BindingAlias,
     pub(crate) bindings: BTreeMap<north_selection::BindingAlias, BoundModel>,
 }
 
 impl TextServices {
     pub(crate) fn new(
-        descriptor: AgentDescriptor,
+        descriptor: NorthAgent,
         default: north_selection::BindingAlias,
         bindings: BTreeMap<north_selection::BindingAlias, BoundModel>,
     ) -> Self {
@@ -34,23 +35,29 @@ impl TextServices {
     }
 }
 
-/// One text prompt and at most one inference selection, read from the generic
-/// operation content. Anything else is not a request this host serves.
+/// One text prompt and at most one inference selection, read from native Norte
+/// message parts. Anything else is not a request this host serves.
 pub(super) fn inference_content(
-    content: &[ContentPart],
+    parts: &[norte::Part],
 ) -> Result<(String, Option<north_selection::BindingAlias>), RuntimeError> {
     let mut prompt = None;
     let mut selected = None;
-    for part in content {
+    for part in parts {
         match part {
-            ContentPart::Text(value) if prompt.is_none() => prompt = Some(value.clone()),
-            ContentPart::Extension(extension)
-                if extension.name.as_str() == north_selection::EXTENSION =>
+            norte::Part::Text(text) if prompt.is_none() => prompt = Some(text.text.clone()),
+            norte::Part::Extension(extension)
+                if extension.namespace == north_selection::EXTENSION =>
             {
                 if selected.is_some() {
                     return Err(RuntimeError::Unsupported);
                 }
-                let choice = north_selection::Selection::from_extension_content(extension)
+                let name = ExtensionName::new(extension.namespace.clone())
+                    .map_err(|_| RuntimeError::Unsupported)?;
+                let content = ExtensionContent {
+                    name,
+                    payload: extension.data.clone(),
+                };
+                let choice = north_selection::Selection::from_extension_content(&content)
                     .map_err(|_| RuntimeError::Unsupported)?;
                 selected = Some(choice.binding);
             }

@@ -8,11 +8,11 @@ use super::Error;
 use north_selection::BindingAlias;
 pub(crate) use parse::parse;
 
-use raep_net::Endpoint;
-use raep_types::{
-    AgentId, AttachAccess, ExecutionId, ExtensionResourceRef, MessageId, OperationContractId,
-    ResourceKind, SessionId, StreamPosition,
+use north_domain::{
+    AgentId, AttachAccess, ExecutionId, ExtensionResourceRef, MessageId, NorthResourceKind,
+    OperationContractId, ResourceKind, SessionId, StreamPosition,
 };
+use raep_net::Endpoint;
 use std::env;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -27,6 +27,7 @@ pub(crate) const STREAM_TIMEOUT_SECONDS: u64 = 600;
 pub(crate) struct SessionOptions {
     pub(crate) session: Option<SessionId>,
     pub(crate) agent: Option<AgentId>,
+    pub(crate) service: bool,
     pub(crate) access: Option<AttachAccess>,
     pub(crate) print_session: bool,
     pub(crate) keep_session: bool,
@@ -48,9 +49,9 @@ impl ResourceSpec {
         match self {
             Self::Session => ResourceKind::Session,
             Self::Server => ResourceKind::Server,
-            Self::Agent(_) => ResourceKind::Agent,
+            Self::Agent(_) => ResourceKind::Domain(NorthResourceKind::Agent),
             Self::Execution(_) => ResourceKind::Execution,
-            Self::Message(_) => ResourceKind::Message,
+            Self::Message(_) => ResourceKind::Domain(NorthResourceKind::Message),
             Self::Extension(resource) => ResourceKind::Extension(resource.kind.clone()),
         }
     }
@@ -98,7 +99,7 @@ pub(crate) struct RemoteAction {
     pub(crate) endpoint: Endpoint,
     pub(crate) command: CommandKind,
     pub(crate) options: SessionOptions,
-    pub(crate) offers: Vec<raep_types::ExtensionName>,
+    pub(crate) offers: Vec<north_domain::ExtensionName>,
     pub(crate) timeout: Duration,
 }
 

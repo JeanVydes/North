@@ -7,17 +7,18 @@ use text::inference_content;
 
 use super::{OperationGate, WireError};
 use keys::identity;
-use norte::{ModelRequest, StreamLimits};
+use norte::{Message, ModelRequest, StreamLimits};
+use north_domain::{
+    NorthAgent, NorthDomain, NorthInteractionAnswer, NorthResource, NorthSessionTarget,
+};
+use north_operation_api::{InvocationContext, ResourceRef};
 use north_runtime::supervisor::{BoundModel, SupervisionError, Supervisor};
 use north_runtime::{self as domain, Owner, Store, Submission};
 use raep_ports::{
-    AgentDiscovery, ExecutionControl, InteractionAccess, InvocationContext, ResourceAccess,
-    RuntimeError, RuntimeFuture, SessionAccess,
+    AgentDiscovery, ExecutionControl, InteractionAccess, ResourceAccess, RuntimeError,
+    RuntimeFuture, SessionAccess,
 };
-use raep_types::{
-    AgentDescriptor, AgentId, ContentPart, ExecutionId, InteractionAnswer, InteractionId, Message,
-    Principal, ResourceRef, ResourceResult, SessionId, SubjectId,
-};
+use raep_types::{ExecutionId, InteractionId, Principal, ResourceResult, SessionId, SubjectId};
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
@@ -102,34 +103,60 @@ pub(super) fn execution_id(id: &ExecutionId) -> Result<domain::ExecutionId, Runt
     domain::ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
 }
 
-impl<S: Store + Send + Sync + 'static> AgentDiscovery for Host<S> {
-    fn discover<'a>(&'a self, principal: &'a Principal) -> RuntimeFuture<'a, Vec<AgentDescriptor>> {
+impl<S: Store + Send + Sync + 'static> AgentDiscovery<NorthDomain> for Host<S> {
+    fn discover<'a>(
+        &'a self,
+        principal: &'a Principal,
+    ) -> RuntimeFuture<'a, Vec<raep_types::DomainAgentDescriptor<NorthDomain>>> {
         Box::pin(async move {
             let _operation = self.enter(principal)?;
             Ok(self
                 .text
                 .iter()
-                .map(|text| text.descriptor.clone())
+                .map(|text| raep_types::DomainAgentDescriptor::<NorthDomain> {
+                    agent: text.descriptor.clone(),
+                    resources: Vec::new(),
+                })
                 .collect())
         })
     }
 }
 
-impl<S: Store + Send + Sync + 'static> SessionAccess for Host<S> {
+impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
     fn create<'a>(
         &'a self,
         ctx: &'a InvocationContext,
-        agent: &'a AgentId,
+        target: &'a NorthSessionTarget,
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async move {
             let _operation = self.enter(ctx.principal())?;
-            let text = self.text.as_ref().ok_or(RuntimeError::NotFound)?;
-            if agent != &text.descriptor.id
-                || ctx.key().resource() != &ResourceRef::Agent(agent.clone())
-            {
-                return Err(RuntimeError::NotFound);
-            }
-            let (key, fingerprint) = identity(ctx, &text.model(None)?.deployment())?;
+            let binding: [u8; 32] = match target {
+                NorthSessionTarget::Agent(agent) => {
+                    let text = self.text.as_ref().ok_or(RuntimeError::NotFound)?;
+                    if agent != &text.descriptor.id
+                        || ctx.key().resource()
+                            != &ResourceRef::Domain(NorthResource::Agent(agent.clone()))
+                    {
+                        return Err(RuntimeError::NotFound);
+                    }
+                    text.model(None)?.deployment()
+                }
+                NorthSessionTarget::Service => {
+                    if ctx.key().resource() != &ResourceRef::Server {
+                        return Err(RuntimeError::NotFound);
+                    }
+                    [0u8; 32]
+                }
+                NorthSessionTarget::Extension(extension) => {
+                    if ctx.key().resource()
+                        != &ResourceRef::Domain(NorthResource::Extension(extension.clone()))
+                    {
+                        return Err(RuntimeError::NotFound);
+                    }
+                    [0u8; 32]
+                }
+            };
+            let (key, fingerprint) = identity(ctx, &binding)?;
             let proposed = session_id(&SessionId::generate())?;
             let id = self
                 .supervisor
@@ -172,7 +199,7 @@ impl<S: Store + Send + Sync + 'static> SessionAccess for Host<S> {
     }
 }
 
-impl<S: Store + Send + Sync + 'static> ResourceAccess for Host<S> {
+impl<S: Store + Send + Sync + 'static> ResourceAccess<NorthDomain> for Host<S> {
     fn belongs_to<'a>(
         &'a self,
         principal: &'a Principal,
@@ -201,12 +228,12 @@ impl<S: Store + Send + Sync + 'static> ResourceAccess for Host<S> {
         &'a self,
         _: &'a Principal,
         _: &'a ResourceRef,
-    ) -> RuntimeFuture<'a, ResourceResult> {
+    ) -> RuntimeFuture<'a, ResourceResult<NorthDomain>> {
         Box::pin(async { Err(RuntimeError::Unsupported) })
     }
 }
 
-impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
+impl<S: Store + Send + Sync + 'static> ExecutionControl<NorthDomain> for Host<S> {
     fn submit<'a>(
         &'a self,
         ctx: &'a InvocationContext,
@@ -219,7 +246,7 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
                 return Err(RuntimeError::NotFound);
             }
             let text = self.text.as_ref().ok_or(RuntimeError::Unsupported)?;
-            let (prompt, selected) = inference_content(message.content.as_slice())?;
+            let (prompt, selected) = inference_content(&message.parts)?;
             let model = text.model(selected.as_ref())?;
             let (key, fingerprint) = identity(ctx, &model.deployment())?;
             let proposal = Submission::new(
@@ -265,13 +292,13 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl for Host<S> {
     }
 }
 
-impl<S: Store + Send + Sync + 'static> InteractionAccess for Host<S> {
+impl<S: Store + Send + Sync + 'static> InteractionAccess<NorthDomain> for Host<S> {
     fn respond<'a>(
         &'a self,
         _: &'a InvocationContext,
         _: &'a SessionId,
         _: &'a InteractionId,
-        _: InteractionAnswer,
+        _: NorthInteractionAnswer,
     ) -> RuntimeFuture<'a, ()> {
         Box::pin(async { Err(RuntimeError::Unsupported) })
     }

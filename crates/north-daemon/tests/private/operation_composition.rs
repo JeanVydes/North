@@ -6,9 +6,9 @@ use north_extension_api::{Extension, ExtensionContext, ExtensionError, ServiceCo
 use north_extension_host::{InstanceRoot, Registration, initialize_all, manifest};
 use north_operation_api::{
     CapabilitySet, ContractVersion, ExtensionName, Idempotency, InvocationContext, InvocationMode,
-    InvocationOutcome, OperationContract, OperationDescriptor, OperationError, OperationHandler,
-    OperationRegistrar, OperationSource, OperationSpec, ResourceKind, ResourceRef, RuntimeFuture,
-    Scope, ScopeCheck, SideEffect,
+    InvocationOutcome, NorthDomain, OperationContract, OperationDescriptor, OperationError,
+    OperationHandler, OperationRegistrar, OperationSource, OperationSpec, ResourceKind,
+    ResourceRef, RuntimeFuture, Scope, ScopeCheck, SideEffect,
 };
 use north_runtime::{Owner, PrincipalId, ScopeId, supervisor::Supervisor};
 use north_store_memory::Memory;
@@ -21,7 +21,7 @@ type Check = Result<(), Box<dyn std::error::Error>>;
 
 struct Read(ExtensionName, ContractVersion);
 
-impl OperationSpec for Read {
+impl OperationSpec<NorthDomain> for Read {
     type Input = String;
     type Output = String;
 
@@ -48,7 +48,7 @@ impl OperationSpec for Read {
     }
 }
 
-impl OperationHandler for Read {
+impl OperationHandler<NorthDomain> for Read {
     fn invoke<'a>(
         &'a self,
         _: &'a InvocationContext,

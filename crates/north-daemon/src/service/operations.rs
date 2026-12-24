@@ -10,11 +10,10 @@ use north_extension_api::{CompositionError, ExtensionId, ExtensionManifest};
 use north_extension_host::{HostError, HostServiceDeclaration, HostServiceSet, HostServiceSource};
 use north_operation_api::{
     Behavior, OperationContract, OperationContractId, OperationContributor, OperationError,
-    OperationRegistrar, OperationSource, ScopeCheck,
+    OperationRegistrar, OperationRegistry, OperationSource, ScopeCheck,
 };
 use north_runtime::supervisor::Supervisor;
 use north_runtime::{Owner, Store};
-use raep_server::OperationRegistry;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;

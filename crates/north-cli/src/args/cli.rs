@@ -32,6 +32,9 @@ pub(super) struct CommonArgs {
     /// RAEP agent identifier for a new session
     #[arg(long, global = true)]
     pub(super) agent: Option<String>,
+    /// Create a service session without an agent or inference
+    #[arg(long, global = true)]
+    pub(super) service: bool,
     /// Attachment access when reattaching: `controller`, `observe` or `replace:<attachment-id>`
     #[arg(long, global = true)]
     pub(super) access: Option<String>,
