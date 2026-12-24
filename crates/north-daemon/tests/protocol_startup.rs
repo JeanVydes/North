@@ -176,7 +176,7 @@ async fn service_session_round_trip(
         .await?;
     let Frame::Response(discovery) = client.receive().await?.ok_or("missing discovery")?.frame
     else {
-        return Err("not a response".into());
+        return Err("not a response: discovery".into());
     };
     assert_eq!(discovery.header.metadata.request, discovery_id);
     let Response::Discovery(catalog) = discovery.message else {
@@ -198,7 +198,7 @@ async fn service_session_round_trip(
         ))
         .await?;
     let Frame::Response(attach) = client.receive().await?.ok_or("missing attach")?.frame else {
-        return Err("not a response".into());
+        return Err("not a response: service-attach".into());
     };
     assert_eq!(attach.header.metadata.request, attach_id);
     let Response::Attached(binding) = attach.message else {
@@ -210,12 +210,25 @@ async fn service_session_round_trip(
             0,
             (),
             Request::Detach(DetachRequest {
-                attachment: binding.attachment,
+                attachment: binding.attachment.clone(),
             }),
         ))
         .await?;
-    let Frame::Response(detached) = client.receive().await?.ok_or("missing detach")?.frame else {
-        return Err("not a response".into());
+    // The removed binding's WebSocket reader can finish before the Detach
+    // reply. Its independent interruption notice neither answers the request
+    // nor changes the result (same ordering documented in raep-net's
+    // scoped_create witness).
+    let mut frame = client.receive().await?.ok_or("missing detach")?.frame;
+    if let Frame::Control(Envelope {
+        message: Control::DeliveryInterrupted(notice),
+        ..
+    }) = &frame
+        && notice.attachment == binding.attachment
+    {
+        frame = client.receive().await?.ok_or("missing detach")?.frame;
+    }
+    let Frame::Response(detached) = frame else {
+        return Err(format!("not a response: service-detach: {frame:?}").into());
     };
     assert_eq!(detached.header.metadata.request, detach);
     assert!(matches!(detached.message, Response::Detached(_)));
@@ -241,7 +254,7 @@ async fn service_session_round_trip(
         ))
         .await?;
     let Frame::Response(attach) = client.receive().await?.ok_or("missing attach")?.frame else {
-        return Err("not a response".into());
+        return Err("not a response: extension-attach".into());
     };
     assert_eq!(attach.header.metadata.request, attach_id);
     let Response::Attached(binding) = attach.message else {
@@ -259,7 +272,7 @@ async fn service_session_round_trip(
         ))
         .await?;
     let Frame::Response(closed) = client.receive().await?.ok_or("missing close")?.frame else {
-        return Err("not a response".into());
+        return Err("not a response: extension-close".into());
     };
     assert_eq!(closed.header.metadata.request, close);
     assert!(matches!(closed.message, Response::Closed(_)));
