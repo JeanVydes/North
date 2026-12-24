@@ -159,6 +159,50 @@ pub(super) fn declaration_bytes(spec: &ToolSpec, limit: usize) -> usize {
     total.saturating_add(declaration)
 }
 
+#[allow(
+    clippy::disallowed_types,
+    reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
+)]
+fn depth_exceeded(value: &serde_json::Value, depth: u8) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    match value {
+        serde_json::Value::Array(items) => items
+            .iter()
+            .any(|i| depth_exceeded(i, depth.saturating_add(1))),
+        serde_json::Value::Object(fields) => fields
+            .values()
+            .any(|i| depth_exceeded(i, depth.saturating_add(1))),
+        _ => false,
+    }
+}
+
+struct LimitedCounter {
+    remaining: usize,
+    written: usize,
+}
+
+impl std::io::Write for LimitedCounter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > self.remaining {
+            self.written = self.written.saturating_add(buf.len());
+            self.remaining = 0;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "budget exceeded",
+            ));
+        }
+        self.remaining = self.remaining.saturating_sub(buf.len());
+        self.written = self.written.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Serialized JSON byte count of one value, measured without allocating the
 /// serialized form. Stops counting once `limit` is exceeded. This bounds
 /// retained/declaration budget input, not a transport-frame guarantee.
@@ -167,48 +211,10 @@ pub(super) fn declaration_bytes(spec: &ToolSpec, limit: usize) -> usize {
     reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
 )]
 fn json_cost(value: &serde_json::Value, depth: u8, limit: usize) -> usize {
-    if depth > 64 {
-        return usize::MAX;
-    }
-    struct Limited {
-        remaining: usize,
-        written: usize,
-    }
-    impl std::io::Write for Limited {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            if buf.len() > self.remaining {
-                self.written = self.written.saturating_add(buf.len());
-                self.remaining = 0;
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::WriteZero,
-                    "budget exceeded",
-                ));
-            }
-            self.remaining -= buf.len();
-            self.written += buf.len();
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    // Depth guard is applied structurally before serialization.
-    fn depth_exceeded(value: &serde_json::Value, depth: u8) -> bool {
-        if depth > 64 {
-            return true;
-        }
-        match value {
-            serde_json::Value::Array(items) => items.iter().any(|i| depth_exceeded(i, depth + 1)),
-            serde_json::Value::Object(fields) => {
-                fields.values().any(|i| depth_exceeded(i, depth + 1))
-            }
-            _ => false,
-        }
-    }
     if depth_exceeded(value, depth) {
         return usize::MAX;
     }
-    let mut out = Limited {
+    let mut out = LimitedCounter {
         remaining: limit,
         written: 0,
     };
