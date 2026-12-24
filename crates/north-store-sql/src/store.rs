@@ -44,6 +44,10 @@ impl Store for RelationalStore {
         session::session_kind(&self.db, owner, id).await
     }
 
+    async fn session_agent(&self, owner: &Owner, id: &SessionId) -> ResultOf<Option<String>> {
+        session::session_agent(&self.db, owner, id).await
+    }
+
     async fn close(&self, owner: &Owner, id: &SessionId) -> ResultOf<()> {
         session::close(&self.db, self.epoch.as_ref(), owner, id).await
     }

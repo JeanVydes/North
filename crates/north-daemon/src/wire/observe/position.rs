@@ -44,7 +44,14 @@ impl Position {
                 };
                 let mut reasoning = BTreeMap::new();
                 for pair in encoded.split(',') {
-                    let (digits, code) = pair.split_at(pair.len().saturating_sub(1));
+                    let split = pair
+                        .len()
+                        .checked_sub(1)
+                        .ok_or(RuntimeError::InvalidIdentifier)?;
+                    if !pair.is_char_boundary(split) {
+                        return Err(RuntimeError::InvalidIdentifier);
+                    }
+                    let (digits, code) = pair.split_at(split);
                     let visibility = match code {
                         "F" => norte_core::ReasoningVisibility::Full,
                         "S" => norte_core::ReasoningVisibility::Summary,

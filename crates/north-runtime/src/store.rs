@@ -109,6 +109,22 @@ pub trait Store {
         std::future::ready(Err(StoreError::Unsupported))
     }
 
+    /// Returns the concrete agent id bound to an open owned agent session.
+    ///
+    /// Foreign, missing, closed and non-agent sessions return `None`. A
+    /// backend that does not persist session kinds returns
+    /// [`StoreError::Unsupported`].
+    ///
+    /// # Errors
+    /// Reports storage unavailability or corruption, not false absence.
+    fn session_agent(
+        &self,
+        _owner: &Owner,
+        _session: &SessionId,
+    ) -> impl Future<Output = Stored<Option<String>, Self::Error>> + Send {
+        std::future::ready(Err(StoreError::Unsupported))
+    }
+
     /// Close an owned session idempotently.
     ///
     /// # Errors

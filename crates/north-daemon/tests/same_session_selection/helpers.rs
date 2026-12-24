@@ -137,11 +137,8 @@ pub(super) async fn submit_and_collect(
     loop {
         let processed = client.receive().await?.ok_or("eof")?;
         let frame = processed.frame.clone();
-        if matches!(processed.delivery, raep_client::Delivery::Deliver { .. })
-            && matches!(&frame, Frame::Event(_))
-        {
-            client.confirm_processed(&processed)?;
-        }
+        let delivered_event = matches!(processed.delivery, raep_client::Delivery::Deliver { .. })
+            && matches!(&frame, Frame::Event(_));
         if let Frame::Response(r) = frame {
             assert_eq!(corr, r.header.metadata.request);
             match r.message {
@@ -153,23 +150,34 @@ pub(super) async fn submit_and_collect(
                 other => return Err(format!("unexpected: {other:?}").into()),
             }
         }
+        // Confirm delivered events after inspection; this consumes progress
+        // observations that are irrelevant to this witness without falsifying
+        // delivery semantics.
+        if delivered_event {
+            client.confirm_processed(&processed)?;
+        }
     }
     let execution = execution.ok_or("no execution")?;
     loop {
         let processed = client.receive().await?.ok_or("eof")?;
         let frame = processed.frame.clone();
-        if matches!(processed.delivery, raep_client::Delivery::Deliver { .. })
-            && matches!(&frame, Frame::Event(_))
-        {
-            client.confirm_processed(&processed)?;
-        }
-        if let Frame::Event(ev) = frame
-            && let Event::Execution(payload) = ev.message
+        let delivered_event = matches!(processed.delivery, raep_client::Delivery::Deliver { .. })
+            && matches!(&frame, Frame::Event(_));
+        let settled = if let Frame::Event(ev) = &frame
+            && let Event::Execution(payload) = &ev.message
             && payload.execution_id == execution
             && let raep_types::ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
                 outcome,
-            }) = payload.observation
+            }) = &payload.observation
         {
+            Some(outcome.clone())
+        } else {
+            None
+        };
+        if delivered_event {
+            client.confirm_processed(&processed)?;
+        }
+        if let Some(outcome) = settled {
             return match outcome {
                 ExecutionOutcome::Completed { .. } => Ok(outcome),
                 other => Err(format!("unexpected outcome: {other:?}").into()),

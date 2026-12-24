@@ -27,9 +27,9 @@ pub(super) trait ReleaseWriter: Send + Sync {
 ///
 /// It represents actual acquired ownership, is not clonable and holds no
 /// public backend handle. Explicit release returns the backend's result.
-/// Dropping an unreleased handle still invokes the same backend release path
-/// as a safety net, so no ownership path can retain the writer indefinitely;
-/// the error of that implicit release cannot be reported to a caller.
+/// Dropping an unreleased handle still attempts the same backend release
+/// path as a safety net; a failure there is reported to stderr because Drop
+/// cannot return it to the caller.
 pub struct ConversationWriter {
     pub(super) owner: Arc<StoreIdentity>,
     pub(super) writer: Option<Box<dyn Any + Send>>,

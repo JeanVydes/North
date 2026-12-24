@@ -98,6 +98,22 @@ impl Store for Memory {
                 .and_then(|entry| SessionKind::from_bound(&entry.fingerprint)))
         })
     }
+
+    fn session_agent(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+    ) -> impl std::future::Future<Output = ResultOf<Option<String>>> + Send {
+        on_poll(move || {
+            Ok(lock(&self.state)?
+                .sessions
+                .iter()
+                .find(|entry| &entry.owner == owner && &entry.id == session && entry.open)
+                .and_then(|entry| {
+                    SessionKind::agent_from_bound(&entry.fingerprint).map(str::to_owned)
+                }))
+        })
+    }
     fn close(
         &self,
         owner: &Owner,

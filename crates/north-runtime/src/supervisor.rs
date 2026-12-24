@@ -195,6 +195,23 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             .map_err(store_error)
     }
 
+    /// Reads the concrete agent id bound to an open owned agent session.
+    ///
+    /// # Errors
+    /// Reports a scope, unsupported-kind or persistence failure, not false absence.
+    pub async fn session_agent(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+    ) -> Supervised<Option<String>, S::Error> {
+        self.shared.authorize(owner)?;
+        self.shared
+            .store
+            .session_agent(owner, session)
+            .await
+            .map_err(store_error)
+    }
+
     /// Close an owned session without modifying unrelated work.
     ///
     /// # Errors

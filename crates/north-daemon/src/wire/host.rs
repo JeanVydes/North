@@ -138,7 +138,7 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async move {
             let _operation = self.enter(ctx.principal())?;
-            let kind = match target {
+            let (kind, agent_id) = match target {
                 NorthSessionTarget::Agent(agent) => {
                     if self.agents.get(agent).is_none()
                         || ctx.key().resource()
@@ -146,19 +146,19 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
                     {
                         return Err(RuntimeError::NotFound);
                     }
-                    SessionKind::Agent
+                    (SessionKind::Agent, Some(agent.clone()))
                 }
                 NorthSessionTarget::Service => {
                     if ctx.key().resource() != &ResourceRef::Server {
                         return Err(RuntimeError::NotFound);
                     }
-                    SessionKind::Service
+                    (SessionKind::Service, None)
                 }
                 NorthSessionTarget::Extension(extension) => {
                     if ctx.key().resource() != &ResourceRef::Extension(extension.clone()) {
                         return Err(RuntimeError::NotFound);
                     }
-                    SessionKind::Extension
+                    (SessionKind::Extension, None)
                 }
             };
             // Creating any session is independent of the stock text service's
@@ -166,9 +166,11 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
             // actually selects an inference binding, and it is bound into the
             // Submit request identity there.
             let (key, fingerprint) = identity(ctx, None)?;
-            let fingerprint = kind
-                .bind(&fingerprint)
-                .map_err(|_| RuntimeError::InvalidIdentifier)?;
+            let fingerprint = match agent_id {
+                Some(agent) => SessionKind::bind_agent(agent.as_str(), &fingerprint),
+                None => kind.bind(&fingerprint),
+            }
+            .map_err(|_| RuntimeError::InvalidIdentifier)?;
             let proposed = session_id(&SessionId::generate())?;
             let id = self
                 .supervisor

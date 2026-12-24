@@ -102,10 +102,9 @@ impl AnyFunction for CapturedFunction {
         if !self.access.permits_execution() {
             return Err(Error::InvalidInput("tool access denied".to_owned()));
         }
-        let result = self.inner.execute(context, arguments).await;
-        if !self.access.permits_execution() {
-            return Err(Error::InvalidInput("tool access denied".to_owned()));
-        }
-        result
+        // A post-execution revocation cannot undo a committed effect and must
+        // not falsify its outcome. Disclosure of the produced result is governed
+        // separately by `permits_disclosure` at the Agent Loop boundary.
+        self.inner.execute(context, arguments).await
     }
 }
