@@ -1,5 +1,6 @@
 //! Authorized session metadata lookup for operation extensions.
 use async_trait::async_trait;
+use north_extension_api::ServiceContract;
 use raep_types::{Principal, SessionId};
 
 use crate::RuntimeError;
@@ -19,4 +20,14 @@ pub trait SessionBinding: Send + Sync {
         principal: &Principal,
         session: &SessionId,
     ) -> Result<Option<String>, RuntimeError>;
+}
+
+/// Host service identity for [`SessionBinding`].
+pub struct SessionBindingContract;
+
+impl ServiceContract for SessionBindingContract {
+    type Service = dyn SessionBinding;
+
+    const ID: &'static str = "north.session.binding";
+    const VERSION: &'static str = "0.1.0";
 }
