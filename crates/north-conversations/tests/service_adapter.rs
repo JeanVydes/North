@@ -10,7 +10,10 @@ use north_conversations::{
     AppendMessages, ConversationId, ConversationName, ConversationStore, CreateConversation,
     ItemId, MessageProvenance, NewMessage, OperationId, StoreError, service::adapter::StoreAdapter,
 };
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, atomic::Ordering},
+    time::Duration,
+};
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -78,5 +81,18 @@ fn writer_handles_are_bound_to_the_issuing_adapter() -> Check {
         Err(StoreError::InvalidWriter)
     ));
     assert!(second.get(id, &wait())?.is_none());
+    Ok(())
+}
+
+#[test]
+fn adapter_delegates_optional_store_methods() -> Check {
+    let (fake, calls) = FakeStore::probe(Some(7));
+    let adapted = StoreAdapter::new(fake);
+    assert_eq!(adapted.max_segment_records(), Some(7));
+    let conversation = ConversationId::generate();
+    let item = ItemId::generate();
+    let resolved = adapted.find_item(conversation, item, &wait())?;
+    assert!(resolved.is_none());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     Ok(())
 }

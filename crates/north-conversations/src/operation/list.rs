@@ -1,18 +1,16 @@
 //! `north.conversations.list`: bounded ordered listing of conversations.
 
-use super::{Store, check_context, page_limit, store_error, wait};
+use super::{Store, blocking_failure, check_context, page_limit, store_error, wait};
 use crate::{ConversationId, ConversationListing, ConversationQuery};
 use north_conversations_contract::{
     ConversationWire, LIST_NAME, LIST_VERSION, ListConversationsInput, ListConversationsOutput,
     list_input_schema, list_output_schema,
 };
 use north_operation_api::{
-    CapabilitySet, Idempotency, InvocationContext, InvocationMode, InvocationOutcome, NorthDomain,
-    OperationContractId, OperationDescriptor, OperationHandler, OperationSpec, ResourceKind,
-    ResourceRef, RuntimeFuture, Scope, SideEffect,
+    Idempotency, InvocationContext, InvocationOutcome, NorthDomain, OperationContractId,
+    OperationDescriptor, OperationHandler, OperationSpec, ResourceRef, RuntimeFuture, SideEffect,
 };
-use std::str::FromStr;
-use std::sync::Arc;
+use std::{str::FromStr, sync::Arc};
 
 pub(super) struct ListOperation {
     pub(super) store: Arc<Store>,
@@ -24,23 +22,16 @@ impl OperationSpec<NorthDomain> for ListOperation {
     type Output = ListConversationsOutput;
 
     fn descriptor(&self) -> OperationDescriptor {
-        OperationDescriptor {
+        super::declaration(super::Declaration {
             id: self.id.clone(),
             title: format!("List persisted conversations ({LIST_NAME} {LIST_VERSION})"),
-            description: Some(
-                "Lists conversations in identity order with bounded pagination. \
-                 Unavailable entries are isolated without disclosing their issue."
-                    .to_owned(),
-            ),
-            input_schema: list_input_schema().into(),
-            output_schema: list_output_schema().into(),
-            scope: Scope::Extension(self.id.name.clone()),
-            resources: vec![ResourceKind::Session],
-            requires: CapabilitySet::new(),
+            description: "Lists conversations in identity order with bounded pagination.                  Unavailable entries are isolated without disclosing their issue."
+                .to_owned(),
+            input_schema: list_input_schema(),
+            output_schema: list_output_schema(),
             side_effect: SideEffect::ReadOnly,
-            mode: InvocationMode::Immediate,
             idempotency: Idempotency::Natural,
-        }
+        })
     }
 }
 
@@ -64,13 +55,10 @@ impl OperationHandler<NorthDomain> for ListOperation {
                 limit: page_limit(input.limit)?,
             };
             let store = Arc::clone(&self.store);
-            let wait = wait();
-            let page = tokio::task::spawn_blocking(move || store.list(query, &wait))
+            let waiter = wait(None);
+            let page = tokio::task::spawn_blocking(move || store.list(query, &waiter))
                 .await
-                .map_err(|_| north_operation_api::RuntimeError::Failed {
-                    message: "conversation storage task failed".to_owned(),
-                    retryable: false,
-                })?
+                .map_err(|_| blocking_failure())?
                 .map_err(|error| store_error(&error))?;
             let conversations = page
                 .entries

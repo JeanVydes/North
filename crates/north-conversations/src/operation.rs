@@ -1,25 +1,43 @@
-//! Generic RAEP operations for conversation management:
-//! - `north.conversations.create` (`Mutating`): create an empty conversation.
-//! - `north.conversations.list` (`ReadOnly`): list conversations in order.
-//! - `north.conversations.read` (`ReadOnly`): read a bounded entry page.
+//! Standard RAEP operations for conversation management.
+//!
+//! All operations are owned by this domain crate and are independent of the
+//! backend that implements [`ConversationStore`]. A backend such as the
+//! JSONL extension only registers the domain's standard operation source:
+//!
+//! - `north.conversations.create` (mutating)
+//! - `north.conversations.list` (read-only)
+//! - `north.conversations.get` (read-only)
+//! - `north.conversations.read` (read-only, snapshot-consistent, native messages)
+//! - `north.conversations.resolve` (read-only)
+//! - `north.conversations.rename` (mutating)
+//! - `north.conversations.fork` (mutating)
+//! - `north.conversations.revert` (mutating)
+//! - `north.conversations.delete` (mutating)
 
+mod convert;
 mod create;
+mod delete;
+mod fork;
+mod get;
 mod list;
-mod project;
 mod read;
+mod rename;
+mod resolve;
+mod revert;
 
 use crate::{ConversationStore, ConversationWriter, PageLimit, StoreError, Wait};
 use north_conversations_contract::{
-    CREATE_NAME, CREATE_VERSION, DEFAULT_LIMIT, LIST_NAME, LIST_VERSION, MAX_LIMIT, READ_NAME,
-    READ_VERSION,
+    CREATE_NAME, CREATE_VERSION, DEFAULT_LIMIT, DELETE_NAME, DELETE_VERSION, FORK_NAME,
+    FORK_VERSION, GET_NAME, GET_VERSION, LIST_NAME, LIST_VERSION, MAX_LIMIT, READ_NAME,
+    READ_VERSION, RENAME_NAME, RENAME_VERSION, RESOLVE_NAME, RESOLVE_VERSION, REVERT_NAME,
+    REVERT_VERSION,
 };
 use north_operation_api::{
     ContractVersion, ExtensionName, InvocationContext, InvocationView, OperationContractId,
     OperationError, OperationRegistrar, OperationSource, ResourceRef, RuntimeError, ScopeCheck,
 };
-use std::sync::Arc;
-use std::time::Duration;
-use uuid::Uuid;
+use std::{sync::Arc, time::Duration};
+use tokio_util::sync::CancellationToken;
 
 /// Shared store handle consumed by the conversation operations.
 pub(crate) type Store = dyn ConversationStore<Writer = ConversationWriter>;
@@ -33,9 +51,30 @@ fn op_id(name: &str, version: &str) -> Result<OperationContractId, OperationErro
     })
 }
 
-/// Bounded wait used by every blocking conversation operation.
-pub(crate) fn wait() -> Wait {
-    Wait::new(Duration::from_secs(WAIT_SECONDS))
+/// Bounded wait used by blocking operations. When the supervisor provides a
+/// cancellation token, waiting for locks observes it; already-started
+/// physical work is never abandoned (the supervisor settles it).
+pub(crate) fn wait(cancellation: Option<&CancellationToken>) -> Wait {
+    match cancellation {
+        Some(token) => Wait::with_cancellation(Duration::from_secs(WAIT_SECONDS), token.clone()),
+        None => Wait::new(Duration::from_secs(WAIT_SECONDS)),
+    }
+}
+
+/// Error returned when a blocking storage task cannot be joined.
+pub(crate) fn blocking_failure() -> RuntimeError {
+    RuntimeError::Failed {
+        message: "conversation storage task failed".to_owned(),
+        retryable: false,
+    }
+}
+
+/// Error returned when a cancelled operation is observed before starting.
+pub(crate) fn cancelled_failure() -> RuntimeError {
+    RuntimeError::Failed {
+        message: "conversation operation was cancelled".to_owned(),
+        retryable: false,
+    }
 }
 
 /// Validates that a supervised invocation targets a session.
@@ -60,12 +99,17 @@ pub(crate) fn check_context(context: &InvocationContext) -> Result<(), RuntimeEr
 pub(crate) fn store_error(error: &StoreError) -> RuntimeError {
     match error {
         StoreError::InvalidInput(_) => RuntimeError::InvalidIdentifier,
-        StoreError::NotFound { .. } | StoreError::SnapshotUnavailable => RuntimeError::NotFound,
+        StoreError::NotFound { .. }
+        | StoreError::SnapshotUnavailable
+        | StoreError::InvalidWriter => RuntimeError::NotFound,
         StoreError::AlreadyExists { .. } => RuntimeError::Conflict {
             reason: "conversation already exists".to_owned(),
         },
         StoreError::RetiredConversation { .. } => RuntimeError::Conflict {
             reason: "conversation was retired".to_owned(),
+        },
+        StoreError::RevisionConflict { .. } => RuntimeError::Conflict {
+            reason: "content revision conflict".to_owned(),
         },
         StoreError::OperationConflict { .. } => RuntimeError::Conflict {
             reason: "conversation operation conflict".to_owned(),
@@ -100,114 +144,147 @@ pub(crate) fn page_limit(requested: Option<usize>) -> Result<PageLimit, RuntimeE
     PageLimit::new(size).map_err(|error| store_error(&error))
 }
 
-/// Derives a version-7 UUID deterministically from a domain label and seed.
-pub(crate) fn derive_uuid(domain: &[u8], seed: &str) -> Uuid {
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
-    hash.update(domain);
-    hash.update(b"\0");
-    hash.update(seed.as_bytes());
-    let digest = hash.finalize();
-    let mut bytes = [0_u8; 16];
-    if let Some(head) = digest.get(..16) {
-        for (target, source) in bytes.iter_mut().zip(head) {
-            *target = *source;
-        }
-    }
-    for (index, byte) in bytes.iter_mut().enumerate() {
-        match index {
-            6 => *byte = (*byte & 0x0f) | 0x70,
-            8 => *byte = (*byte & 0x3f) | 0x80,
-            _ => {}
-        }
-    }
-    Uuid::from_bytes(bytes)
+/// Exact standard contracts owned by this source.
+fn standard_contracts() -> Result<Vec<OperationContractId>, OperationError> {
+    [
+        (CREATE_NAME, CREATE_VERSION),
+        (LIST_NAME, LIST_VERSION),
+        (GET_NAME, GET_VERSION),
+        (READ_NAME, READ_VERSION),
+        (RESOLVE_NAME, RESOLVE_VERSION),
+        (RENAME_NAME, RENAME_VERSION),
+        (FORK_NAME, FORK_VERSION),
+        (REVERT_NAME, REVERT_VERSION),
+        (DELETE_NAME, DELETE_VERSION),
+    ]
+    .into_iter()
+    .map(|(name, version)| op_id(name, version))
+    .collect()
 }
 
-#[derive(Clone, Copy)]
-enum OperationKind {
-    Create,
-    List,
-    Read,
-}
-
-/// Generic [`OperationSource`] exposing conversation creation, listing and read.
+/// Standard [`OperationSource`] exposing the complete conversation
+/// contract for one backend-independent store.
+///
+/// # Authority
+///
+/// The stock North daemon has exactly one authenticated principal and one
+/// owner scope (`Principal` + `Owner` in `north-daemon`), and stored
+/// conversations are owner-global, deliberately not scoped to a RAEP
+/// session (conversation and session are separate concepts). Under that
+/// single-owner model, an attached controller session for that principal
+/// plus the exact operation contract is the complete authority over the
+/// owner's conversations; there is no per-conversation ACL to check. A
+/// future multi-tenant or multi-user host must introduce domain resource
+/// authorization for conversations before admission rather than inferring
+/// conversation ownership from RAEP session identity.
 pub struct ConversationOperationSource {
     store: Arc<Store>,
-    kind: OperationKind,
-    id: OperationContractId,
+    contracts: Vec<OperationContractId>,
 }
 
 impl ConversationOperationSource {
-    /// Builds the `north.conversations.create` operation source.
+    /// Builds the standard source registering every conversation operation.
     ///
     /// # Errors
-    /// Returns [`OperationError`] if the contract identifier is invalid.
-    pub fn create_source(store: Arc<Store>) -> Result<Arc<dyn OperationSource>, OperationError> {
-        source(store, OperationKind::Create, CREATE_NAME, CREATE_VERSION)
+    /// Returns [`OperationError`] if any canonical contract identifier is
+    /// invalid.
+    pub fn standard(store: Arc<Store>) -> Result<Arc<dyn OperationSource>, OperationError> {
+        Ok(Arc::new(ConversationOperationSource {
+            store,
+            contracts: standard_contracts()?,
+        }))
     }
-
-    /// Builds the `north.conversations.list` operation source.
-    ///
-    /// # Errors
-    /// Returns [`OperationError`] if the contract identifier is invalid.
-    pub fn list_source(store: Arc<Store>) -> Result<Arc<dyn OperationSource>, OperationError> {
-        source(store, OperationKind::List, LIST_NAME, LIST_VERSION)
-    }
-
-    /// Builds the `north.conversations.read` operation source.
-    ///
-    /// # Errors
-    /// Returns [`OperationError`] if the contract identifier is invalid.
-    pub fn read_source(store: Arc<Store>) -> Result<Arc<dyn OperationSource>, OperationError> {
-        source(store, OperationKind::Read, READ_NAME, READ_VERSION)
-    }
-}
-
-fn source(
-    store: Arc<Store>,
-    kind: OperationKind,
-    name: &str,
-    version: &str,
-) -> Result<Arc<dyn OperationSource>, OperationError> {
-    Ok(Arc::new(ConversationOperationSource {
-        store,
-        kind,
-        id: op_id(name, version)?,
-    }))
 }
 
 impl OperationSource for ConversationOperationSource {
     fn register(&self, registrar: &mut OperationRegistrar<'_>) -> Result<(), OperationError> {
-        match self.kind {
-            OperationKind::Create => registrar.register_supervised(create::CreateOperation {
-                store: Arc::clone(&self.store),
-                id: self.id.clone(),
-            }),
-            OperationKind::List => registrar.register_read_only(list::ListOperation {
-                store: Arc::clone(&self.store),
-                id: self.id.clone(),
-            }),
-            OperationKind::Read => registrar.register_read_only(read::ReadOperation {
-                store: Arc::clone(&self.store),
-                id: self.id.clone(),
-            }),
-        }
+        let id = |index: usize| -> Result<OperationContractId, OperationError> {
+            self.contracts
+                .get(index)
+                .cloned()
+                .ok_or(OperationError::Unavailable)
+        };
+        registrar.register_supervised(create::CreateOperation {
+            store: Arc::clone(&self.store),
+            id: id(0)?,
+        })?;
+        registrar.register_read_only(list::ListOperation {
+            store: Arc::clone(&self.store),
+            id: id(1)?,
+        })?;
+        registrar.register_read_only(get::GetOperation {
+            store: Arc::clone(&self.store),
+            id: id(2)?,
+        })?;
+        registrar.register_read_only(read::ReadOperation {
+            store: Arc::clone(&self.store),
+            id: id(3)?,
+        })?;
+        registrar.register_read_only(resolve::ResolveOperation {
+            store: Arc::clone(&self.store),
+            id: id(4)?,
+        })?;
+        registrar.register_supervised(rename::RenameOperation {
+            store: Arc::clone(&self.store),
+            id: id(5)?,
+        })?;
+        registrar.register_supervised(fork::ForkOperation {
+            store: Arc::clone(&self.store),
+            id: id(6)?,
+        })?;
+        registrar.register_supervised(revert::RevertOperation {
+            store: Arc::clone(&self.store),
+            id: id(7)?,
+        })?;
+        registrar.register_supervised(delete::DeleteOperation {
+            store: Arc::clone(&self.store),
+            id: id(8)?,
+        })
     }
 
     fn authorize(&self, check: &ScopeCheck) -> bool {
-        check.operation.as_ref() == Some(&self.id)
-            && match (&check.scope, &check.resource) {
-                (
-                    north_operation_api::Scope::Standard(
-                        north_operation_api::StandardScope::Discover,
-                    ),
-                    ResourceRef::Server,
-                ) => true,
-                (north_operation_api::Scope::Extension(name), ResourceRef::Session(_)) => {
-                    name == &self.id.name
-                }
-                _ => false,
+        let Some(contract) = &check.operation else {
+            return false;
+        };
+        if !self.contracts.contains(contract) {
+            return false;
+        }
+        match (&check.scope, &check.resource) {
+            (
+                north_operation_api::Scope::Standard(north_operation_api::StandardScope::Discover),
+                ResourceRef::Server,
+            ) => true,
+            (north_operation_api::Scope::Extension(name), ResourceRef::Session(_)) => {
+                name == &contract.name
             }
+            _ => false,
+        }
+    }
+}
+
+/// Common descriptor fields of one standard conversation operation.
+pub(crate) struct Declaration {
+    pub(crate) id: OperationContractId,
+    pub(crate) title: String,
+    pub(crate) description: String,
+    pub(crate) input_schema: schemars::Schema,
+    pub(crate) output_schema: schemars::Schema,
+    pub(crate) side_effect: north_operation_api::SideEffect,
+    pub(crate) idempotency: north_operation_api::Idempotency,
+}
+
+pub(crate) fn declaration(declaration: Declaration) -> north_operation_api::OperationDescriptor {
+    north_operation_api::OperationDescriptor {
+        id: declaration.id.clone(),
+        title: declaration.title,
+        description: Some(declaration.description),
+        input_schema: declaration.input_schema.into(),
+        output_schema: declaration.output_schema.into(),
+        scope: north_operation_api::Scope::Extension(declaration.id.name),
+        resources: vec![north_operation_api::ResourceKind::Session],
+        requires: north_operation_api::CapabilitySet::new(),
+        side_effect: declaration.side_effect,
+        mode: north_operation_api::InvocationMode::Immediate,
+        idempotency: declaration.idempotency,
     }
 }

@@ -2,8 +2,11 @@
 //! carrier, served by an in-memory test backend through the standard
 //! adapter. The wire contract is the North standard; the backend is an
 //! interchangeable test fixture, never part of the contract.
-
 #![cfg(target_os = "linux")]
+#![allow(
+    clippy::disallowed_types,
+    reason = "wire test compares the canonical JSON arguments produced by the model"
+)]
 
 mod common;
 
@@ -14,13 +17,20 @@ use norte_core::{
 };
 use north_conversations::{
     ConversationId, ConversationName, ConversationOperationSource, ConversationStore,
-    ConversationWriter, CreateConversation, ItemId, MessageProvenance, NewMessage, OperationId,
-    Wait, service::adapter::StoreAdapter,
+    ConversationWriter, CreateConversation, ItemId, MessageEvidence, MessageProvenance, NewMessage,
+    OperationId, Wait, service::adapter::StoreAdapter,
+};
+use north_conversations_contract::{
+    CreateConversationInput, DeleteConversationInput, DeleteConversationOutput,
+    ForkConversationInput, ForkConversationOutput, GetConversationInput, GetConversationOutput,
+    ListConversationsInput, ListConversationsOutput, MessageBoundaryWire, ReadConversationInput,
+    ReadConversationOutput, RenameConversationInput, RenameConversationOutput,
+    ResolveConversationInput, ResolveConversationOutput, RevertConversationInput,
+    RevertConversationOutput,
 };
 use north_daemon::{RuntimeSettings, run};
-use north_domain::Domain;
 use north_domain::{
-    AttachAccess, AttachRequest, Attachment, DiscoverRequest, Envelope, Frame, FrameId,
+    AttachAccess, AttachRequest, Attachment, DiscoverRequest, Domain, Envelope, Frame, FrameId,
     InvocationId, InvocationOutcome, InvokeRequest, Negotiate, NorthDomain, NorthSessionTarget,
     OperationContractId, OperationDescriptor, Request, ResourceRef, Response, SessionTarget,
 };
@@ -32,12 +42,24 @@ use north_runtime::{Owner, PrincipalId, ScopeId};
 use raep_client::Client;
 use raep_net::{Endpoint, NetworkCarrier};
 use raep_ports::BoxFuture;
+use serde::{Serialize, de::DeserializeOwned};
 use std::{any::Any, net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const TOKEN: &str = "loopback-test-conversation-operations-0001";
+const OPS: [&str; 9] = [
+    "north.conversations.create",
+    "north.conversations.list",
+    "north.conversations.get",
+    "north.conversations.read",
+    "north.conversations.resolve",
+    "north.conversations.rename",
+    "north.conversations.fork",
+    "north.conversations.revert",
+    "north.conversations.delete",
+];
 
 struct Idle(ModelRef, GenerationCapabilities);
 
@@ -82,17 +104,11 @@ fn contract(name: &str) -> Check<OperationContractId> {
 fn registry(
     store: Arc<dyn ConversationStore<Writer = ConversationWriter>>,
 ) -> Check<OperationRegistry> {
-    let mut registry = OperationRegistry::new(3, 16_384, 16_384);
-    let registrar =
+    let mut registry = OperationRegistry::new(9, 16_384, 16_384);
+    let mut registrar =
         OperationRegistrar::new(&mut registry, Behavior::new(Arc::new(DirectAdmission)));
-    let mut registrar = registrar;
-    for source in [
-        ConversationOperationSource::create_source(Arc::clone(&store))?,
-        ConversationOperationSource::list_source(Arc::clone(&store))?,
-        ConversationOperationSource::read_source(store)?,
-    ] {
-        source.register(&mut registrar)?;
-    }
+    let source = ConversationOperationSource::standard(store)?;
+    source.register(&mut registrar)?;
     if registrar.failed() {
         return Err("conversation operation registration failed".into());
     }
@@ -102,12 +118,7 @@ fn registry(
 fn permits(check: &ScopeCheck) -> bool {
     match (&check.scope, &check.resource) {
         (Scope::Standard(StandardScope::Discover), ResourceRef::Server) => true,
-        (Scope::Extension(name), ResourceRef::Session(_)) => [
-            "north.conversations.create",
-            "north.conversations.list",
-            "north.conversations.read",
-        ]
-        .contains(&name.as_str()),
+        (Scope::Extension(name), ResourceRef::Session(_)) => OPS.contains(&name.as_str()),
         _ => false,
     }
 }
@@ -126,7 +137,7 @@ async fn exchange(
     Ok(response.message)
 }
 
-#[derive(serde::Serialize)]
+#[derive(Serialize)]
 struct Call<'a, I> {
     attachment: &'a north_domain::AttachmentId,
     invocation: InvocationId,
@@ -135,20 +146,7 @@ struct Call<'a, I> {
     input: I,
 }
 
-#[derive(serde::Serialize)]
-struct CreateInput<'a> {
-    name: &'a str,
-}
-
-#[derive(serde::Serialize)]
-struct ReadInput<'a> {
-    conversation: &'a str,
-}
-
-#[derive(serde::Serialize)]
-struct EmptyInput {}
-
-async fn invoke<I: serde::Serialize>(
+async fn invoke_raw<I: Serialize>(
     client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     binding: &Attachment,
     contract: &OperationContractId,
@@ -165,8 +163,23 @@ async fn invoke<I: serde::Serialize>(
     exchange(client, Request::Invoke(request)).await
 }
 
-fn unexpected() -> Box<dyn std::error::Error> {
-    "expected returned invocation".into()
+async fn invoke<O: DeserializeOwned, I: Serialize>(
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
+    binding: &Attachment,
+    contract: &OperationContractId,
+    input: I,
+) -> Check<O> {
+    let response = invoke_raw(client, binding, contract, input).await?;
+    let Response::Invoked(InvocationOutcome::Returned(value)) = response else {
+        return Err(format!(
+            "expected returned invocation for {}: {}",
+            contract.name,
+            serde_json::to_string(&response)?
+        )
+        .into());
+    };
+    let bytes = serde_json::to_vec(&value)?;
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 fn seeded_store() -> Check<(
@@ -174,19 +187,33 @@ fn seeded_store() -> Check<(
     ConversationId,
 )> {
     let store = Arc::new(StoreAdapter::new(FakeStore::new()));
-    let service: Arc<dyn ConversationStore<Writer = ConversationWriter>> = store.clone();
+    let service: Arc<dyn ConversationStore<Writer = ConversationWriter>> = store;
     let id = ConversationId::generate();
     service.create(
         CreateConversation {
             id,
             operation_id: OperationId::generate(),
             name: ConversationName::new("seeded")?,
-            messages: vec![NewMessage {
-                id: ItemId::generate(),
-                message: norte_core::Message::user("hello"),
-                provenance: MessageProvenance::User,
-                evidence: north_conversations::MessageEvidence::default(),
-            }],
+            messages: vec![
+                NewMessage {
+                    id: ItemId::generate(),
+                    message: norte_core::Message::user("one"),
+                    provenance: MessageProvenance::User,
+                    evidence: MessageEvidence::default(),
+                },
+                NewMessage {
+                    id: ItemId::generate(),
+                    message: common::rich_message()?,
+                    provenance: MessageProvenance::Model,
+                    evidence: MessageEvidence::default(),
+                },
+                NewMessage {
+                    id: ItemId::generate(),
+                    message: norte_core::Message::user("three"),
+                    provenance: MessageProvenance::User,
+                    evidence: MessageEvidence::default(),
+                },
+            ],
         },
         &Wait::new(Duration::from_secs(5)),
     )?;
@@ -214,7 +241,15 @@ async fn attach_agent(
     Ok(binding)
 }
 
-async fn exercise(endpoint: Endpoint, seeded: ConversationId) -> Check {
+#[allow(
+    clippy::too_many_lines,
+    reason = "one sequential end-to-end protocol walk covers all standard operations"
+)]
+async fn exercise(
+    endpoint: Endpoint,
+    seeded: ConversationId,
+    store: Arc<dyn ConversationStore<Writer = ConversationWriter>>,
+) -> Check {
     let offer = Negotiate {
         client: north_domain::ClientId::generate(),
         domain: NorthDomain::identity()?,
@@ -231,79 +266,265 @@ async fn exercise(endpoint: Endpoint, seeded: ConversationId) -> Check {
         .iter()
         .map(|op: &OperationDescriptor| op.id.name.as_str())
         .collect();
-    for expected in [
-        "north.conversations.create",
-        "north.conversations.list",
-        "north.conversations.read",
-    ] {
+    for expected in OPS {
         assert!(names.contains(&expected), "{names:?} missing {expected}");
     }
     let binding = attach_agent(&mut client).await?;
 
-    let Response::Invoked(InvocationOutcome::Returned(created)) = invoke(
+    let created: north_conversations_contract::CreateConversationOutput = invoke(
         &mut client,
         &binding,
         &contract("north.conversations.create")?,
-        CreateInput { name: "demo" },
+        CreateConversationInput {
+            name: "demo".to_owned(),
+        },
     )
-    .await?
-    else {
-        return Err(unexpected());
-    };
-    let created_id = created
-        .get("conversation")
-        .and_then(|value| value.as_str())
-        .ok_or("missing created conversation")?
-        .to_owned();
-    assert_eq!(
-        created.get("name").and_then(|value| value.as_str()),
-        Some("demo")
-    );
+    .await?;
+    assert_eq!(created.name, "demo");
+    assert_ne!(created.conversation.parse::<ConversationId>()?, seeded);
+    let got: GetConversationOutput = invoke(
+        &mut client,
+        &binding,
+        &contract("north.conversations.get")?,
+        GetConversationInput {
+            conversation: created.conversation.clone(),
+        },
+    )
+    .await?;
+    assert_eq!(got.name, "demo");
+    assert_eq!(got.content_revision, 0);
 
-    // An exact retry of the same invocation identity is not expressible
-    // through fresh client invocation ids; a second create is a second
-    // conversation whose listing must contain both, in identity order.
-    let Response::Invoked(InvocationOutcome::Returned(listed)) = invoke(
+    let listed: ListConversationsOutput = invoke(
         &mut client,
         &binding,
         &contract("north.conversations.list")?,
-        EmptyInput {},
+        ListConversationsInput {
+            after: None,
+            limit: None,
+        },
     )
-    .await?
-    else {
-        return Err(unexpected());
-    };
-    let conversations = listed
-        .get("conversations")
-        .and_then(|value| value.as_array())
-        .ok_or("missing conversations")?;
-    assert_eq!(conversations.len(), 2, "{listed}");
-    assert!(conversations.iter().any(|entry| {
-        entry.get("conversation").and_then(|value| value.as_str()) == Some(created_id.as_str())
-    }));
+    .await?;
+    assert_eq!(listed.conversations.len(), 2);
 
-    let Response::Invoked(InvocationOutcome::Returned(read)) = invoke(
+    let read: ReadConversationOutput = invoke(
         &mut client,
         &binding,
         &contract("north.conversations.read")?,
-        ReadInput {
-            conversation: &seeded.to_string(),
+        ReadConversationInput {
+            conversation: seeded.to_string(),
+            snapshot: None,
+            after: None,
+            limit: Some(2),
         },
     )
-    .await?
-    else {
-        return Err(unexpected());
-    };
-    let entries = read
-        .get("entries")
-        .and_then(|value| value.as_array())
-        .ok_or("missing entries")?;
-    assert_eq!(entries.len(), 1, "{read}");
-    let first = entries.first().ok_or("missing first entry")?;
-    assert_eq!(
-        first.get("text").and_then(|value| value.as_str()),
-        Some("hello")
+    .await?;
+    assert_eq!(read.entries.len(), 2);
+    let first = read.entries.first().ok_or("missing entry")?;
+    assert!(matches!(
+        first.message.parts.first(),
+        Some(north_domain::Part::Text(part)) if part.text == "one"
+    ));
+    let expected_args: serde_json::Value = serde_json::from_str("{\"n\":2}")?;
+    let expected_structured: serde_json::Value = serde_json::from_str("{\"ok\":true}")?;
+    let second = read.entries.get(1).ok_or("missing rich entry")?;
+    assert_eq!(second.message.parts.len(), 9);
+    assert!(matches!(
+        second.message.parts.first(),
+        Some(north_domain::Part::Text(part))
+            if part.text == "rich"
+                && part.citations.len() == 1
+                && part.continuity.is_none()
+    ));
+    assert!(matches!(
+        second.message.parts.get(1),
+        Some(north_domain::Part::Reasoning(part))
+            if part.text == "why" && part.continuity.is_none()
+    ));
+    assert!(matches!(
+        second.message.parts.get(2),
+        Some(north_domain::Part::Media(_))
+    ));
+    assert!(matches!(
+        second.message.parts.get(3),
+        Some(north_domain::Part::ToolCall(part))
+            if part.name.as_str() == "calc"
+                && part.arguments == expected_args
+                && part.continuity.is_none()
+    ));
+    assert!(matches!(
+        second.message.parts.get(4),
+        Some(north_domain::Part::ToolResult(part))
+            if part.parts.len() == 1
+                && matches!(part.parts.first(), Some(north_domain::Part::Media(_)))
+                && part.structured.as_ref() == Some(&expected_structured)
+    ));
+    assert!(matches!(
+        second.message.parts.get(5),
+        Some(north_domain::Part::ProviderToolCall(part))
+            if part.tool.namespace == "acme" && part.continuity.is_none()
+    ));
+    assert!(matches!(
+        second.message.parts.get(6),
+        Some(north_domain::Part::ProviderToolResult(part))
+            if part.tool.namespace == "acme" && part.continuity.is_none()
+    ));
+    assert!(matches!(
+        second.message.parts.get(7),
+        Some(north_domain::Part::Refusal(part)) if part.text == "cannot"
+    ));
+    assert!(matches!(
+        second.message.parts.get(8),
+        Some(north_domain::Part::Extension(part))
+            if part.namespace == "acme.custom"
+    ));
+    let cursor = read.entries.last().ok_or("missing entry")?.sequence;
+    // An append between pages must not leak into the pinned snapshot.
+    let mut writer = store
+        .acquire_writer(seeded, &Wait::new(Duration::from_secs(5)))
+        .map_err(|error| format!("{error:?}"))?
+        .ok_or("missing writer")?;
+    let appended = store.append(
+        &mut writer,
+        north_conversations::AppendMessages {
+            operation_id: OperationId::generate(),
+            expected: north_conversations::ContentRevision::new(read.snapshot.content_revision),
+            messages: vec![NewMessage {
+                id: ItemId::generate(),
+                message: norte_core::Message::user("late"),
+                provenance: MessageProvenance::User,
+                evidence: MessageEvidence::default(),
+            }],
+        },
+        &Wait::new(Duration::from_secs(5)),
     );
+    store
+        .release_writer(writer)
+        .map_err(|error| format!("{error:?}"))?;
+    appended.map_err(|error| format!("{error:?}"))?;
+    let second_page: ReadConversationOutput = invoke(
+        &mut client,
+        &binding,
+        &contract("north.conversations.read")?,
+        ReadConversationInput {
+            conversation: seeded.to_string(),
+            snapshot: Some(read.snapshot.clone()),
+            after: Some(cursor),
+            limit: Some(2),
+        },
+    )
+    .await?;
+    assert_eq!(second_page.entries.len(), 1);
+    assert!(matches!(
+        second_page.entries.first().and_then(|entry| entry.message.parts.first()),
+        Some(north_domain::Part::Text(part)) if part.text == "three"
+    ));
+    let fresh: ReadConversationOutput = invoke(
+        &mut client,
+        &binding,
+        &contract("north.conversations.read")?,
+        ReadConversationInput {
+            conversation: seeded.to_string(),
+            snapshot: None,
+            after: None,
+            limit: None,
+        },
+    )
+    .await?;
+    assert_eq!(fresh.entries.len(), 4);
+    let resolved: ResolveConversationOutput = invoke(
+        &mut client,
+        &binding,
+        &contract("north.conversations.resolve")?,
+        ResolveConversationInput {
+            conversation: seeded.to_string(),
+            segment: first.segment.clone(),
+            item: first.item.clone(),
+        },
+    )
+    .await?;
+    assert_eq!(resolved.entry.as_ref(), Some(first));
+
+    let renamed: RenameConversationOutput = invoke(
+        &mut client,
+        &binding,
+        &contract("north.conversations.rename")?,
+        RenameConversationInput {
+            conversation: created.conversation.clone(),
+            name: "renamed".to_owned(),
+        },
+    )
+    .await?;
+    assert_eq!(renamed.receipt.conversation, created.conversation);
+    assert_eq!(renamed.receipt.content_revision, 0);
+
+    let fork: ForkConversationOutput = invoke(
+        &mut client,
+        &binding,
+        &contract("north.conversations.fork")?,
+        ForkConversationInput {
+            conversation: seeded.to_string(),
+            segment: first.segment.clone(),
+            item: first.item.clone(),
+            boundary: MessageBoundaryWire::Through,
+            name: "copy".to_owned(),
+        },
+    )
+    .await?;
+    let fork_id = fork.conversation.parse::<ConversationId>()?;
+    assert_ne!(fork_id, seeded);
+    let fork_read: ReadConversationOutput = invoke(
+        &mut client,
+        &binding,
+        &contract("north.conversations.read")?,
+        ReadConversationInput {
+            conversation: fork.conversation.clone(),
+            snapshot: None,
+            after: None,
+            limit: None,
+        },
+    )
+    .await?;
+    assert_eq!(fork_read.entries.len(), 1);
+
+    let fork_entry = fork_read.entries.first().ok_or("missing fork entry")?;
+    let reverted: RevertConversationOutput = invoke(
+        &mut client,
+        &binding,
+        &contract("north.conversations.revert")?,
+        RevertConversationInput {
+            conversation: fork.conversation.clone(),
+            expected_content_revision: fork_read.snapshot.content_revision,
+            segment: fork_entry.segment.clone(),
+            item: fork_entry.item.clone(),
+            boundary: MessageBoundaryWire::Before,
+        },
+    )
+    .await?;
+    assert_eq!(reverted.receipt.conversation, fork.conversation);
+
+    let deleted: DeleteConversationOutput = invoke(
+        &mut client,
+        &binding,
+        &contract("north.conversations.delete")?,
+        DeleteConversationInput {
+            conversation: created.conversation.clone(),
+            expected_content_revision: got.content_revision,
+        },
+    )
+    .await?;
+    assert_eq!(deleted.conversation, created.conversation);
+    assert!(matches!(
+        invoke_raw(
+            &mut client,
+            &binding,
+            &contract("north.conversations.get")?,
+            GetConversationInput {
+                conversation: created.conversation.clone(),
+            },
+        )
+        .await?,
+        Response::Rejected(_)
+    ));
     client.shutdown().await?;
     Ok(())
 }
@@ -322,7 +543,7 @@ async fn standard_conversation_operations_over_the_real_carrier() -> Check {
         recovery_bound: NonZeroUsize::MIN,
     };
     let (store, seeded) = seeded_store()?;
-    let operations = registry(store)?;
+    let operations = registry(Arc::clone(&store))?;
     let model = ModelRef::new(ProviderId::new("fixture")?, ModelId::new("idle")?);
     let stop = CancellationToken::new();
     let (ready, start) = tokio::sync::oneshot::channel();
@@ -342,7 +563,7 @@ async fn standard_conversation_operations_over_the_real_carrier() -> Check {
     let client = async {
         let result = tokio::time::timeout(Duration::from_secs(10), async {
             start.await?;
-            exercise(endpoint.clone(), seeded).await
+            exercise(endpoint.clone(), seeded, store).await
         })
         .await;
         stop.cancel();

@@ -1,3 +1,7 @@
+#![allow(
+    dead_code,
+    reason = "shared test fixture used by several test binaries"
+)]
 //! Minimal in-memory `ConversationStore` backend used only by North-side
 //! contract tests. It implements the standard trait with ordinary
 //! semantics so handler and adapter tests exercise the real contract
@@ -16,7 +20,10 @@ use north_conversations::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 pub(crate) struct FakeWriter {
@@ -43,6 +50,8 @@ struct FakeConversation {
 pub(crate) struct FakeStore {
     conversations: Mutex<BTreeMap<ConversationId, FakeConversation>>,
     retired: Mutex<BTreeSet<ConversationId>>,
+    max_segment_records: Option<u64>,
+    find_calls: Arc<AtomicUsize>,
 }
 
 impl Default for FakeStore {
@@ -56,7 +65,22 @@ impl FakeStore {
         Self {
             conversations: Mutex::new(BTreeMap::new()),
             retired: Mutex::new(BTreeSet::new()),
+            max_segment_records: None,
+            find_calls: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    pub(crate) fn probe(max_segment_records: Option<u64>) -> (Self, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
+        (
+            Self {
+                conversations: Mutex::new(BTreeMap::new()),
+                retired: Mutex::new(BTreeSet::new()),
+                max_segment_records,
+                find_calls: Arc::clone(&calls),
+            },
+            calls,
+        )
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<ConversationId, FakeConversation>> {
@@ -109,7 +133,9 @@ impl FakeStore {
                 revision: conversation.revision,
                 content_revision: conversation.content_revision,
             },
-            through: Sequence::new(conversation.messages.len() as u64),
+            through: Sequence::new(
+                u64::try_from(conversation.messages.len().saturating_sub(1)).unwrap_or(0),
+            ),
             commit_digest: Digest::of(id.to_string().as_bytes()),
             record_count: conversation.messages.len() as u64,
             transition_seed_messages: 0,
@@ -286,10 +312,14 @@ impl ConversationStore for FakeStore {
             return Err(StoreError::SnapshotUnavailable);
         }
         let after = request.after.map_or(0, Sequence::get);
+        let through = request.snapshot.through.get();
         let mut entries = Vec::new();
         let mut next = None;
         for (index, stored) in conversation.messages.iter().enumerate() {
             let sequence = index as u64;
+            if sequence > through {
+                continue;
+            }
             if sequence <= after && request.after.is_some() {
                 continue;
             }
@@ -321,6 +351,20 @@ impl ConversationStore for FakeStore {
                     .get(index)
                     .map(|stored| Self::entry(reference.conversation_id, index, stored))
             }))
+    }
+
+    fn max_segment_records(&self) -> Option<u64> {
+        self.max_segment_records
+    }
+
+    fn find_item(
+        &self,
+        _conversation: ConversationId,
+        _item_id: ItemId,
+        _wait: &Wait,
+    ) -> Result<Option<MessageEntry>, StoreError> {
+        self.find_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(None)
     }
 
     fn acquire_writer(
@@ -479,4 +523,90 @@ impl ConversationStore for FakeStore {
             .insert(writer.conversation);
         Ok(())
     }
+}
+
+/// Builds one assistant message containing every Norte part family, with
+/// continuity tokens embedded in every holder that supports them.
+pub(crate) fn rich_message() -> Result<norte_core::Message, Box<dyn std::error::Error>> {
+    use norte_core::{
+        Citation, CitationSource, ContinuityScope, ContinuityToken, ExtensionPart, MediaKind,
+        MediaPart, MediaSource, Message, MimeType, Part, ProviderTool, ProviderToolCallPart,
+        ProviderToolResultPart, ReasoningPart, ReasoningVisibility, RefusalPart, Role, TextPart,
+        ToolCallPart, ToolResultPart, WireFamily,
+    };
+    let token = ContinuityToken::new(
+        WireFamily::new("test.wire")?,
+        ContinuityScope::Any,
+        1,
+        vec![1, 2, 3],
+    );
+    let call = norte_core::CallId::new();
+    let media = Part::Media(MediaPart::new(
+        MediaKind::Image,
+        MediaSource::Url("https://example.test/image.png".into()),
+        MimeType::new("image/png")?,
+    ));
+    let tool_call = Part::ToolCall(ToolCallPart {
+        call_id: call,
+        name: norte_core::ToolName::new("calc")?,
+        arguments: serde_json::from_str("{\"n\":2}")?,
+        continuity: Some(token.clone()),
+    });
+    let tool_result = Part::ToolResult(ToolResultPart {
+        call_id: call,
+        parts: vec![media.clone()],
+        structured: Some(serde_json::from_str("{\"ok\":true}")?),
+        is_error: false,
+    });
+    let provider = ProviderTool {
+        namespace: "acme".into(),
+        name: "search".into(),
+    };
+    let provider_call = Part::ProviderToolCall(ProviderToolCallPart {
+        call_id: call,
+        tool: provider.clone(),
+        input: serde_json::from_str("{}")?,
+        continuity: Some(token.clone()),
+    });
+    let provider_result = Part::ProviderToolResult(ProviderToolResultPart {
+        call_id: call,
+        tool: provider,
+        output: serde_json::from_str("{}")?,
+        citations: vec![],
+        continuity: Some(token.clone()),
+    });
+    let text = Part::Text(TextPart {
+        text: "rich".into(),
+        citations: vec![Citation {
+            source: CitationSource::Url("https://example.test/source".into()),
+            title: Some("source".into()),
+        }],
+        continuity: Some(token.clone()),
+    });
+    let reasoning = Part::Reasoning(ReasoningPart {
+        visibility: ReasoningVisibility::Full,
+        text: "why".into(),
+        continuity: Some(token.clone()),
+    });
+    let refusal = Part::Refusal(RefusalPart {
+        text: "cannot".into(),
+    });
+    let extension = Part::Extension(ExtensionPart {
+        namespace: "acme.custom".into(),
+        data: serde_json::from_str("{\"k\":1}")?,
+    });
+    Ok(Message::new(
+        Role::Assistant,
+        vec![
+            text,
+            reasoning,
+            media,
+            tool_call,
+            tool_result,
+            provider_call,
+            provider_result,
+            refusal,
+            extension,
+        ],
+    ))
 }

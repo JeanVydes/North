@@ -1,15 +1,14 @@
-//! `north.conversations.create`: idempotent, bounded empty-conversation creation.
+//! `north.conversations.create`: create one empty conversation.
 
-use super::{Store, check_invocation, derive_uuid, store_error, wait};
+use super::{Store, blocking_failure, cancelled_failure, check_invocation, store_error, wait};
 use crate::{ConversationId, ConversationName, CreateConversation, OperationId};
 use north_conversations_contract::{
     CREATE_NAME, CREATE_VERSION, CreateConversationInput, CreateConversationOutput,
     create_input_schema, create_output_schema,
 };
 use north_operation_api::{
-    CapabilitySet, Idempotency, InvocationMode, InvocationOutcome, InvocationView, NorthDomain,
-    OperationContractId, OperationDescriptor, OperationSpec, ResourceKind, RuntimeError,
-    RuntimeFuture, Scope, SideEffect, SupervisedWork,
+    Idempotency, InvocationOutcome, InvocationView, NorthDomain, OperationContractId,
+    OperationDescriptor, OperationSpec, RuntimeFuture, SideEffect, SupervisedWork,
 };
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -24,23 +23,16 @@ impl OperationSpec<NorthDomain> for CreateOperation {
     type Output = CreateConversationOutput;
 
     fn descriptor(&self) -> OperationDescriptor {
-        OperationDescriptor {
+        super::declaration(super::Declaration {
             id: self.id.clone(),
             title: format!("Create a persisted conversation ({CREATE_NAME} {CREATE_VERSION})"),
-            description: Some(
-                "Creates one empty conversation. Exact retries with the same RAEP invocation \
-                 reuse its identity; conflicting content under that identity is rejected."
-                    .to_owned(),
-            ),
-            input_schema: create_input_schema().into(),
-            output_schema: create_output_schema().into(),
-            scope: Scope::Extension(self.id.name.clone()),
-            resources: vec![ResourceKind::Session],
-            requires: CapabilitySet::new(),
+            description: "Creates one empty conversation with a fresh canonical identity."
+                .to_owned(),
+            input_schema: create_input_schema(),
+            output_schema: create_output_schema(),
             side_effect: SideEffect::Mutating,
-            mode: InvocationMode::Immediate,
             idempotency: Idempotency::RequestId,
-        }
+        })
     }
 }
 
@@ -54,27 +46,11 @@ impl SupervisedWork for CreateOperation {
         Box::pin(async move {
             check_invocation(&invocation)?;
             if cancellation.is_cancelled() {
-                return Err(RuntimeError::Failed {
-                    message: "conversation operation was cancelled".to_owned(),
-                    retryable: false,
-                });
+                return Err(cancelled_failure());
             }
             let name = ConversationName::new(input.name).map_err(|error| store_error(&error))?;
-            // Deterministic identities derived from the exact RAEP invocation:
-            // an exact retry addresses the same conversation and logical
-            // operation, so the store returns its original receipt or reports a
-            // conflict instead of creating a duplicate.
-            let seed = invocation.invocation().as_str();
-            let conversation = ConversationId::from_uuid(derive_uuid(
-                b"north.conversations.create.conversation/v1",
-                seed,
-            ))
-            .map_err(|error| store_error(&error))?;
-            let operation = OperationId::from_uuid(derive_uuid(
-                b"north.conversations.create.operation/v1",
-                seed,
-            ))
-            .map_err(|error| store_error(&error))?;
+            let conversation = ConversationId::generate();
+            let operation = OperationId::generate();
             let request = CreateConversation {
                 id: conversation,
                 operation_id: operation,
@@ -82,13 +58,10 @@ impl SupervisedWork for CreateOperation {
                 messages: Vec::new(),
             };
             let store = Arc::clone(&self.store);
-            let wait = wait();
-            tokio::task::spawn_blocking(move || store.create(request, &wait))
+            let waiter = wait(Some(&cancellation));
+            tokio::task::spawn_blocking(move || store.create(request, &waiter))
                 .await
-                .map_err(|_| RuntimeError::Failed {
-                    message: "conversation storage task failed".to_owned(),
-                    retryable: false,
-                })?
+                .map_err(|_| blocking_failure())?
                 .map_err(|error| store_error(&error))?;
             Ok(InvocationOutcome::Returned(CreateConversationOutput {
                 conversation: conversation.to_string(),

@@ -19,12 +19,11 @@ pub mod metadata;
 pub mod mutation;
 pub mod operation;
 pub mod provenance;
-pub mod record;
 pub mod service;
 pub mod store;
 pub mod writer;
 
-pub use commit::{Commit, CommitKind, CommitReceipt};
+pub use commit::CommitReceipt;
 pub use error::{
     BackendFailure, ConversationIssue, CorruptionReason, InvalidInput, MAX_NAME_BYTES,
     ResourceLimit, StorageOperation, StoreError,
@@ -45,7 +44,6 @@ pub use mutation::{
 };
 pub use operation::ConversationOperationSource;
 pub use provenance::MessageProvenance;
-pub use record::{ConversationItem, ConversationRecord};
 pub use service::contract::ConversationsContract;
 pub use service::writer::ConversationWriter;
 pub use store::ConversationStore;

@@ -121,6 +121,19 @@ where
         self.store.resolve(reference, wait)
     }
 
+    fn find_item(
+        &self,
+        conversation: ConversationId,
+        item_id: crate::identity::ItemId,
+        wait: &Wait,
+    ) -> Result<Option<MessageEntry>, StoreError> {
+        self.store.find_item(conversation, item_id, wait)
+    }
+
+    fn max_segment_records(&self) -> Option<u64> {
+        self.store.max_segment_records()
+    }
+
     fn acquire_writer(
         &self,
         id: ConversationId,
