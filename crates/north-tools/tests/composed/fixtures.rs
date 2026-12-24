@@ -16,7 +16,7 @@ publish = false
 }
 
 const COMMON: &str = "north-extension-api = { workspace = true }
-north-tools = { path = \"../../../crates/north-tools\" }
+north-tools = { workspace = true }
 norte-core = { workspace = true }
 async-trait = { workspace = true }
 serde_json = { workspace = true }

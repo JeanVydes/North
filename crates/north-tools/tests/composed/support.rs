@@ -69,45 +69,6 @@ fn commit(dir: &Path, message: &str) -> R<String> {
     git(dir, &["rev-parse", "HEAD"])
 }
 
-fn copy_tracked_project(source: &Path, target: &Path) -> R {
-    use std::os::unix::ffi::OsStrExt;
-    let source_text = source.to_str().ok_or("source path")?;
-    let output = Command::new("git")
-        .args(["-C", source_text, "ls-files", "-z"])
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()?;
-    if !output.status.success() {
-        return Err("git ls-files failed".into());
-    }
-    fs::create_dir_all(target)?;
-    for raw in output.stdout.split(|byte| *byte == 0) {
-        if raw.is_empty() {
-            continue;
-        }
-        let relative = PathBuf::from(std::ffi::OsStr::from_bytes(raw));
-        let components_valid = !relative.is_absolute()
-            && relative
-                .components()
-                .all(|component| matches!(component, std::path::Component::Normal(_)));
-        if !components_valid {
-            return Err(format!("unexpected tracked path {}", relative.display()).into());
-        }
-        let from = source.join(&relative);
-        let to = target.join(&relative);
-        let metadata = fs::symlink_metadata(&from)?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() {
-            return Err(
-                format!("tracked path is not a regular file: {}", relative.display()).into(),
-            );
-        }
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(&from, &to)?;
-    }
-    Ok(())
-}
-
 fn package(repo: &Path, name: &str, manifest: &str, extension: &str, source: &str) -> R {
     let root = repo.join(name);
     write(&root.join("Cargo.toml"), manifest)?;
@@ -119,7 +80,34 @@ fn package(repo: &Path, name: &str, manifest: &str, extension: &str, source: &st
 /// Builds the candidate repository and returns `(repository, revision)`.
 pub(super) fn prepare_repository(dir: &Path) -> R<(PathBuf, String)> {
     let repo = dir.join("extensions-repo");
-    copy_tracked_project(&north_extensions_root()?, &repo)?;
+    let revision = git(&north_extensions_root()?, &["rev-parse", "HEAD"])?;
+    fs::create_dir_all(&repo)?;
+    write(
+        &repo.join("Cargo.toml"),
+        &format!(
+            r#"[workspace]
+members = [
+    "fixtures/consumers/example-tool-provider-a",
+    "fixtures/consumers/example-tool-provider-b",
+    "fixtures/consumers/example-tool-consumer",
+]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+publish = false
+
+[workspace.dependencies]
+north-extension-api = {{ git = "https://github.com/JeanVydes/North", rev = "{revision}", version = "=0.1.0" }}
+north-tools = {{ git = "https://github.com/JeanVydes/North", rev = "{revision}", version = "=0.1.0" }}
+norte-core = {{ git = "https://github.com/JeanVydes/Norte", rev = "20b032abee7b0e3379cb7bf15791fa6028b439b4", version = "=0.1.0", default-features = false }}
+async-trait = "0.1"
+serde_json = "1"
+"#
+        ),
+    )?;
     git(&repo, &["init", "--quiet"])?;
     git(
         &repo,
@@ -147,16 +135,6 @@ pub(super) fn prepare_repository(dir: &Path) -> R<(PathBuf, String)> {
         fixtures::CONSUMER_MANIFEST_TOML,
         fixtures::CONSUMER_SOURCE,
     )?;
-    let workspace = repo.join("Cargo.toml");
-    let text = read(&workspace)?;
-    let updated = text.replace(
-        "\"crates/north-tools\",",
-        "\"crates/north-tools\",\n    \"fixtures/consumers/example-tool-provider-a\",\n    \"fixtures/consumers/example-tool-provider-b\",\n    \"fixtures/consumers/example-tool-consumer\",",
-    );
-    if updated == text {
-        return Err("workspace members were not updated".into());
-    }
-    write(&workspace, &updated)?;
     let rev = commit(&repo, "tool contribution fixtures")?;
     Ok((repo, rev))
 }
