@@ -145,26 +145,28 @@ pub(super) fn declaration_bytes(spec: &ToolSpec) -> usize {
         .saturating_add(declaration)
 }
 
-/// Bounded structural cost of one JSON value; depth is explicitly capped.
+/// Serialized JSON byte count of one value, measured without allocating the
+/// serialized form. This bounds retained/declaration budget input, not a
+/// transport-frame guarantee.
 #[allow(
     clippy::disallowed_types,
     reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
 )]
-fn json_cost(value: &serde_json::Value, depth: u8) -> usize {
-    if depth > 64 {
+fn json_cost(value: &serde_json::Value, _depth: u8) -> usize {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    if serde_json::to_writer(&mut counter, value).is_err() {
         return usize::MAX;
     }
-    match value {
-        serde_json::Value::Null | serde_json::Value::Bool(_) => 8,
-        serde_json::Value::Number(_) => 32,
-        serde_json::Value::String(text) => text.len().saturating_add(2),
-        serde_json::Value::Array(items) => items.iter().fold(2_usize, |total, item| {
-            total.saturating_add(json_cost(item, depth.saturating_add(1)))
-        }),
-        serde_json::Value::Object(fields) => fields.iter().fold(2_usize, |total, (key, item)| {
-            total
-                .saturating_add(key.len())
-                .saturating_add(json_cost(item, depth.saturating_add(1)))
-        }),
-    }
+    counter.0
 }

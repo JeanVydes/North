@@ -1,6 +1,7 @@
 //! A bounded, volatile North storage adapter.
 mod codec;
 mod result;
+mod session;
 mod store;
 pub use result::ResultLimits;
 

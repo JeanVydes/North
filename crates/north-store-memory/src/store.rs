@@ -91,13 +91,7 @@ impl Store for Memory {
         owner: &Owner,
         session: &SessionId,
     ) -> impl std::future::Future<Output = ResultOf<Option<SessionKind>>> + Send {
-        on_poll(move || {
-            Ok(lock(&self.state)?
-                .sessions
-                .iter()
-                .find(|entry| &entry.owner == owner && &entry.id == session && entry.open)
-                .and_then(|entry| SessionKind::from_bound(&entry.fingerprint)))
-        })
+        on_poll(move || lock(&self.state)?.session_kind_of(owner, session))
     }
 
     fn session_agent(
@@ -105,13 +99,7 @@ impl Store for Memory {
         owner: &Owner,
         session: &SessionId,
     ) -> impl std::future::Future<Output = ResultOf<Option<String>>> + Send {
-        on_poll(move || {
-            Ok(lock(&self.state)?
-                .sessions
-                .iter()
-                .find(|entry| &entry.owner == owner && &entry.id == session && entry.open)
-                .and_then(|entry| entry.agent.clone()))
-        })
+        on_poll(move || lock(&self.state)?.session_agent_of(owner, session))
     }
 
     fn record_session_agent(
@@ -121,22 +109,7 @@ impl Store for Memory {
         agent: &str,
     ) -> impl std::future::Future<Output = ResultOf<()>> + Send {
         let agent = agent.to_owned();
-        on_poll(move || {
-            let mut state = lock(&self.state)?;
-            let entry = state
-                .sessions
-                .iter_mut()
-                .find(|entry| &entry.owner == owner && &entry.id == session && entry.open)
-                .ok_or(StoreError::Missing)?;
-            match &entry.agent {
-                Some(existing) if existing == &agent => Ok(()),
-                Some(_) => Err(StoreError::Conflict),
-                None => {
-                    entry.agent = Some(agent);
-                    Ok(())
-                }
-            }
-        })
+        on_poll(move || lock(&self.state)?.record_session_agent_for(owner, session, agent))
     }
     fn close(
         &self,
