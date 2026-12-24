@@ -77,8 +77,7 @@ pub(super) async fn submit_only<C: Carrier<NorthDomain>>(
         session.keep();
     }
     // Confirm racing observations but do not consume their content.
-    let line = serde_json::to_string(&north_domain::ExecutionAccepted { execution })
-        .map_err(|_| Error::Protocol)?;
+    let line = output::json_value(&north_domain::ExecutionAccepted { execution })?;
     output::json_line(&line, output).await
 }
 

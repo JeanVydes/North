@@ -21,6 +21,13 @@ use crate::writer::Wait;
 /// execution, agent, model, or tool concepts.
 pub trait ConversationStore: Send + Sync {
     /// Non-clonable logical-writer ownership for one conversation.
+    ///
+    /// Owned by the caller. The service adapter explicitly calls
+    /// [`Self::release_writer`] on every path and also invokes that release
+    /// path from `ConversationWriter::drop` as a safety net. A backend writer
+    /// must therefore release any OS or logical resources when dropped,
+    /// including after a failed release, so an abandoned handle cannot retain
+    /// the conversation indefinitely.
     type Writer: Send;
 
     /// Creates a conversation atomically.
@@ -176,7 +183,9 @@ pub trait ConversationStore: Send + Sync {
     ///
     /// # Errors
     ///
-    /// Returns `InvalidWriter` for a handle from another backend.
+    /// Returns `InvalidWriter` for a handle from another backend, or a
+    /// backend failure while releasing it. The writer is consumed regardless;
+    /// its `Drop` release path remains the final resource guarantee.
     fn release_writer(&self, writer: Self::Writer) -> Result<(), StoreError>;
 
     /// Appends messages under a held writer as one durable commit.

@@ -79,26 +79,25 @@ impl ToolSnapshot {
                 });
             }
             let budget = limits.wait().min(remaining);
-            let contributions =
-                match tokio::time::timeout(budget, provider.service.tools()).await {
-                    Err(_) => {
-                        return Err(ToolCompositionError::DiscoveryTimeout {
-                            provider: provider.provider.clone(),
-                        });
-                    }
-                    Ok(Err(ToolProviderError::Cancelled)) => {
-                        return Err(ToolCompositionError::ProviderCancelled {
-                            provider: provider.provider.clone(),
-                        });
-                    }
-                    Ok(Err(source)) => {
-                        return Err(ToolCompositionError::ProviderUnavailable {
-                            provider: provider.provider.clone(),
-                            source,
-                        });
-                    }
-                    Ok(Ok(contributions)) => contributions,
-                };
+            let contributions = match tokio::time::timeout(budget, provider.service.tools()).await {
+                Err(_) => {
+                    return Err(ToolCompositionError::DiscoveryTimeout {
+                        provider: provider.provider.clone(),
+                    });
+                }
+                Ok(Err(ToolProviderError::Cancelled)) => {
+                    return Err(ToolCompositionError::ProviderCancelled {
+                        provider: provider.provider.clone(),
+                    });
+                }
+                Ok(Err(source)) => {
+                    return Err(ToolCompositionError::ProviderUnavailable {
+                        provider: provider.provider.clone(),
+                        source,
+                    });
+                }
+                Ok(Ok(contributions)) => contributions,
+            };
             limits.check(
                 DiscoveryResource::ProviderContributions,
                 contributions.len(),
@@ -145,13 +144,11 @@ impl ToolSnapshot {
     /// Rechecks disclosure against the original provider, independently of selection.
     #[must_use]
     pub fn permits_disclosure(&self, id: &ToolId) -> bool {
-        self.entries
-            .get(id)
-            .is_some_and(|entry| {
-                entry
-                    .provider
-                    .permits_disclosure_contribution(&id.name, &entry.function)
-            })
+        self.entries.get(id).is_some_and(|entry| {
+            entry
+                .provider
+                .permits_disclosure_contribution(&id.name, &entry.function)
+        })
     }
 
     /// One available tool by identity.

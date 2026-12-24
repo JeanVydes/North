@@ -171,9 +171,33 @@ fn service_session_options_are_mutually_exclusive_and_exclude_inference() {
             "http://127.0.0.1",
             "--token-env",
             "NORTH_TEST",
-            "--service",
+            "--agent",
+            "assistant",
             "hello",
         ],
+        &[
+            "submit",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "--agent",
+            "assistant",
+            "hello",
+        ],
+    ] {
+        assert!(matches!(parse_args(invalid), Err(Error::Arguments)));
+    }
+    for valid in [
+        &[
+            "prompt",
+            "--endpoint",
+            "http://127.0.0.1",
+            "--token-env",
+            "NORTH_TEST",
+            "--service",
+            "hello",
+        ][..],
         &[
             "submit",
             "--endpoint",
@@ -184,7 +208,7 @@ fn service_session_options_are_mutually_exclusive_and_exclude_inference() {
             "hello",
         ],
     ] {
-        assert!(matches!(parse_args(invalid), Err(Error::Arguments)));
+        assert!(matches!(parse_args(valid), Err(Error::Credential)));
     }
     assert!(matches!(
         parse_args(&[

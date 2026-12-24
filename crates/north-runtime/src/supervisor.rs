@@ -19,8 +19,8 @@ pub use retained::{BehaviorRequest, RetainedReader};
 pub use stream::{SupervisedStream, generate_supervised_stream};
 
 use crate::{
-    Admission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store, StoreError,
-    Submission,
+    Admission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, SessionKind, Store,
+    StoreError, Submission,
 };
 use norte_core::ModelRequest;
 use std::{
@@ -260,6 +260,23 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         self.shared
             .store
             .exists(owner, session)
+            .await
+            .map_err(store_error)
+    }
+
+    /// Reads the recorded kind of an open owned session.
+    ///
+    /// # Errors
+    /// Reports a scope, unsupported-kind or persistence failure, not false absence.
+    pub async fn session_kind(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+    ) -> Supervised<Option<SessionKind>, S::Error> {
+        self.shared.authorize(owner)?;
+        self.shared
+            .store
+            .session_kind(owner, session)
             .await
             .map_err(store_error)
     }

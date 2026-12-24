@@ -3,7 +3,7 @@ use std::{convert::Infallible, num::NonZeroUsize};
 
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
-    SessionId, Snapshot, State, Store, StoreError, Submission,
+    SessionId, SessionKind, Snapshot, State, Store, StoreError, Submission,
 };
 
 use super::{MAX_EXECUTIONS, MAX_SESSIONS, Memory, Record, ResultOf, Session, lock};
@@ -83,6 +83,20 @@ impl Store for Memory {
         session: &SessionId,
     ) -> impl std::future::Future<Output = ResultOf<bool>> + Send {
         on_poll(move || Ok(lock(&self.state)?.contains(owner, session)))
+    }
+
+    fn session_kind(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+    ) -> impl std::future::Future<Output = ResultOf<Option<SessionKind>>> + Send {
+        on_poll(move || {
+            Ok(lock(&self.state)?
+                .sessions
+                .iter()
+                .find(|entry| &entry.owner == owner && &entry.id == session && entry.open)
+                .and_then(|entry| SessionKind::from_bound(&entry.fingerprint)))
+        })
     }
     fn close(
         &self,

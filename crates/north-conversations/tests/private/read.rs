@@ -2,13 +2,10 @@
 
 use super::*;
 use crate::{
-    MessageEvidence, MessageEntry, MessagePage, MessageProvenance, MessageRef, SegmentId,
-    Sequence,
+    MessageEntry, MessageEvidence, MessagePage, MessageProvenance, MessageRef, SegmentId, Sequence,
 };
 use norte_core::{Digest, Message, Part, Role, TextPart};
-use north_conversations_contract::{
-    MAX_READ_BYTES, MessageProvenanceWire, ReadConversationOutput,
-};
+use north_conversations_contract::{MAX_READ_BYTES, MessageProvenanceWire, ReadConversationOutput};
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -41,7 +38,11 @@ fn entry(conversation: ConversationId, sequence: u64, text: &str) -> MessageEntr
     }
 }
 
-fn response_for(conversation: ConversationId, snap: &ConversationSnapshot, entry: &MessageEntry) -> ReadConversationOutput {
+fn response_for(
+    conversation: ConversationId,
+    snap: &ConversationSnapshot,
+    entry: &MessageEntry,
+) -> ReadConversationOutput {
     ReadConversationOutput {
         conversation: conversation.to_string(),
         snapshot: snapshot_to_wire(snap),
@@ -61,11 +62,12 @@ fn budget_counts_complete_frame_and_final_next_before_accepting() -> Check {
         .saturating_sub(envelope)
         .saturating_sub(serialized_len(&probe)?);
     let largest_without_next = "x".repeat(target);
-    let probe_largest = response_for(conversation, &snap, &entry(conversation, 0, &largest_without_next));
-    assert_eq!(
-        serialized_len(&probe_largest)? + envelope,
-        MAX_READ_BYTES
+    let probe_largest = response_for(
+        conversation,
+        &snap,
+        &entry(conversation, 0, &largest_without_next),
     );
+    assert_eq!(serialized_len(&probe_largest)? + envelope, MAX_READ_BYTES);
     let mut pinned = probe_largest.clone();
     pinned.next = Some(0);
     assert!(serialized_len(&pinned)? + envelope > MAX_READ_BYTES);

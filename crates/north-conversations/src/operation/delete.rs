@@ -57,15 +57,28 @@ impl SupervisedWork for DeleteOperation {
                 let Some(writer) = store.acquire_writer(conversation, &waiter)? else {
                     return Err(StoreError::NotFound { conversation });
                 };
-                let Some(info) = store.get(conversation, &waiter)? else {
-                    return Err(StoreError::NotFound { conversation });
+                let info = match store.get(conversation, &waiter) {
+                    Ok(Some(info)) => info,
+                    Ok(None) => {
+                        return crate::release_after(
+                            store.as_ref(),
+                            writer,
+                            Err(StoreError::NotFound { conversation }),
+                        );
+                    }
+                    Err(error) => {
+                        return crate::release_after(store.as_ref(), writer, Err(error));
+                    }
                 };
                 if info.version.content_revision != expected {
-                    let _ = store.release_writer(writer);
-                    return Err(StoreError::RevisionConflict {
-                        expected,
-                        actual: info.version.content_revision,
-                    });
+                    return crate::release_after(
+                        store.as_ref(),
+                        writer,
+                        Err(StoreError::RevisionConflict {
+                            expected,
+                            actual: info.version.content_revision,
+                        }),
+                    );
                 }
                 store.delete(writer, &waiter)
             })

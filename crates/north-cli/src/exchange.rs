@@ -8,7 +8,7 @@ mod prompt;
 mod session;
 
 use super::CommandKind;
-use crate::args::SessionOptions;
+use crate::args::{SessionOptions, SessionSelection};
 use assembly::NorthAssemblyError as AssemblyError;
 pub(super) use cleanup::Cleanup;
 use cleanup::OwnedSession;
@@ -108,10 +108,23 @@ pub(super) async fn execute<C: Carrier<NorthDomain>>(
 pub(super) async fn execute_with<C: Carrier<NorthDomain>>(
     carrier: C,
     command: CommandKind,
-    options: SessionOptions,
+    mut options: SessionOptions,
     offers: Vec<ExtensionName>,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<Exchange<C>, Error<C::Error>> {
+    // `prompt` and `submit` are the stock direct-inference projection over a
+    // service session. They never create an agent-labelled session, which
+    // would silently bypass an agent definition.
+    if matches!(
+        &command,
+        CommandKind::Prompt { .. } | CommandKind::Submit { .. }
+    ) {
+        match options.selection {
+            SessionSelection::New => options.selection = SessionSelection::Service,
+            SessionSelection::Agent(_) => return Err(Error::Options),
+            SessionSelection::Service | SessionSelection::Existing(_) => {}
+        }
+    }
     let mut offered = offers;
     if matches!(
         &command,
@@ -193,7 +206,16 @@ async fn run<C: Carrier<NorthDomain>>(
             prompt::submit_only(client, &attached, text, binding, owned, output).await
         }
         CommandKind::Invoke(command) => {
-            invoke::call(client, &catalog, owned, options, *command, output, undelivered).await
+            invoke::call(
+                client,
+                &catalog,
+                owned,
+                options,
+                *command,
+                output,
+                undelivered,
+            )
+            .await
         }
         CommandKind::Events(command) => {
             events::events(client, &catalog, owned, options, command, output).await

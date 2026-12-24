@@ -89,11 +89,14 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Erro
     if after_without_session && !matches!(options.selection, SessionSelection::Existing(_)) {
         return Err(Error::Arguments);
     }
-    if matches!(options.selection, SessionSelection::Service)
-        && matches!(
-            command,
-            CommandKind::Prompt { .. } | CommandKind::Submit { .. }
-        )
+    // Direct text inference is a service-session primitive. An explicit
+    // agent session would otherwise look like it runs the configured agent
+    // while the daemon only has the stock text service; agent behavior is
+    // reached through the Agent Loop operation instead.
+    if matches!(
+        command,
+        CommandKind::Prompt { .. } | CommandKind::Submit { .. }
+    ) && matches!(options.selection, SessionSelection::Agent(_))
     {
         return Err(Error::Arguments);
     }

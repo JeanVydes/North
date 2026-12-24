@@ -85,6 +85,36 @@ fn writer_handles_are_bound_to_the_issuing_adapter() -> Check {
 }
 
 #[test]
+fn dropped_and_explicitly_released_writers_release_the_backend_once() -> Check {
+    let (fake, faults) = FakeStore::with_faults();
+    let adapter = StoreAdapter::new(fake);
+    let id = ConversationId::generate();
+    adapter.create(
+        CreateConversation {
+            id,
+            operation_id: OperationId::generate(),
+            name: ConversationName::new("release")?,
+            messages: vec![text_message("hello")],
+        },
+        &wait(),
+    )?;
+
+    let writer = adapter
+        .acquire_writer(id, &wait())?
+        .ok_or("missing writer")?;
+    drop(writer);
+    assert_eq!(faults.release_calls(), 1);
+
+    let writer = adapter
+        .acquire_writer(id, &wait())?
+        .ok_or("missing writer")?;
+    faults.fail_release(1);
+    assert!(adapter.release_writer(writer).is_err());
+    assert_eq!(faults.release_calls(), 2);
+    Ok(())
+}
+
+#[test]
 fn adapter_delegates_optional_store_methods() -> Check {
     let (fake, calls) = FakeStore::probe(Some(7));
     let adapted = StoreAdapter::new(fake);

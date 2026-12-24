@@ -10,7 +10,7 @@ mod restart;
 use north_domain::Domain;
 use north_domain::NorthDomain;
 use north_domain::{
-    AdvertisedCapability, AgentId, AttachAccess, AttachMode, AttachRequest, Attachment, ClientId,
+    AdvertisedCapability, AttachAccess, AttachMode, AttachRequest, Attachment, ClientId,
     DetachRequest, Envelope, ErrorCode, Event, ExecutionId, ExecutionLifecycle,
     ExecutionObservation, ExecutionObservationPayload, ExecutionOutcome, Frame, FrameId,
     InvocationId, Message, Negotiate, Request, Response, SessionTarget, StandardCapability,
@@ -252,9 +252,7 @@ async fn witness() -> Result<(), Box<dyn Error>> {
     let binding = attach(
         &mut first,
         AttachRequest {
-            target: SessionTarget::Create(north_domain::NorthSessionTarget::Agent(AgentId::new(
-                "north",
-            )?)),
+            target: SessionTarget::Create(north_domain::NorthSessionTarget::Service),
             access: AttachAccess::AcquireController,
             invocation: InvocationId::generate(),
             after: None,

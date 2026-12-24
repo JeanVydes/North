@@ -32,18 +32,28 @@ pub struct ToolAccess {
 }
 
 impl ToolAccess {
+    /// Rechecks the exact captured contribution's live execution grant.
+    #[must_use]
+    pub fn permits_execution(&self) -> bool {
+        self.provider
+            .permits_contribution(&self.name, &self.function)
+    }
+
+    /// Rechecks the exact captured contribution's live disclosure grant.
+    ///
+    /// This is independent from [`Self::permits_execution`]: a provider may
+    /// revoke disclosure while execution remains authorized, or withdraw a
+    /// contribution entirely.
+    #[must_use]
+    pub fn permits_disclosure(&self) -> bool {
+        self.provider
+            .permits_disclosure_contribution(&self.name, &self.function)
+    }
+
     /// Rechecks both execution and disclosure grants for live progress.
     #[must_use]
     pub fn permits_progress(&self) -> bool {
-        self.permitted()
-            && self
-                .provider
-                .permits_disclosure_contribution(&self.name, &self.function)
-    }
-
-    pub(super) fn permitted(&self) -> bool {
-        self.provider
-            .permits_contribution(&self.name, &self.function)
+        self.permits_execution() && self.permits_disclosure()
     }
 }
 
@@ -89,11 +99,11 @@ impl AnyFunction for CapturedFunction {
     }
 
     async fn execute(&self, context: &ToolContext, arguments: &Value) -> SdkResult<ToolOutput> {
-        if !self.access.permitted() {
+        if !self.access.permits_execution() {
             return Err(Error::InvalidInput("tool access denied".to_owned()));
         }
         let result = self.inner.execute(context, arguments).await;
-        if !self.access.permitted() {
+        if !self.access.permits_execution() {
             return Err(Error::InvalidInput("tool access denied".to_owned()));
         }
         result

@@ -161,6 +161,10 @@ impl Position {
         self.token_with(progress, cursor)
     }
 
+    #[allow(
+        clippy::match_same_arms,
+        reason = "explicit current withheld events stay distinct from the fail-closed wildcard for future non-exhaustive StreamEvent variants"
+    )]
     fn project_native(
         &mut self,
         id: &ExecutionId,
@@ -210,7 +214,23 @@ impl Position {
                 };
                 self.forward(id, next, StreamEvent::Part { index, part })
             }
-            other => self.forward(id, next, other),
+            other @ (StreamEvent::TextStart { .. }
+            | StreamEvent::TextDelta { .. }
+            | StreamEvent::ReasoningDelta { .. }
+            | StreamEvent::RefusalDelta { .. }
+            | StreamEvent::ToolCallStart { .. }
+            | StreamEvent::ToolCallDelta { .. }
+            | StreamEvent::ToolCallDone { .. }
+            | StreamEvent::MediaStart { .. }
+            | StreamEvent::MediaChunk { .. }
+            | StreamEvent::MediaMetadata { .. }
+            | StreamEvent::ProviderToolCall { .. }
+            | StreamEvent::ProviderToolResult { .. }
+            | StreamEvent::Citation { .. }
+            | StreamEvent::Finish(_)) => self.forward(id, next, other),
+            // `StreamEvent` is non-exhaustive. A future variant is withheld
+            // until it receives an explicit exposure decision.
+            _ => Ok(None),
         }
     }
 

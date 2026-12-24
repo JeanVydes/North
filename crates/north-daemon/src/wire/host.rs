@@ -13,7 +13,7 @@ use north_domain::{
 };
 use north_operation_api::{InvocationContext, ResourceRef};
 use north_runtime::supervisor::{BoundModel, SupervisionError, Supervisor};
-use north_runtime::{self as domain, Owner, Store, Submission};
+use north_runtime::{self as domain, Owner, SessionKind, Store, Submission};
 use raep_ports::{
     AgentDiscovery, ExecutionControl, InteractionAccess, ResourceAccess, RuntimeError,
     RuntimeFuture, SessionAccess,
@@ -143,7 +143,7 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async move {
             let _operation = self.enter(ctx.principal())?;
-            let binding: Option<[u8; 32]> = match target {
+            let kind = match target {
                 NorthSessionTarget::Agent(agent) => {
                     if self.agents.get(agent).is_none()
                         || ctx.key().resource()
@@ -151,25 +151,29 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
                     {
                         return Err(RuntimeError::NotFound);
                     }
-                    match &self.text {
-                        Some(text) => Some(text.model(None)?.deployment()),
-                        None => None,
-                    }
+                    SessionKind::Agent
                 }
                 NorthSessionTarget::Service => {
                     if ctx.key().resource() != &ResourceRef::Server {
                         return Err(RuntimeError::NotFound);
                     }
-                    None
+                    SessionKind::Service
                 }
                 NorthSessionTarget::Extension(extension) => {
                     if ctx.key().resource() != &ResourceRef::Extension(extension.clone()) {
                         return Err(RuntimeError::NotFound);
                     }
-                    None
+                    SessionKind::Extension
                 }
             };
-            let (key, fingerprint) = identity(ctx, binding.as_ref())?;
+            // Creating any session is independent of the stock text service's
+            // installed bindings. A binding is consulted only when Submit
+            // actually selects an inference binding, and it is bound into the
+            // Submit request identity there.
+            let (key, fingerprint) = identity(ctx, None)?;
+            let fingerprint = kind
+                .bind(&fingerprint)
+                .map_err(|_| RuntimeError::InvalidIdentifier)?;
             let proposed = session_id(&SessionId::generate())?;
             let id = self
                 .supervisor
@@ -232,16 +236,17 @@ impl<S: Store + Send + Sync + 'static> ResourceAccess<NorthDomain> for Host<S> {
                     .exists(&self.owner, &session_id(session)?)
                     .await
                     .map_err(|error| failure(&error)),
-                // Extension resources are owned by their extension; the
-                // session binding only proves the resource is addressed
-                // inside an existing session, and the extension handler
-                // itself authorizes the addressed resource.
-                ResourceRef::Extension(_) => self
-                    .supervisor
-                    .exists(&self.owner, &session_id(session)?)
-                    .await
-                    .map_err(|error| failure(&error)),
-                _ => Ok(false),
+                // North hosts no registry of extension-owned resources and
+                // cannot prove that a particular extension resource belongs to
+                // this session. Extension operations are addressed through
+                // their session resource and exact operation contract, where
+                // the extension handler authorizes its own domain resource.
+                // Claiming membership merely because the session exists would
+                // violate RAEP's proof contract.
+                ResourceRef::Extension(_)
+                | ResourceRef::Server
+                | ResourceRef::Domain(_)
+                | ResourceRef::Session(_) => Ok(false),
             }
         })
     }
@@ -271,11 +276,28 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl<NorthDomain> for Host<S>
                 return Err(RuntimeError::NotFound);
             }
             let text = self.text.as_ref().ok_or(RuntimeError::Unsupported)?;
+            let bound_session = session_id(session)?;
+            // Submit is the stock direct-inference primitive, not Agent Loop.
+            // It may only run on a service session; an agent session must use
+            // the Agent Loop operation so its definition, model and tools are
+            // never silently ignored.
+            match self
+                .supervisor
+                .session_kind(&self.owner, &bound_session)
+                .await
+            {
+                Ok(Some(SessionKind::Service)) => {}
+                Ok(Some(_)) | Err(SupervisionError::Unsupported) => {
+                    return Err(RuntimeError::Unsupported);
+                }
+                Ok(None) => return Err(RuntimeError::NotFound),
+                Err(error) => return Err(failure(&error)),
+            }
             let (submitted, selected) = submit_message(&message)?;
             let model = text.model(selected.as_ref())?;
             let (key, fingerprint) = identity(ctx, Some(&model.deployment()))?;
             let proposal = Submission::new(
-                Some(session_id(session)?),
+                Some(bound_session),
                 key,
                 fingerprint,
                 execution_id(&ExecutionId::generate())?,
@@ -324,6 +346,9 @@ impl<S: Store + Send + Sync + 'static> InteractionAccess<NorthDomain> for Host<S
     }
 }
 
+#[cfg(test)]
+#[path = "../../tests/private/host_access.rs"]
+mod access_tests;
 #[cfg(test)]
 #[path = "../../tests/private/submit.rs"]
 mod tests;

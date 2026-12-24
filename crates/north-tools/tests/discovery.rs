@@ -298,13 +298,18 @@ async fn republishing_a_name_does_not_reactivate_the_old_executor() -> Check {
         *current = Arc::clone(&replacement);
     }
     // The captured old executor is no longer authorized even though the
-    // provider publishes the same tool name again.
+    // provider publishes the same tool name again, for execution and for
+    // disclosure alike.
     assert!(
         old_registry
             .execute(&context, &tool_name("search"), json!({}))
             .await
             .is_err()
     );
+    assert!(!before.permits_disclosure(&ToolId {
+        extension: extension_id("dynamic"),
+        name: tool_name("search"),
+    }));
     let after = ToolSnapshot::collect(&[reference]).await?;
     let new_registry = after.compose(&selection)?;
     let output = new_registry
@@ -315,6 +320,17 @@ async fn republishing_a_name_does_not_reactivate_the_old_executor() -> Check {
         Some(norte_core::Part::Text(part)) if part.text == "new"
     ));
     Ok(())
+}
+
+struct Delayed(Duration);
+
+#[async_trait::async_trait]
+impl ToolProvider for Delayed {
+    async fn tools(&self) -> Result<Vec<ToolContribution>, ToolProviderError> {
+        tokio::time::sleep(self.0).await;
+        let (tool, _) = common::StubTool::new("delayed", ToolOutput::text("ok"));
+        Ok(vec![contribution(&[], Arc::new(tool))])
+    }
 }
 
 #[tokio::test]
@@ -333,6 +349,35 @@ async fn aggregate_discovery_wait_is_bounded() -> Check {
         started.elapsed() < Duration::from_secs(2),
         "aggregate deadline was not enforced"
     );
-    assert_eq!(DiscoveryLimits::default().total_wait(), Duration::from_secs(60));
+    assert_eq!(
+        DiscoveryLimits::default().total_wait(),
+        Duration::from_secs(60)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn aggregate_discovery_wait_covers_multiple_providers() -> Check {
+    let limits = DiscoveryLimits::default()
+        .with_wait(Duration::from_secs(30))
+        .with_total_wait(Duration::from_millis(120));
+    let started = std::time::Instant::now();
+    let result = ToolSnapshot::collect_with(
+        &[
+            provider_of("first", Arc::new(Delayed(Duration::from_millis(60)))),
+            provider_of("second", Arc::new(Delayed(Duration::from_millis(500)))),
+        ],
+        &limits,
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(ToolCompositionError::DiscoveryTimeout { provider })
+            if provider == extension_id("second")
+    ));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "aggregate deadline was not shared across providers"
+    );
     Ok(())
 }

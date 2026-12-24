@@ -27,7 +27,6 @@ use north_domain::{
 use raep_client::{Delivery, Processed};
 use raep_types::{Attachment, Event, ExecutionId, Observed, SessionId, StreamId};
 use std::collections::BTreeMap;
-use std::io::{self, Write};
 use std::num::NonZeroUsize;
 
 /// Failure while assembling North message observations.
@@ -198,13 +197,8 @@ impl NorthMessageAssembler {
                     .values_mut()
                     .find(|output| output.execution == observed.execution)
                     .ok_or(NorthAssemblyError::Lifecycle)?;
-                let mut counter = Budget(self.remaining);
-                serde_json::to_writer(&mut counter, event)
+                let charge = north_domain::encoded_len_limited(event, self.remaining)
                     .map_err(|_| NorthAssemblyError::Capacity)?;
-                let charge = self
-                    .remaining
-                    .checked_sub(counter.0)
-                    .ok_or(NorthAssemblyError::Capacity)?;
                 let accumulator = output
                     .accumulator
                     .as_mut()
@@ -251,20 +245,6 @@ impl NorthMessageAssembler {
                 }))
             }
         }
-    }
-}
-
-struct Budget(usize);
-impl Write for Budget {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_sub(bytes.len())
-            .ok_or(io::ErrorKind::WriteZero)?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 

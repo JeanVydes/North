@@ -75,8 +75,7 @@ pub(super) fn submit_message(
     }
     let mut submitted = message.clone();
     submitted.parts = parts;
-    let bytes = serde_json::to_vec(&submitted).map_err(|_| RuntimeError::Unsupported)?;
-    if bytes.len() > MAX_SUBMIT_BYTES {
+    if north_domain::encoded_len_limited(&submitted, MAX_SUBMIT_BYTES).is_err() {
         return Err(RuntimeError::Unsupported);
     }
     Ok((submitted, selected))

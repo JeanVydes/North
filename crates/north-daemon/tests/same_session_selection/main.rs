@@ -69,13 +69,11 @@ async fn one_session_two_bindings_and_unknown_rejected_before_provider() -> R {
     else {
         return Err("no discovery".into());
     };
-    let [agent] = catalog.agents.as_slice() else {
-        return Err("expected one agent".into());
-    };
+    assert_eq!(catalog.agents.len(), 1);
     let attachment = match exchange(
         &mut client,
         Request::Attach(AttachRequest {
-            target: SessionTarget::Create(NorthSessionTarget::Agent(agent.agent.id.clone())),
+            target: SessionTarget::Create(NorthSessionTarget::Service),
             access: AttachAccess::AcquireController,
             invocation: InvocationId::generate(),
             after: None,

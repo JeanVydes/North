@@ -8,7 +8,10 @@ use crate::CommandKind;
 use crate::args::{
     CancelCommand, EventsCommand, InvokeCommand, ResourceSpec, SessionOptions, SessionSelection,
 };
-use north_domain::ExecutionId;
+use north_domain::{
+    ErrorCode, Event, ExecutionId, ExecutionLifecycle, ExecutionObservation,
+    ExecutionObservationPayload, ExecutionOutcome, StandardErrorCode,
+};
 use peer::{contract, deadline, events, peer};
 use std::io;
 
@@ -163,6 +166,58 @@ impl tokio::io::AsyncWrite for FailingOutput {
 }
 
 #[tokio::test]
+async fn oversized_buffered_event_is_rejected_without_acknowledging_the_prefix()
+-> Result<(), Error<io::Error>> {
+    let execution = ExecutionId::generate();
+    let oversized = "x".repeat(4 * 1024 * 1024 + 1024);
+    let pending = vec![
+        Event::Execution(ExecutionObservationPayload {
+            execution_id: execution.clone(),
+            observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Active),
+        }),
+        Event::Execution(ExecutionObservationPayload {
+            execution_id: execution.clone(),
+            observation: ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
+                outcome: ExecutionOutcome::Failed {
+                    code: ErrorCode::Standard(StandardErrorCode::BackendFailure),
+                    message: oversized,
+                    retryable: false,
+                },
+            }),
+        }),
+    ];
+    let (carrier, seen) = peer(execution.clone(), pending)?;
+    let command = CommandKind::Invoke(Box::new(InvokeCommand {
+        contract: contract("test.async")?,
+        input: "{}".to_owned(),
+        resource: ResourceSpec::Session,
+        follow: true,
+        after: None,
+    }));
+    let mut output = Vec::new();
+    let exchange = execute_with(
+        carrier,
+        command,
+        SessionOptions::default(),
+        Vec::new(),
+        &mut output,
+    )
+    .await?;
+    let (result, _) = exchange.finish(deadline()).await;
+    assert!(matches!(result, Err(Error::Limit)));
+    assert!(
+        !seen.contains("ack"),
+        "cleanup must not acknowledge an undelivered prefix"
+    );
+    assert!(
+        !seen.contains("close"),
+        "cleanup must not close past an undelivered prefix"
+    );
+    assert!(seen.contains("shutdown"));
+    Ok(())
+}
+
+#[tokio::test]
 async fn output_failure_never_acknowledges_buffered_events() -> Result<(), Error<io::Error>> {
     let execution = ExecutionId::generate();
     let (carrier, seen) = peer(execution.clone(), events(&execution))?;
@@ -217,7 +272,7 @@ async fn submit_keeps_the_session_it_created() -> Result<(), Error<io::Error>> {
     result?;
     let text = String::from_utf8(output).map_err(|_| Error::Protocol)?;
     assert!(text.contains(execution.as_str()), "{text}");
-    assert!(seen.contains("attach-create"));
+    assert!(seen.contains("attach-create-service"));
     assert!(seen.contains("submit"));
     assert!(!seen.contains("close"), "submit must not close its session");
     Ok(())

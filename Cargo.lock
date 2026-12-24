@@ -1644,6 +1644,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry_sdk",
  "raep-client",
+ "raep-core",
  "raep-http",
  "raep-net",
  "raep-ports",

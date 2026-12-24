@@ -113,15 +113,19 @@ boundaries for that deployment; the resolved capabilities must also declare
 the explicit mechanism, and neither fact alone grants it.
 `activation_limit` bounds how many deployments and bindings one host activates.
 `[daemon.text]` names the optional stock text inference binding; it no longer
-carries an agent descriptor. `[agents] directory` points to the standard
-Agents TOML tree (`config.toml`, `agents/*.toml`, `prompts/`); without it the
-daemon discovers no agents. Agents can be discovered and used for sessions
-without inference. Any installed binding may be
-selected per execution (`north prompt --binding <alias>`); the selection
-grants nothing and the effective binding is authorized before admission. It
-chooses a binding for one execution and is not conversational continuity. A
-binding that does not resolve, an unknown deployment reference, a mismatched
-service or an unavailable credential stops startup before Ready.
+carries an agent descriptor. Stock `Submit` and `north prompt` are the direct
+text-inference primitive and run only on service sessions. `[agents]
+directory` points to the standard Agents TOML tree (`config.toml`,
+`agents/*.toml`, `prompts/`); without it the daemon discovers no agents.
+Agents can be discovered and used for sessions without inference. A session
+created for an agent records that kind and is never silently routed through
+the stock text service: agent behavior is executed by the Agent Loop
+extension's explicit operation. Any installed binding may be selected per
+execution (`north prompt --binding <alias>`); the selection grants nothing
+and the effective binding is authorized before admission. It chooses a
+binding for one execution and is not conversational continuity. A binding
+that does not resolve, an unknown deployment reference, a mismatched service
+or an unavailable credential stops startup before Ready.
 
 Native extensions may consume the host inference services
 `north.inference.catalog` and `north.inference.execute` when their manifests
@@ -169,13 +173,13 @@ particular extension or operation. The generic commands are:
 north invoke   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
                  [--resource session|server|agent:<id>|execution:<id>|message:<id>|extension:<kind>:<id>]
                  [--follow] <name> <version> <json>
-north submit   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
+north submit   --endpoint <origin> --token-env <NAME> [--session <id>] [--service]
                  [--binding <alias>] <text>
 north events   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
                  [--after <stream>:<sequence>] [--count <n>] [--execution <id>]
 north cancel   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
                  --execution <id>
-north prompt   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
+north prompt   --endpoint <origin> --token-env <NAME> [--session <id>] [--service]
                  [--binding <alias>] <text>
 ```
 
@@ -191,8 +195,10 @@ response. `submit` admits a message and prints `{"execution":"<id>"}` without
 consuming events; `events --session <id>` can then observe them.
 
 All remote commands accept `--session <id>` to reattach to an existing RAEP
-session instead of creating one, and `--agent <id>` to select one discovered
-agent. `--access controller|observe|replace:<attachment-id>` selects the
+session instead of creating one. Commands that create sessions accept
+`--agent <id>` to select one discovered agent; `prompt` and `submit` use a
+service session by default and reject `--agent`, because direct text inference
+does not execute an agent definition. `--access controller|observe|replace:<attachment-id>` selects the
 reattach access mode; `--offer <extension-name>` negotiates an arbitrary RAEP
 extension mechanism. `--print-session` writes
 `north: session <id> attachment <id> stream <id>` to stderr; `--keep-session`

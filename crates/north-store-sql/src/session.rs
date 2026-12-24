@@ -1,4 +1,4 @@
-use north_runtime::{Fingerprint, Owner, RequestKey, SessionId, StoreError};
+use north_runtime::{Fingerprint, Owner, RequestKey, SessionId, SessionKind, StoreError};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction};
 
 use crate::{ResultOf, bound, consistent_read, database, identity, mutation, owner_keys, unique};
@@ -36,6 +36,36 @@ pub(super) async fn session_open(
 pub(super) enum SessionCheck {
     Read,
     Lock,
+}
+
+/// Reads the session kind committed into the stored fingerprint.
+///
+/// # Errors
+/// Returns a storage failure or `Corrupt` for invalid stored identity bytes.
+pub(super) async fn session_kind(
+    db: &DatabaseConnection,
+    owner: &Owner,
+    session: &SessionId,
+) -> ResultOf<Option<SessionKind>> {
+    let tx = consistent_read(db).await?;
+    let query = bound(
+        tx.get_database_backend(),
+        "SELECT CASE WHEN octet_length(fingerprint) BETWEEN 1 AND 256 THEN fingerprint END AS fingerprint FROM sessions WHERE principal=? AND scope=? AND session=? AND closed=?",
+        owner_keys(owner)
+            .into_iter()
+            .chain([identity(session.as_str()), false.into()]),
+    )?;
+    let Some(row) = tx.query_one_raw(query).await.map_err(database)? else {
+        tx.commit().await.map_err(database)?;
+        return Ok(None);
+    };
+    let bytes: Vec<u8> = row
+        .try_get("", "fingerprint")
+        .map_err(|_| StoreError::Corrupt)?;
+    let raw = String::from_utf8(bytes).map_err(|_| StoreError::Corrupt)?;
+    let fingerprint = Fingerprint::new(raw).map_err(|_| StoreError::Corrupt)?;
+    tx.commit().await.map_err(database)?;
+    Ok(SessionKind::from_bound(&fingerprint))
 }
 
 async fn replay(

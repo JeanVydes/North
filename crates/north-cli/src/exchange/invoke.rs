@@ -173,26 +173,28 @@ async fn answer_events<C: Carrier<NorthDomain>>(
     let mut charged = 0usize;
     for _ in 0..MAX_EVENTS {
         let item = next(client).await?;
-        match &item.frame {
-            Frame::Event(envelope) => {
-                let size = serde_json::to_vec(envelope)
-                    .map_err(|_| Error::Protocol)?
-                    .len();
-                if events.len() >= MAX_EARLY_EVENTS
-                    || charged.saturating_add(size) > MAX_OUTPUT_BYTES
-                {
-                    return Err(Error::Limit);
-                }
-                charged = charged.saturating_add(size);
-                events.push(envelope.clone());
-                // Until the caller prints (or deliberately routes) this
-                // event, the confirmed client cursor must never be
-                // acknowledged by cleanup.
-                *undelivered = true;
-                client.confirm_processed(&item)?;
-            }
-            _ => return reply(item, id).map(|response| (response, events)),
+        let Frame::Event(envelope) = &item.frame else {
+            return reply(item, id).map(|response| (response, events));
+        };
+        if events.len() >= MAX_EARLY_EVENTS {
+            return Err(Error::Limit);
         }
+        let remaining = MAX_OUTPUT_BYTES.saturating_sub(charged);
+        let size = match north_domain::encoded_len_limited(envelope, remaining) {
+            Ok(size) => size,
+            Err(north_domain::EncodingError::Limit) => return Err(Error::Limit),
+            Err(north_domain::EncodingError::Invalid(_)) => return Err(Error::Protocol),
+        };
+        let total = charged.checked_add(size).ok_or(Error::Limit)?;
+        // Until the caller prints (or deliberately routes) this event, the
+        // confirmed client cursor must never be acknowledged by cleanup.
+        *undelivered = true;
+        client.confirm_processed(&item)?;
+        let Frame::Event(envelope) = item.frame else {
+            return Err(Error::Protocol);
+        };
+        charged = total;
+        events.push(envelope);
     }
     Err(Error::Limit)
 }

@@ -6,17 +6,22 @@ use std::time::Duration;
 
 /// Bounds applied while consulting providers.
 ///
-/// `wait` bounds each individual provider call and `total_wait` bounds the
-/// aggregate discovery wait across all providers (default 60 s), so the
-/// worst case is one explicit global deadline rather than `wait * providers`.
-/// Counts and declaration bytes bound the retained snapshot. Each provider
-/// is responsible for bounding the work and allocation inside its own
-/// [`crate::ToolProvider::tools`] implementation before returning its
-/// contribution vector; these limits enforce the retained snapshot after
-/// the provider returns, including all validation and schema-cost checks.
-/// Schema *expansion* is owned by the Norte SDK (`AnyFunction::spec`); these
-/// limits measure the already-expanded declaration and therefore bound
-/// storage, not expansion cost.
+/// `wait` bounds one provider `tools()` future and `total_wait` is the
+/// aggregate deadline for waiting on provider `tools()` futures across a
+/// [`crate::ToolSnapshot::collect_with`] call (default 60 s), so the wait is
+/// bounded by one explicit global deadline rather than `wait * providers`.
+/// The aggregate deadline is checked before each provider call and caps each
+/// individual timeout by the remaining time. It does not interrupt CPU work a
+/// provider performs synchronously inside `tools()` before yielding, nor does
+/// it bound the host's synchronous post-return validation, cloning or
+/// composition; those are bounded by the contribution counts, group counts and
+/// declaration bytes below. Each provider is responsible for bounding the
+/// work and allocation inside its own [`crate::ToolProvider::tools`]
+/// implementation before returning its contribution vector; these limits
+/// enforce the retained snapshot after the provider returns, including all
+/// validation and schema-cost checks. Schema *expansion* is owned by the
+/// Norte SDK (`AnyFunction::spec`); these limits measure the already-expanded
+/// declaration and therefore bound storage, not expansion cost.
 #[derive(Clone, Copy, Debug)]
 pub struct DiscoveryLimits {
     wait: Duration,
@@ -43,7 +48,7 @@ impl Default for DiscoveryLimits {
 }
 
 impl DiscoveryLimits {
-    /// How long one provider may take to answer.
+    /// How long one provider `tools()` call may wait.
     #[must_use]
     pub fn wait(&self) -> Duration {
         self.wait
@@ -56,13 +61,13 @@ impl DiscoveryLimits {
         self
     }
 
-    /// How long all providers together may take.
+    /// Aggregate deadline for waiting on all provider `tools()` calls.
     #[must_use]
     pub fn total_wait(&self) -> Duration {
         self.total_wait
     }
 
-    /// Replaces the aggregate discovery wait.
+    /// Replaces the aggregate provider-call wait deadline.
     #[must_use]
     pub fn with_total_wait(mut self, total_wait: Duration) -> Self {
         self.total_wait = total_wait;

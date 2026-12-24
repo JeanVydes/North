@@ -11,15 +11,34 @@ use crate::mutation::{
     AppendMessages, CreateConversation, ForkConversation, RenameConversation, RevertConversation,
     TransitionConversation,
 };
-use crate::service::writer::{ConversationWriter, StoreIdentity};
+use crate::service::writer::{ConversationWriter, ReleaseWriter, StoreIdentity};
 use crate::store::ConversationStore;
 use crate::writer::Wait;
+use std::any::Any;
 use std::sync::Arc;
+
+struct BackendRelease<S> {
+    store: Arc<S>,
+}
+
+impl<S> ReleaseWriter for BackendRelease<S>
+where
+    S: ConversationStore + 'static,
+    S::Writer: 'static,
+{
+    fn release(&self, writer: Box<dyn Any + Send>) -> Result<(), StoreError> {
+        let backend = writer
+            .downcast::<S::Writer>()
+            .map_err(|_| StoreError::InvalidWriter)?;
+        self.store.release_writer(*backend)
+    }
+}
 
 /// Adapts any `'static` backend to the fixed, backend-independent writer.
 pub struct StoreAdapter<S> {
-    store: S,
+    store: Arc<S>,
     identity: Arc<StoreIdentity>,
+    release: Arc<dyn ReleaseWriter>,
 }
 
 impl<S> StoreAdapter<S>
@@ -29,9 +48,15 @@ where
 {
     /// Wraps one initialized backend.
     pub fn new(store: S) -> Self {
+        let store = Arc::new(store);
+        let identity = Arc::new(StoreIdentity::new());
+        let release: Arc<dyn ReleaseWriter> = Arc::new(BackendRelease {
+            store: Arc::clone(&store),
+        });
         Self {
             store,
-            identity: Arc::new(StoreIdentity::new()),
+            identity,
+            release,
         }
     }
 
@@ -44,16 +69,17 @@ where
         }
         writer
             .writer
-            .downcast_mut::<S::Writer>()
+            .as_mut()
+            .and_then(|backend| backend.downcast_mut::<S::Writer>())
             .ok_or(StoreError::InvalidWriter)
     }
 
-    fn take_writer(&self, writer: ConversationWriter) -> Result<S::Writer, StoreError> {
-        let ConversationWriter { owner, writer } = writer;
-        if !Arc::ptr_eq(&owner, &self.identity) {
+    fn take_writer(&self, mut writer: ConversationWriter) -> Result<S::Writer, StoreError> {
+        if !Arc::ptr_eq(&writer.owner, &self.identity) {
             return Err(StoreError::InvalidWriter);
         }
-        writer
+        let backend = writer.writer.take().ok_or(StoreError::InvalidWriter)?;
+        backend
             .downcast::<S::Writer>()
             .map(|backend| *backend)
             .map_err(|_| StoreError::InvalidWriter)
@@ -139,18 +165,20 @@ where
         id: ConversationId,
         wait: &Wait,
     ) -> Result<Option<Self::Writer>, StoreError> {
-        Ok(self
-            .store
-            .acquire_writer(id, wait)?
-            .map(|writer| ConversationWriter {
-                owner: Arc::clone(&self.identity),
-                writer: Box::new(writer),
-            }))
+        Ok(self.store.acquire_writer(id, wait)?.map(|writer| {
+            ConversationWriter::new(
+                Arc::clone(&self.identity),
+                Box::new(writer),
+                Arc::clone(&self.release),
+            )
+        }))
     }
 
     fn release_writer(&self, writer: Self::Writer) -> Result<(), StoreError> {
-        let backend = self.take_writer(writer)?;
-        self.store.release_writer(backend)
+        if !Arc::ptr_eq(&writer.owner, &self.identity) {
+            return Err(StoreError::InvalidWriter);
+        }
+        writer.release()
     }
 
     fn append(

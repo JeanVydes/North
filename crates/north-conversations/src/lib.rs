@@ -45,6 +45,6 @@ pub use mutation::{
 pub use operation::ConversationOperationSource;
 pub use provenance::MessageProvenance;
 pub use service::contract::ConversationsContract;
-pub use service::writer::ConversationWriter;
+pub use service::writer::{ConversationWriter, release_after};
 pub use store::ConversationStore;
 pub use writer::Wait;

@@ -91,6 +91,69 @@ bounded!(
     "Host-computed commitment to the exact request semantics.",
     identity
 );
+
+/// The kind of session a host created.
+///
+/// The kind is committed into the persisted session fingerprint so it
+/// survives process restarts without changing the storage schema. A stock
+/// text-inference service accepts only [`Self::Service`] sessions; agent
+/// behavior is owned by the Agent Loop extension through its own operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SessionKind {
+    /// A host service session without an agent.
+    Service,
+    /// A session addressing a discovered agent definition.
+    Agent,
+    /// A session addressing an extension-owned resource.
+    Extension,
+}
+
+impl SessionKind {
+    const PREFIX: &str = "north:session";
+
+    /// Canonical persisted label.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Service => "service",
+            Self::Agent => "agent",
+            Self::Extension => "extension",
+        }
+    }
+
+    /// Binds this kind into an otherwise opaque session fingerprint.
+    ///
+    /// # Errors
+    /// Returns [`InvalidInput`] if the combined value violates fingerprint
+    /// bounds.
+    pub fn bind(self, fingerprint: &Fingerprint) -> Result<Fingerprint, InvalidInput> {
+        Fingerprint::new(format!(
+            "{}:{}:{}",
+            Self::PREFIX,
+            self.as_str(),
+            fingerprint.as_str()
+        ))
+    }
+
+    /// Reads a kind bound by [`Self::bind`].
+    #[must_use]
+    pub fn from_bound(fingerprint: &Fingerprint) -> Option<Self> {
+        let rest = fingerprint
+            .as_str()
+            .strip_prefix(Self::PREFIX)?
+            .strip_prefix(':')?;
+        let (kind, digest) = rest.split_once(':')?;
+        if digest.is_empty() {
+            return None;
+        }
+        match kind {
+            "service" => Some(Self::Service),
+            "agent" => Some(Self::Agent),
+            "extension" => Some(Self::Extension),
+            _ => None,
+        }
+    }
+}
 /// Identity of a storage partition, not a grant or a bearer credential.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Owner {

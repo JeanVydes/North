@@ -10,13 +10,13 @@
 use jiff::Timestamp;
 use norte_core::{Digest, Message};
 use north_conversations::{
-    AppendMessages, CommitReceipt, ContentRevision, ConversationId, ConversationInfo,
-    ConversationListing, ConversationMetadata, ConversationPage, ConversationQuery,
-    ConversationSnapshot, ConversationStore, ConversationVersion, CreateConversation,
-    ForkConversation, ItemId, MessageBoundary, MessageEntry, MessagePage, MessageProvenance,
-    MessageRef, NewMessage, OperationId, ReadRequest, RenameConversation, RevertConversation,
-    Revision, SCHEMA_VERSION, SegmentId, SegmentOrigin, Sequence, StoreError,
-    TransitionConversation, Wait,
+    AppendMessages, BackendFailure, CommitReceipt, ContentRevision, ConversationId,
+    ConversationInfo, ConversationListing, ConversationMetadata, ConversationPage,
+    ConversationQuery, ConversationSnapshot, ConversationStore, ConversationVersion,
+    CreateConversation, ForkConversation, ItemId, MessageBoundary, MessageEntry, MessagePage,
+    MessageProvenance, MessageRef, NewMessage, OperationId, ReadRequest, RenameConversation,
+    RevertConversation, Revision, SCHEMA_VERSION, SegmentId, SegmentOrigin, Sequence,
+    StorageOperation, StoreError, TransitionConversation, Wait,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -47,11 +47,58 @@ struct FakeConversation {
     messages: Vec<Stored>,
 }
 
+#[derive(Default)]
+pub(crate) struct FaultControl {
+    release_calls: AtomicUsize,
+    release_failures: AtomicUsize,
+    get_failures: AtomicUsize,
+    get_missing: AtomicUsize,
+}
+
+impl FaultControl {
+    pub(crate) fn fail_release(&self, count: usize) {
+        self.release_failures.store(count, Ordering::SeqCst);
+    }
+
+    pub(crate) fn fail_get(&self, count: usize) {
+        self.get_failures.store(count, Ordering::SeqCst);
+    }
+
+    pub(crate) fn hide_get(&self, count: usize) {
+        self.get_missing.store(count, Ordering::SeqCst);
+    }
+
+    pub(crate) fn release_calls(&self) -> usize {
+        self.release_calls.load(Ordering::SeqCst)
+    }
+}
+
+fn consume(counter: &AtomicUsize) -> bool {
+    let mut current = counter.load(Ordering::SeqCst);
+    loop {
+        let Some(next) = current.checked_sub(1) else {
+            return false;
+        };
+        match counter.compare_exchange(current, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+fn backend_failure(operation: StorageOperation) -> StoreError {
+    StoreError::Backend(BackendFailure {
+        operation,
+        source: Box::new(std::io::Error::other("injected backend failure")),
+    })
+}
+
 pub(crate) struct FakeStore {
     conversations: Mutex<BTreeMap<ConversationId, FakeConversation>>,
     retired: Mutex<BTreeSet<ConversationId>>,
     max_segment_records: Option<u64>,
     find_calls: Arc<AtomicUsize>,
+    faults: Arc<FaultControl>,
 }
 
 impl Default for FakeStore {
@@ -67,7 +114,22 @@ impl FakeStore {
             retired: Mutex::new(BTreeSet::new()),
             max_segment_records: None,
             find_calls: Arc::new(AtomicUsize::new(0)),
+            faults: Arc::new(FaultControl::default()),
         }
+    }
+
+    pub(crate) fn with_faults() -> (Self, Arc<FaultControl>) {
+        let faults = Arc::new(FaultControl::default());
+        (
+            Self {
+                conversations: Mutex::new(BTreeMap::new()),
+                retired: Mutex::new(BTreeSet::new()),
+                max_segment_records: None,
+                find_calls: Arc::new(AtomicUsize::new(0)),
+                faults: Arc::clone(&faults),
+            },
+            faults,
+        )
     }
 
     pub(crate) fn probe(max_segment_records: Option<u64>) -> (Self, Arc<AtomicUsize>) {
@@ -78,6 +140,7 @@ impl FakeStore {
                 retired: Mutex::new(BTreeSet::new()),
                 max_segment_records,
                 find_calls: Arc::clone(&calls),
+                faults: Arc::new(FaultControl::default()),
             },
             calls,
         )
@@ -263,6 +326,12 @@ impl ConversationStore for FakeStore {
         id: ConversationId,
         _wait: &Wait,
     ) -> Result<Option<ConversationInfo>, StoreError> {
+        if consume(&self.faults.get_failures) {
+            return Err(backend_failure(StorageOperation::Read));
+        }
+        if consume(&self.faults.get_missing) {
+            return Ok(None);
+        }
         Ok(self
             .lock()
             .get(&id)
@@ -379,6 +448,10 @@ impl ConversationStore for FakeStore {
     }
 
     fn release_writer(&self, _writer: Self::Writer) -> Result<(), StoreError> {
+        self.faults.release_calls.fetch_add(1, Ordering::SeqCst);
+        if consume(&self.faults.release_failures) {
+            return Err(backend_failure(StorageOperation::Lock));
+        }
         Ok(())
     }
 
@@ -502,6 +575,12 @@ impl ConversationStore for FakeStore {
             return Err(StoreError::InvalidInput(
                 north_conversations::InvalidInput::InvalidSource,
             ));
+        }
+        if conversation.content_revision != request.expected {
+            return Err(StoreError::RevisionConflict {
+                expected: request.expected,
+                actual: conversation.content_revision,
+            });
         }
         let keep = Self::prefix_index(conversation, request.source, request.boundary)?;
         conversation.messages.truncate(keep);

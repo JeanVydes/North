@@ -41,10 +41,26 @@ impl ComposedTools {
         self.identities.get(exposed)
     }
 
-    /// Rechecks the provider's live grant before execution or disclosure.
+    /// Rechecks the provider's live execution grant for an exposed name.
+    ///
+    /// This does not authorize disclosure of a result; use
+    /// [`Self::permits_disclosure`] for that distinct check.
     #[must_use]
-    pub fn is_authorized(&self, exposed: &ToolName) -> bool {
-        self.access.get(exposed).is_some_and(ToolAccess::permitted)
+    pub fn permits_execution(&self, exposed: &ToolName) -> bool {
+        self.access
+            .get(exposed)
+            .is_some_and(ToolAccess::permits_execution)
+    }
+
+    /// Rechecks the provider's live disclosure grant for an exposed name.
+    ///
+    /// This does not authorize invoking the tool; use
+    /// [`Self::permits_execution`] for that distinct check.
+    #[must_use]
+    pub fn permits_disclosure(&self, exposed: &ToolName) -> bool {
+        self.access
+            .get(exposed)
+            .is_some_and(ToolAccess::permits_disclosure)
     }
 
     /// Captures the live grant for one exposed name, preserving alias resolution.

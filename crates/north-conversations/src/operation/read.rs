@@ -15,10 +15,10 @@ use north_conversations_contract::{
 };
 use north_operation_api::{
     Idempotency, InvocationContext, InvocationOutcome, NorthDomain, OperationContractId,
-    OperationDescriptor, OperationHandler, OperationSpec, ResourceRef, RuntimeFuture,
-    RuntimeError, SideEffect,
+    OperationDescriptor, OperationHandler, OperationSpec, ResourceRef, RuntimeError, RuntimeFuture,
+    SideEffect,
 };
-use std::{io, str::FromStr, sync::Arc};
+use std::{str::FromStr, sync::Arc};
 
 pub(super) struct ReadOperation {
     pub(super) store: Arc<Store>,
@@ -69,29 +69,28 @@ impl OperationHandler<NorthDomain> for ReadOperation {
                 .transpose()?;
             let store = Arc::clone(&self.store);
             let waiter = wait(None);
-            let (snapshot, page) =
-                tokio::task::spawn_blocking(move || -> Result<_, StoreError> {
-                    let snapshot = match pinned {
-                        Some(snapshot) => snapshot,
-                        None => store.head(conversation_id, &waiter)?.ok_or(
-                            StoreError::NotFound {
-                                conversation: conversation_id,
-                            },
-                        )?,
-                    };
-                    let page = store.read(
-                        ReadRequest {
-                            snapshot: snapshot.clone(),
-                            after,
-                            limit,
-                        },
-                        &waiter,
-                    )?;
-                    Ok((snapshot, page))
-                })
-                .await
-                .map_err(|_| blocking_failure())?
-                .map_err(|error| store_error(&error))?;
+            let (snapshot, page) = tokio::task::spawn_blocking(move || -> Result<_, StoreError> {
+                let snapshot = match pinned {
+                    Some(snapshot) => snapshot,
+                    None => store
+                        .head(conversation_id, &waiter)?
+                        .ok_or(StoreError::NotFound {
+                            conversation: conversation_id,
+                        })?,
+                };
+                let page = store.read(
+                    ReadRequest {
+                        snapshot: snapshot.clone(),
+                        after,
+                        limit,
+                    },
+                    &waiter,
+                )?;
+                Ok((snapshot, page))
+            })
+            .await
+            .map_err(|_| blocking_failure())?
+            .map_err(|error| store_error(&error))?;
             read_page(conversation_id, &snapshot, &page)
         })
     }
@@ -99,22 +98,7 @@ impl OperationHandler<NorthDomain> for ReadOperation {
 
 /// Counts serialized bytes without allocating their representation.
 fn serialized_len<T: serde::Serialize>(value: &T) -> Result<usize, RuntimeError> {
-    struct Counter(usize);
-    impl io::Write for Counter {
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.0 = self
-                .0
-                .checked_add(bytes.len())
-                .ok_or_else(|| io::Error::new(io::ErrorKind::WriteZero, "size overflow"))?;
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut counter = Counter(0);
-    serde_json::to_writer(&mut counter, value).map_err(|_| RuntimeError::InvalidIdentifier)?;
-    Ok(counter.0)
+    north_domain::encoded_len(value).map_err(|_| RuntimeError::InvalidIdentifier)
 }
 
 /// Fixed overhead of the complete RAEP response frame around the domain output:
@@ -123,9 +107,7 @@ fn serialized_len<T: serde::Serialize>(value: &T) -> Result<usize, RuntimeError>
 /// result is conservative for every real clock reading.
 fn envelope_overhead() -> Result<usize, RuntimeError> {
     let null = serde_json::from_str("null").map_err(|_| RuntimeError::InvalidIdentifier)?;
-    let response = north_domain::Response::Invoked(
-        north_domain::InvocationOutcome::Returned(null),
-    );
+    let response = north_domain::Response::Invoked(north_domain::InvocationOutcome::Returned(null));
     let frame: north_domain::Frame = north_domain::Envelope::new(
         north_domain::FrameId::generate(),
         i64::MAX,

@@ -9,9 +9,10 @@
 //! - Reasoning is exposed only when the provider made it available as `Full`
 //!   or `Summary`; `Redacted` and `Omitted` reasoning parts are withheld
 //!   entirely, including when nested inside a tool result.
-//! - Every other native part kind (text, media, tool calls/results, provider
-//!   tools, refusals, extensions) is preserved unchanged, in original order,
-//!   with its citations and metadata.
+//! - Every current native part kind (text, media, tool calls/results, provider
+//!   tools, refusals, extensions) is preserved in original order, with its
+//!   citations and metadata. Any future non-exhaustive part variant is
+//!   withheld by default rather than exposed without a policy decision.
 
 use norte_core::{Message, Part, ReasoningVisibility};
 
@@ -61,7 +62,12 @@ pub fn expose_part(source: &Part) -> Option<Part> {
             part.parts = part.parts.iter().filter_map(expose_part).collect();
             Some(Part::ToolResult(part))
         }
-        other => Some(other),
+        Part::Media(part) => Some(Part::Media(part)),
+        Part::Refusal(part) => Some(Part::Refusal(part)),
+        Part::Extension(part) => Some(Part::Extension(part)),
+        // `Part` is non-exhaustive. A future variant must receive an explicit
+        // exposure decision before it can cross the remote boundary.
+        _ => None,
     }
 }
 

@@ -4,7 +4,7 @@ use std::{error::Error, future::Future, num::NonZeroUsize};
 
 use crate::{
     Change, Cursor, ExecutionId, Fingerprint, InvalidInput, Observation, Owner, RequestKey,
-    RetentionPolicy, Revision, SessionId, Snapshot,
+    RetentionPolicy, Revision, SessionId, SessionKind, Snapshot,
 };
 
 /// Commits to the exact input and validated binding; its prompt stays with the sole dispatcher.
@@ -165,6 +165,21 @@ pub trait Store {
         owner: &Owner,
         session: &SessionId,
     ) -> impl Future<Output = Stored<bool, Self::Error>> + Send;
+
+    /// Returns the recorded kind of an open owned session.
+    ///
+    /// Foreign, missing and closed sessions return `None`. A backend that
+    /// does not persist session kinds returns [`StoreError::Unsupported`].
+    ///
+    /// # Errors
+    /// Reports storage unavailability or corruption, not false absence.
+    fn session_kind(
+        &self,
+        _owner: &Owner,
+        _session: &SessionId,
+    ) -> impl Future<Output = Stored<Option<SessionKind>, Self::Error>> + Send {
+        std::future::ready(Err(StoreError::Unsupported))
+    }
 
     /// Close an owned session idempotently.
     ///
