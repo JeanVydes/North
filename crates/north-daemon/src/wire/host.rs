@@ -1,25 +1,20 @@
 //! Adapt validated protocol requests to the one authenticated runtime owner.
 
+mod control;
 mod keys;
+mod resources;
 mod text;
 pub(crate) use text::TextServices;
-use text::submit_message;
 
 use super::{OperationGate, WireError};
 use keys::identity;
-use norte::{Message, ModelRequest};
-use north_domain::{
-    NorthAgent, NorthDomain, NorthInteractionAnswer, NorthResource, NorthSessionTarget,
-};
+use north_domain::{NorthAgent, NorthDomain, NorthResource, NorthSessionTarget};
 use north_operation_api::{InvocationContext, ResourceRef};
 use north_runtime::supervisor::{BoundModel, SupervisionError, Supervisor};
-use north_runtime::{self as domain, Owner, SessionKind, Store, Submission};
-use raep_ports::{
-    AgentDiscovery, ExecutionControl, InteractionAccess, ResourceAccess, RuntimeError,
-    RuntimeFuture, SessionAccess,
-};
-use raep_types::{ExecutionId, InteractionId, Principal, ResourceResult, SessionId, SubjectId};
-use std::{collections::BTreeMap, sync::Arc};
+use north_runtime::{self as domain, Owner, SessionKind, Store};
+use raep_ports::{AgentDiscovery, RuntimeError, RuntimeFuture, SessionAccess};
+use raep_types::{ExecutionId, Principal, SessionId, SubjectId};
+use std::sync::Arc;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 /// One bearer, one configured scope, one authenticated principal; no tenant aliases.
@@ -213,136 +208,6 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
                 .await
                 .map_err(|error| failure(&error))
         })
-    }
-}
-
-impl<S: Store + Send + Sync + 'static> ResourceAccess<NorthDomain> for Host<S> {
-    fn belongs_to<'a>(
-        &'a self,
-        principal: &'a Principal,
-        session: &'a SessionId,
-        resource: &'a ResourceRef,
-    ) -> RuntimeFuture<'a, bool> {
-        Box::pin(async move {
-            let _operation = self.enter(principal)?;
-            match resource {
-                ResourceRef::Execution(id) => self
-                    .supervisor
-                    .belongs_to_session(&self.owner, &execution_id(id)?, &session_id(session)?)
-                    .await
-                    .map_err(|error| failure(&error)),
-                ResourceRef::Session(id) if id == session => self
-                    .supervisor
-                    .exists(&self.owner, &session_id(session)?)
-                    .await
-                    .map_err(|error| failure(&error)),
-                // North hosts no registry of extension-owned resources and
-                // cannot prove that a particular extension resource belongs to
-                // this session. Extension operations are addressed through
-                // their session resource and exact operation contract, where
-                // the extension handler authorizes its own domain resource.
-                // Claiming membership merely because the session exists would
-                // violate RAEP's proof contract.
-                ResourceRef::Extension(_)
-                | ResourceRef::Server
-                | ResourceRef::Domain(_)
-                | ResourceRef::Session(_) => Ok(false),
-            }
-        })
-    }
-
-    fn resolve<'a>(
-        &'a self,
-        _: &'a Principal,
-        _: &'a ResourceRef,
-    ) -> RuntimeFuture<'a, ResourceResult<NorthDomain>> {
-        // The stock host serves no resource projection: discovery and
-        // operations are its read surface. This is an explicit
-        // unsupported, not a silent empty result.
-        Box::pin(async { Err(RuntimeError::Unsupported) })
-    }
-}
-
-impl<S: Store + Send + Sync + 'static> ExecutionControl<NorthDomain> for Host<S> {
-    fn submit<'a>(
-        &'a self,
-        ctx: &'a InvocationContext,
-        session: &'a SessionId,
-        message: Message,
-    ) -> RuntimeFuture<'a, ExecutionId> {
-        Box::pin(async move {
-            let _operation = self.enter(ctx.principal())?;
-            if ctx.key().resource() != &ResourceRef::Session(session.clone()) {
-                return Err(RuntimeError::NotFound);
-            }
-            let text = self.text.as_ref().ok_or(RuntimeError::Unsupported)?;
-            let bound_session = session_id(session)?;
-            // Submit is the stock direct-inference primitive, not Agent Loop.
-            // It may only run on a service session; an agent session must use
-            // the Agent Loop operation so its definition, model and tools are
-            // never silently ignored.
-            match self
-                .supervisor
-                .session_kind(&self.owner, &bound_session)
-                .await
-            {
-                Ok(Some(SessionKind::Service)) => {}
-                Ok(Some(_)) | Err(SupervisionError::Unsupported) => {
-                    return Err(RuntimeError::Unsupported);
-                }
-                Ok(None) => return Err(RuntimeError::NotFound),
-                Err(error) => return Err(failure(&error)),
-            }
-            let (submitted, selected) = submit_message(&message)?;
-            let model = text.model(selected.as_ref())?;
-            let (key, fingerprint) = identity(ctx, Some(&model.deployment()))?;
-            let proposal = Submission::new(
-                Some(bound_session),
-                key,
-                fingerprint,
-                execution_id(&ExecutionId::generate())?,
-            );
-            let mut generation = ModelRequest::new(model.reference().clone(), vec![submitted]);
-            // Stream bounds are the Norte SDK's canonical defaults, so a
-            // multi-part answer (reasoning, text, tool calls, media) is
-            // admitted exactly as the SDK admits it.
-            generation.limits = norte::StreamLimits::default();
-            let id = self
-                .supervisor
-                .submit(&self.owner, proposal, model.clone(), generation)
-                .await
-                .map_err(|error| failure(&error))?;
-            ExecutionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
-        })
-    }
-
-    fn cancel<'a>(
-        &'a self,
-        ctx: &'a InvocationContext,
-        id: &'a ExecutionId,
-    ) -> RuntimeFuture<'a, ()> {
-        Box::pin(async move {
-            let _operation = self.enter(ctx.principal())?;
-            if ctx.key().resource() != &ResourceRef::Execution(id.clone()) {
-                return Err(RuntimeError::NotFound);
-            }
-            self.supervisor
-                .cancel(&self.owner, &execution_id(id)?)
-                .await
-                .map_err(|error| failure(&error))
-        })
-    }
-}
-
-impl<S: Store + Send + Sync + 'static> InteractionAccess<NorthDomain> for Host<S> {
-    fn respond<'a>(
-        &'a self,
-        _: &'a InvocationContext,
-        _: &'a SessionId,
-        _: &'a InteractionId,
-        _: NorthInteractionAnswer,
-    ) -> RuntimeFuture<'a, ()> {
-        Box::pin(async { Err(RuntimeError::Unsupported) })
     }
 }
 

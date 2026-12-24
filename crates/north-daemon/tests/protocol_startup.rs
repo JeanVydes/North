@@ -2,6 +2,7 @@
 #![cfg(target_os = "linux")]
 
 mod startup;
+use startup::protocol::{configure, daemon};
 
 use north_domain::{
     AdvertisedCapability, AttachAccess, AttachRequest, AttachmentId, Control, DetachRequest,
@@ -12,49 +13,11 @@ use north_domain::{
 use raep_client::{Carrier, Client};
 use raep_net::Endpoint;
 use raep_types::{ClientId, Negotiate};
-use std::{
-    error::Error,
-    fs, io,
-    net::{SocketAddr, TcpListener},
-    path::Path,
-    process::Command,
-    time::Duration,
-};
+use std::{error::Error, net::TcpListener, time::Duration};
 use tokio::sync::Semaphore;
 
 type Check<T = ()> = Result<T, Box<dyn Error>>;
 const TOKEN: &str = "north-fixture-only-protocol-bearer-00001";
-
-fn configure(path: &Path, listen: SocketAddr, limits: &str) -> io::Result<()> {
-    fs::write(
-        path,
-        format!(
-            r#"
-[daemon]
-listen = "{listen}"
-principal = "fixture"
-scope = "local"
-
-[supervisor]
-parallelism = 1
-recovery_bound = 1
-
-[raep]
-{limits}
-"#
-        ),
-    )
-}
-
-fn daemon(path: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_northd"));
-    command
-        .env_clear()
-        .args(["--config"])
-        .arg(path)
-        .env("NORTH_DAEMON_TOKEN", TOKEN);
-    command
-}
 
 #[tokio::test]
 async fn memory_daemon_applies_protocol_limits_before_ready() -> Check {

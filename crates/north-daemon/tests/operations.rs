@@ -1,10 +1,11 @@
 //! Static read-only fixtures. No extension is installed by the product.
 #![cfg(target_os = "linux")]
 
-use norte_core::{
-    ContinuityAdapter, GenerationCapabilities, Model, ModelId, ModelRef, ModelRequest, ModelStream,
-    ProviderId, no_continuity::NoContinuity,
-};
+#[path = "operations/idle.rs"]
+mod idle;
+use idle::Idle;
+
+use norte_core::{GenerationCapabilities, ModelId, ModelRef, ProviderId};
 use north_daemon::{RuntimeSettings, run};
 use north_domain::Domain;
 use north_domain::{
@@ -33,24 +34,6 @@ use tokio_util::sync::CancellationToken;
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const TOKEN: &str = "loopback-test-operation-discovery-only";
-struct Idle(ModelRef, GenerationCapabilities);
-
-#[async_trait::async_trait]
-impl Model for Idle {
-    fn reference(&self) -> &ModelRef {
-        &self.0
-    }
-    fn capabilities(&self) -> &GenerationCapabilities {
-        &self.1
-    }
-    fn continuity(&self) -> &dyn ContinuityAdapter {
-        &NoContinuity
-    }
-    async fn stream(&self, _: ModelRequest) -> norte_core::Result<ModelStream> {
-        Ok(Box::pin(futures_util::stream::empty()))
-    }
-}
-
 struct Read<I, O> {
     name: ExtensionName,
     version: ContractVersion,

@@ -1,8 +1,9 @@
 //! Installed text bindings and the inference selection content they read.
 
-use super::{BTreeMap, BoundModel, RuntimeError};
+use super::{BoundModel, RuntimeError};
 use norte::Message;
 use raep_types::{ExtensionContent, ExtensionName};
+use std::collections::BTreeMap;
 
 /// Largest serialized submitted message the stock text service admits.
 /// Aligned with the operation payload policy: one frame can carry at

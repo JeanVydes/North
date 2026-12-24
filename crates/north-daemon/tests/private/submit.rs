@@ -1,6 +1,7 @@
 //! Inference submission boundary: complete native messages survive, only
 //! the North selection part is removed, and nothing is reduced to text.
 
+use super::text::submit_message;
 use super::*;
 use norte::{
     ExtensionPart, MediaKind, MediaPart, MediaSource, MimeType, Part, Role, TextPart,

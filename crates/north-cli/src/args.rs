@@ -2,6 +2,7 @@
 
 mod cli;
 mod parse;
+mod resource;
 
 use super::Error;
 

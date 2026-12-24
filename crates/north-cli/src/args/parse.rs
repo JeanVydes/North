@@ -1,16 +1,16 @@
 //! Parsing and command construction for the headless North CLI.
 
 use super::cli::{Cli, CommonArgs, RootCommand, ServiceSubcommand};
+use super::resource::resource_spec;
 use super::{
     Action, CancelCommand, CommandKind, DEFAULT_TIMEOUT_SECONDS, EventsCommand, InvokeCommand,
-    RemoteAction, ResourceSpec, STREAM_TIMEOUT_SECONDS, SessionOptions, SessionSelection,
-    resolve_endpoint,
+    RemoteAction, STREAM_TIMEOUT_SECONDS, SessionOptions, SessionSelection, resolve_endpoint,
 };
 use crate::{Error, MAX_PROMPT_BYTES};
 use clap::Parser;
 use north_domain::{
-    AgentId, AttachAccess, AttachmentId, ExecutionId, ExtensionName, ExtensionResourceRef,
-    MessageId, OperationContractId, ResourceId, Sequence, SessionId, StreamId, StreamPosition,
+    AgentId, AttachAccess, AttachmentId, ExecutionId, ExtensionName, OperationContractId, Sequence,
+    SessionId, StreamId, StreamPosition,
 };
 use north_selection::BindingAlias;
 use std::ffi::OsString;
@@ -271,36 +271,4 @@ fn stream_position(raw: Option<String>) -> Result<Option<StreamPosition>, Error>
         })
     })
     .transpose()
-}
-
-fn resource_spec(raw: &str) -> Result<ResourceSpec, Error> {
-    if raw == "session" {
-        return Ok(ResourceSpec::Session);
-    }
-    if raw == "server" {
-        return Ok(ResourceSpec::Server);
-    }
-    if let Some(id) = raw.strip_prefix("agent:") {
-        return Ok(ResourceSpec::Agent(
-            AgentId::from_str(id).map_err(|_| Error::Arguments)?,
-        ));
-    }
-    if let Some(id) = raw.strip_prefix("execution:") {
-        return Ok(ResourceSpec::Execution(
-            ExecutionId::from_str(id).map_err(|_| Error::Arguments)?,
-        ));
-    }
-    if let Some(id) = raw.strip_prefix("message:") {
-        return Ok(ResourceSpec::Message(
-            MessageId::from_str(id).map_err(|_| Error::Arguments)?,
-        ));
-    }
-    if let Some(rest) = raw.strip_prefix("extension:") {
-        let (kind, id) = rest.split_once(':').ok_or(Error::Arguments)?;
-        return Ok(ResourceSpec::Extension(ExtensionResourceRef {
-            kind: ExtensionName::from_str(kind).map_err(|_| Error::Arguments)?,
-            id: ResourceId::from_str(id).map_err(|_| Error::Arguments)?,
-        }));
-    }
-    Err(Error::Arguments)
 }
