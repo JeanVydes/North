@@ -22,12 +22,27 @@ pub(crate) const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
 /// Default deadline for event following in seconds.
 pub(crate) const STREAM_TIMEOUT_SECONDS: u64 = 600;
 
+/// How a remote command obtains its session. The valid combinations
+/// are represented by the type itself; the parser is the single place
+/// that maps raw flags onto one of these, and consumers match
+/// exhaustively instead of re-validating dispersed fields.
+#[derive(Clone, Default)]
+pub(crate) enum SessionSelection {
+    /// Reattach to an existing session.
+    Existing(SessionId),
+    /// Create a session on the named discovered agent.
+    Agent(AgentId),
+    /// Create a service session without an agent or inference.
+    Service,
+    /// Create on the single discovered agent (or fail if not unique).
+    #[default]
+    New,
+}
+
 /// Session selection and lifecycle options shared by remote commands.
 #[derive(Clone, Default)]
 pub(crate) struct SessionOptions {
-    pub(crate) session: Option<SessionId>,
-    pub(crate) agent: Option<AgentId>,
-    pub(crate) service: bool,
+    pub(crate) selection: SessionSelection,
     pub(crate) access: Option<AttachAccess>,
     pub(crate) print_session: bool,
     pub(crate) keep_session: bool,

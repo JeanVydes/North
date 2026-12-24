@@ -8,14 +8,13 @@ publish = false
 
 [dependencies]
 norte-core.workspace = true
-raep-client.workspace = true
 raep-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-raep-client.workspace = true

@@ -1544,10 +1544,13 @@ name = "north-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "norte-core",
  "north-domain",
  "north-selection",
  "raep-client",
  "raep-net",
+ "raep-types",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",
@@ -1641,11 +1644,11 @@ name = "north-domain"
 version = "0.1.0"
 dependencies = [
  "norte-core",
- "raep-client",
  "raep-types",
  "serde",
  "serde_json",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]

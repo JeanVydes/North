@@ -2,9 +2,9 @@
 //!
 //! The carrier bounds frames; only the official RAEP invocation fields own
 //! JSON, never the application domain.
-use super::session::{next, open, reply, send, timestamp};
-use super::{Error, MAX_EVENTS, OwnedSession, events, output};
-use crate::args::{InvokeCommand, ResourceSpec, SessionOptions};
+use super::session::{acknowledge, next, open, reply, send};
+use super::{Error, MAX_EVENTS, MAX_OUTPUT_BYTES, OwnedSession, events, output};
+use crate::args::{InvokeCommand, ResourceSpec, SessionOptions, SessionSelection};
 use north_domain::NorthDomain;
 use north_domain::{
     DiscoveryResult, Frame, FrameId, InvocationId, InvocationOutcome, InvokeRequest, NorthResource,
@@ -60,21 +60,30 @@ pub(super) async fn call<C: Carrier<NorthDomain>>(
     let response = if command.follow {
         let (response, early) = answer_events(client, &id).await?;
         if let Response::Invoked(InvocationOutcome::Started(execution)) = &response {
-            let line = serde_json::to_string(&InvocationOutcome::<()>::Started(execution.clone()))
-                .map_err(|_| Error::Protocol)?;
+            let line = output::json_value(&InvocationOutcome::<()>::Started(execution.clone()))?;
             output::json_line(&line, output).await?;
             match events::follow_execution(client, execution, early, output).await {
                 Ok(()) => return Ok(()),
                 Err(error) => return Err(error),
             }
         }
+        // Immediate result with racing events: deliver the buffered
+        // events before acknowledging them, then print the result.
+        for envelope in &early {
+            output::event_line(envelope, output).await?;
+        }
+        if !early.is_empty() {
+            acknowledge(client).await?;
+        }
         response
+    } else if matches!(options.selection, SessionSelection::Existing(_)) {
+        answer_visible(client, &id, output).await?
     } else {
         answer(client, &id, |_| {}).await?
     };
     match response {
         Response::Invoked(InvocationOutcome::Returned(value)) => {
-            let line = serde_json::to_string(&value).map_err(|_| Error::Protocol)?;
+            let line = output::json_value(&value)?;
             output::json_line(&line, output).await
         }
         Response::Invoked(InvocationOutcome::Started(execution)) => {
@@ -87,8 +96,7 @@ pub(super) async fn call<C: Carrier<NorthDomain>>(
                     binding.session, binding.attachment, binding.stream
                 );
             }
-            let line = serde_json::to_string(&InvocationOutcome::<()>::Started(execution))
-                .map_err(|_| Error::Protocol)?;
+            let line = output::json_value(&InvocationOutcome::<()>::Started(execution))?;
             output::json_line(&line, output).await
         }
         _ => Err(Error::Protocol),
@@ -97,7 +105,9 @@ pub(super) async fn call<C: Carrier<NorthDomain>>(
 
 // Only the correlated response is output. Deliberately consume unrelated
 // observations on our own disposable stream, including those racing Close.
-// The official client checks stream identity and contiguous processing.
+// Callers on pre-existing sessions must use [`answer_visible`] instead:
+// there, consumed observations may belong to other work. The official
+// client checks stream identity and contiguous processing.
 #[derive(Clone, Copy)]
 pub(super) enum AnswerPhase {
     Receive,
@@ -117,36 +127,60 @@ pub(super) async fn answer<C: Carrier<NorthDomain>>(
         }
         client.confirm_processed(&item)?;
         phase(AnswerPhase::Acknowledge);
-        client
-            .acknowledge_confirmed(timestamp()?)
-            .await
-            .map_err(Error::Acknowledge)?
-            .ok_or(Error::Protocol)?;
+        acknowledge(client).await?;
+    }
+    Err(Error::Limit)
+}
+
+/// Like [`answer`] but writes every unrelated observation to the
+/// consumer before acknowledging it. Used on pre-existing sessions,
+/// where consumed observations may belong to other work and must not
+/// vanish silently.
+pub(super) async fn answer_visible<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
+    id: &FrameId,
+    output: &mut (impl AsyncWrite + Unpin),
+) -> Result<Response, Error<C::Error>> {
+    for _ in 0..MAX_EVENTS {
+        let item = next(client).await?;
+        if !matches!(item.frame, Frame::Event(_)) {
+            return reply(item, id);
+        }
+        if let Frame::Event(envelope) = &item.frame {
+            output::event_line(envelope, output).await?;
+        }
+        client.confirm_processed(&item)?;
+        acknowledge(client).await?;
     }
     Err(Error::Limit)
 }
 
 /// Like [`answer`], but keeps event envelopes that raced the response so a
 /// following observation starts from the exact delivered stream.
+/// Events are confirmed locally for stream bookkeeping but are not
+/// acknowledged on the wire until the caller has delivered them; the
+/// aggregate buffer is bounded in bytes, not only in count.
 async fn answer_events<C: Carrier<NorthDomain>>(
     client: &mut Client<NorthDomain, C>,
     id: &FrameId,
 ) -> Result<(Response, Vec<north_domain::Envelope<north_domain::Event>>), Error<C::Error>> {
     let mut events = Vec::new();
+    let mut charged = 0usize;
     for _ in 0..MAX_EVENTS {
         let item = next(client).await?;
         match &item.frame {
             Frame::Event(envelope) => {
-                if events.len() >= MAX_EARLY_EVENTS {
+                let size = serde_json::to_vec(envelope)
+                    .map_err(|_| Error::Protocol)?
+                    .len();
+                if events.len() >= MAX_EARLY_EVENTS
+                    || charged.saturating_add(size) > MAX_OUTPUT_BYTES
+                {
                     return Err(Error::Limit);
                 }
+                charged = charged.saturating_add(size);
                 events.push(envelope.clone());
                 client.confirm_processed(&item)?;
-                client
-                    .acknowledge_confirmed(timestamp()?)
-                    .await
-                    .map_err(Error::Acknowledge)?
-                    .ok_or(Error::Protocol)?;
             }
             _ => return reply(item, id).map(|response| (response, events)),
         }

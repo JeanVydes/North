@@ -1,4 +1,5 @@
 //! Single-session RAEP exchanges over an injected official carrier.
+mod assembly;
 mod cleanup;
 mod events;
 mod invoke;
@@ -8,9 +9,9 @@ mod session;
 
 use super::CommandKind;
 use crate::args::SessionOptions;
+use assembly::NorthAssemblyError as AssemblyError;
 pub(super) use cleanup::Cleanup;
 use cleanup::OwnedSession;
-use north_domain::NorthAssemblyError as AssemblyError;
 use north_domain::NorthDomain;
 use north_domain::{
     AdvertisedCapability, AttachAccess, ClientId, DiscoverRequest, Domain, ExtensionName,
@@ -174,7 +175,7 @@ async fn run<C: Carrier<NorthDomain>>(
                 AttachAccess::AcquireController,
             )
             .await?;
-            prompt::submit_only(client, &attached, text, binding, output).await
+            prompt::submit_only(client, &attached, text, binding, owned, output).await
         }
         CommandKind::Invoke(command) => {
             invoke::call(client, &catalog, owned, options, *command, output).await

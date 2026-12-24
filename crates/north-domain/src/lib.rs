@@ -5,7 +5,19 @@ mod identity;
 mod interaction;
 mod message;
 
-pub use raep_types::*;
+pub use raep_types::{
+    AdvertisedCapability, AttachAccess, AttachMode, Attachment, AttachmentId, CancelRequest,
+    CapabilitySet, ClientId, CloseRequest, ConnectionId, ContractVersion, Control, Correlation,
+    DeliveryInterrupted, DetachRequest, DiscoverRequest, Domain, DomainIdentity, Envelope,
+    ErrorCode, EventPosition, ExecutionAccepted, ExecutionId, ExecutionLifecycle,
+    ExecutionObservation as DomainExecutionObservation, ExecutionOutcome, ExtensionName,
+    ExtensionResourceRef, FrameId, Hello, HelloLimits, Idempotency, InteractionChallenge,
+    InteractionId, InvocationId, InvocationMode, InvocationOutcome, Negotiate, Observed,
+    OperationContractId, OperationReference, PresentationBudget, PresentationError,
+    PresentationLimits, PresentationVocabulary, ProtocolError, ReplayGap, ResourceId, Scope,
+    Sequence, SessionId, SideEffect, StandardCapability, StandardErrorCode, StandardScope,
+    StreamId, StreamPosition, Welcome,
+};
 use serde::{Deserialize, Serialize};
 
 pub use identity::{
@@ -17,7 +29,8 @@ pub use message::{NorthActivity, NorthMessageEvent};
 
 pub use norte_core::{
     CallId, ExtensionPart, FinishReason, Message, Part, ReasoningPart, ReasoningVisibility, Role,
-    StreamAccumulator, StreamEvent, StreamLimits, TextPart, ToolCallPart, ToolResultPart,
+    StreamAccumulator, StreamEvent, StreamLimits, TextPart, ToolCallPart, ToolName, ToolResultPart,
+    Usage,
 };
 
 /// Agent identity alias for migrated North consumers.
@@ -56,9 +69,6 @@ impl PresentationVocabulary for UnsupportedPresentation {
         match *self {}
     }
 }
-
-mod assembly;
-pub use assembly::{NorthAssemblyError, NorthMessageAssembler};
 
 /// RAEP frame specialized to `NorthDomain`.
 pub type Frame = raep_types::Frame<NorthDomain>;
@@ -119,13 +129,6 @@ pub type ExecutionObservationPayload = raep_types::ExecutionObservationPayload<N
 pub type InteractionOpened = raep_types::InteractionOpened<NorthInteractionRequest>;
 /// Interaction event specialized to `NorthDomain`.
 pub type InteractionEvent = raep_types::InteractionEvent<NorthInteractionRequest>;
-/// Presentation view specialized to `NorthDomain`.
-pub type View = raep_types::View<NorthDomain>;
-/// Validated presentation view specialized to `NorthDomain`.
-pub type ValidatedView = raep_types::ValidatedView<NorthDomain>;
-/// Presentation outcome specialized to `NorthDomain`.
-pub type ViewOutcome = raep_types::ViewOutcome<NorthDomain>;
-
 /// Marker for North's concrete RAEP domain composition (`NorthDomain`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NorthDomain;
@@ -134,7 +137,7 @@ impl Domain for NorthDomain {
     fn identity() -> Result<DomainIdentity, raep_types::IdentifierError> {
         Ok(DomainIdentity::new(
             ExtensionName::new("north.domain")?,
-            raep_types::ContractVersion::new("1")?,
+            raep_types::ContractVersion::new("2")?,
         ))
     }
 
@@ -171,9 +174,6 @@ impl Domain for NorthDomain {
         match resource {
             NorthResource::Agent(_) => NorthResourceKind::Agent,
             NorthResource::Message(_) => NorthResourceKind::Message,
-            NorthResource::Extension(extension) => {
-                NorthResourceKind::Extension(extension.kind.clone())
-            }
         }
     }
 
@@ -186,11 +186,17 @@ impl Domain for NorthDomain {
             }
             NorthSessionTarget::Service => raep_types::ResourceRef::Server,
             NorthSessionTarget::Extension(extension) => {
-                raep_types::ResourceRef::Domain(NorthResource::Extension(extension.clone()))
+                raep_types::ResourceRef::Extension(extension.clone())
             }
         }
     }
 
+    // Reference extraction is complete by construction: no North native
+    // message, content part or interaction answer type carries a
+    // `ResourceRef<NorthResource>` field. Parts carry native identities
+    // (call ids, media locators, vendor extension payloads) that are not
+    // RAEP resources; opaque extension payloads are interpreted by the
+    // extension that owns them, never as resource references here.
     fn message_resource_references(
         _: &Self::Message,
     ) -> Vec<raep_types::ResourceRef<Self::Resource>> {
@@ -215,24 +221,60 @@ impl Domain for NorthDomain {
         Vec::new()
     }
 
-    fn message_supported(_: &Self::Message, _: &CapabilitySet) -> bool {
-        true
+    // Support predicates mirror the negotiated mechanisms: native
+    // content kinds are always representable, while extension parts and
+    // extension interactions require the matching extension offer to
+    // have been negotiated, exactly as RAEP delegates that check here.
+    fn message_supported(message: &Self::Message, negotiated: &CapabilitySet) -> bool {
+        Self::content_supported(&message.parts, negotiated)
     }
 
-    fn content_supported(_: &Self::Content, _: &CapabilitySet) -> bool {
-        true
+    fn content_supported(content: &Self::Content, negotiated: &CapabilitySet) -> bool {
+        content
+            .iter()
+            .all(|part| Self::content_part_supported(part, negotiated))
     }
 
-    fn content_part_supported(_: &Self::ContentPart, _: &CapabilitySet) -> bool {
-        true
+    fn content_part_supported(part: &Self::ContentPart, negotiated: &CapabilitySet) -> bool {
+        match part {
+            norte_core::Part::Extension(extension) => {
+                ExtensionName::new(extension.namespace.clone())
+                    .is_ok_and(|name| negotiated.contains_extension(&name))
+            }
+            norte_core::Part::ToolResult(result) => result
+                .parts
+                .iter()
+                .all(|part| Self::content_part_supported(part, negotiated)),
+            _ => true,
+        }
     }
 
-    fn interaction_request_supported(_: &Self::InteractionRequest, _: &CapabilitySet) -> bool {
-        true
+    fn interaction_request_supported(
+        request: &Self::InteractionRequest,
+        negotiated: &CapabilitySet,
+    ) -> bool {
+        match request {
+            NorthInteractionRequest::Approval(message)
+            | NorthInteractionRequest::Input(message) => {
+                Self::message_supported(message, negotiated)
+            }
+            NorthInteractionRequest::Extension(extension) => {
+                negotiated.contains_extension(&extension.name)
+            }
+        }
     }
 
-    fn interaction_answer_supported(_: &Self::InteractionAnswer, _: &CapabilitySet) -> bool {
-        true
+    fn interaction_answer_supported(
+        answer: &Self::InteractionAnswer,
+        negotiated: &CapabilitySet,
+    ) -> bool {
+        match answer {
+            NorthInteractionAnswer::Approval(_) => true,
+            NorthInteractionAnswer::Input(message) => Self::message_supported(message, negotiated),
+            NorthInteractionAnswer::Extension(extension) => {
+                negotiated.contains_extension(&extension.name)
+            }
+        }
     }
 
     fn interaction_answer_route(_: &Self::InteractionAnswer) -> raep_types::InteractionRoute {

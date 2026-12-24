@@ -1,5 +1,4 @@
 //! North protocol identities and domain resources.
-use raep_types::ExtensionName;
 use raep_types::ExtensionResourceRef;
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -10,14 +9,41 @@ pub struct NorthIdentifierError;
 
 impl fmt::Display for NorthIdentifierError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("identifier must be 1..=128 characters")
+        formatter.write_str("identifier violates its grammar or length bound")
     }
 }
 
 impl std::error::Error for NorthIdentifierError {}
 
+/// Agent identity grammar: the same canonical shape the Agents standard
+/// domain validates (ASCII lowercase/digits starting the value, then
+/// lowercase letters, digits, `-`, `_` or `.`; at most 128 bytes), so
+/// one agent identity has one grammar across North.
+fn valid_agent_id(value: &str) -> bool {
+    let mut characters = value.chars();
+    let starts = characters
+        .next()
+        .is_some_and(|first| first.is_ascii_lowercase() || first.is_ascii_digit());
+    starts
+        && value.len() <= 128
+        && value.chars().all(|character| {
+            character.is_ascii_lowercase()
+                || character.is_ascii_digit()
+                || matches!(character, '-' | '_' | '.')
+        })
+}
+
+/// Message identity grammar: bounded printable ASCII without spaces or
+/// controls. RAEP execution identities (`UUIDv4` text) satisfy it, and
+/// generated message identities are `UUIDv4` text as well.
+fn valid_message_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 128
+        && value.chars().all(|character| character.is_ascii_graphic())
+}
+
 macro_rules! north_id {
-    ($($name:ident),+ $(,)?) => {
+    ($($name:ident : $valid:ident),+ $(,)?) => {
         $(
             #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
             #[serde(try_from = "String", into = "String")]
@@ -28,10 +54,11 @@ macro_rules! north_id {
                 /// Creates a bounded identifier without normalization.
                 ///
                 /// # Errors
-                /// Returns [`NorthIdentifierError`] for an empty or oversized value.
+                /// Returns [`NorthIdentifierError`] for an empty, oversized
+                /// or grammatically invalid value.
                 pub fn new(value: impl Into<String>) -> Result<Self, NorthIdentifierError> {
                     let value = value.into();
-                    if value.is_empty() || value.chars().count() > 128 {
+                    if !$valid(&value) {
                         return Err(NorthIdentifierError);
                     }
                     Ok(Self(value))
@@ -40,16 +67,10 @@ macro_rules! north_id {
                 pub fn as_str(&self) -> &str {
                     &self.0
                 }
-                /// Generates a fresh local identifier.
+                /// Generates a fresh random identifier (`UUIDv4` text, the
+                /// same mechanism RAEP uses for its own identities).
                 pub fn generate() -> Self {
-                    use std::sync::atomic::{AtomicU64, Ordering};
-                    static NEXT: AtomicU64 = AtomicU64::new(1);
-                    let counter = NEXT.fetch_add(1, Ordering::Relaxed);
-                    let nanos = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|value| value.as_nanos())
-                        .unwrap_or(0);
-                    Self(format!("{}-{nanos}-{counter}", std::process::id()))
+                    Self(uuid::Uuid::new_v4().to_string())
                 }
             }
             impl TryFrom<String> for $name {
@@ -78,7 +99,7 @@ macro_rules! north_id {
     };
 }
 
-north_id!(NorthAgentId, NorthMessageId);
+north_id!(NorthAgentId: valid_agent_id, NorthMessageId: valid_message_id);
 
 /// Public North agent projection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +113,10 @@ pub struct NorthAgent {
 }
 
 /// Application resources represented by `NorthDomain`.
+///
+/// Extension-defined resources are not duplicated here: they travel on
+/// RAEP's own `ResourceRef::Extension` path, so one representation,
+/// scope and authorization applies to them.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "resource", rename_all = "snake_case")]
 pub enum NorthResource {
@@ -99,8 +124,6 @@ pub enum NorthResource {
     Agent(NorthAgentId),
     /// A visible North message.
     Message(NorthMessageId),
-    /// An open extension-defined resource.
-    Extension(ExtensionResourceRef),
 }
 
 /// Applicability class of a `NorthDomain` resource.
@@ -111,8 +134,6 @@ pub enum NorthResourceKind {
     Agent,
     /// Message class.
     Message,
-    /// Open extension-defined class.
-    Extension(ExtensionName),
 }
 
 /// Target of a new RAEP session.

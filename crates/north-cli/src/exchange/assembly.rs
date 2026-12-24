@@ -1,27 +1,38 @@
-//! Bounded assembly of North message observations for clients.
+//! Bounded assembly of North message observations for this client.
 //!
-//! Sequencing, stream identity and the byte budget belong to this
-//! consumer-side projection. Folding native stream events into parts is
-//! owned by the Norte SDK and is reused unchanged through
+//! Sequencing, stream identity and the cumulative traffic budget belong
+//! to this consumer-side projection. Folding native stream events into
+//! parts is owned by the Norte SDK and is reused unchanged through
 //! [`StreamAccumulator`](norte_core::StreamAccumulator) — this assembler
-//! never reimplements that fold, so every native part kind (text,
-//! reasoning, refusal, media, tool calls and results, provider tools,
-//! extensions) assembles exactly as the SDK assembles it. Continuity
-//! fragments travel on the wire as native events; merging them into
-//! replay tokens needs the producing model's continuity adapter, which a
-//! generic remote consumer does not hold, so assembled parts carry the
-//! tokens whole parts arrived with and no others.
-use crate::{NorthDomain, NorthMessageEvent, NorthMessageId};
-use norte_core::{Error as SdkError, StreamAccumulator, StreamLimits};
+//! never reimplements that fold, so every native part kind assembles
+//! exactly as the SDK assembles it. Retained-memory bounds are the
+//! accumulator's own [`StreamLimits`](norte_core::StreamLimits) defaults
+//! (the SDK's canonical policy); the assembler's byte budget is a
+//! separate, cumulative bound on serialized stream traffic consumed
+//! over the assembler's lifetime, refunded per closed message only in
+//! the accounting sense documented on the type. The two bounds limit
+//! different resources and neither substitutes for the other.
+//!
+//! Continuity fragments are withheld by the host's exposure policy, so
+//! assembled parts carry whatever tokens whole parts arrived with and
+//! no others. The assembler is origin-bound: it consumes one ordered
+//! stream from its first sequence. Resuming mid-stream without the
+//! accumulator state would lose the open message, so callers rebuild
+//! by replaying from the origin (within the retained window) instead
+//! of restoring a bare sequence cursor.
+use norte_core::{Error as SdkError, StreamAccumulator};
+use north_domain::{
+    FinishReason, Message, NorthDomain, NorthMessageEvent, NorthMessageId, Role, Usage,
+};
 use raep_client::{Delivery, Processed};
-use raep_types::{Attachment, ExecutionId, Observed, Sequence, SessionId, StreamId};
+use raep_types::{Attachment, Event, ExecutionId, Observed, SessionId, StreamId};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 
 /// Failure while assembling North message observations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum NorthAssemblyError {
+pub(crate) enum NorthAssemblyError {
     /// The event belongs to another session or stream.
     #[error("wrong message stream")]
     Stream,
@@ -36,6 +47,27 @@ pub enum NorthAssemblyError {
     Capacity,
 }
 
+/// One assembled message with the native outcome metadata the fold and
+/// the usage events produced. `finish_reason` is `None` exactly when
+/// the stream closed without a native finish event (a partial message
+/// from a failed or cancelled execution); `usage` is the last usage
+/// reported for the execution, or the accumulator's default when the
+/// provider never reported any. The message origin (model, generation)
+/// is host-side provenance the remote stream does not carry and is
+/// never fabricated here.
+#[allow(
+    dead_code,
+    reason = "the prompt consumer uses assembler presence as its validity oracle; complete metadata is the assembler's public result for tests and future consumers"
+)]
+pub(crate) struct AssembledMessage {
+    /// The assembled native message.
+    pub(crate) message: Message,
+    /// Why the provider stopped, when it finished the stream natively.
+    pub(crate) finish_reason: Option<FinishReason>,
+    /// Last usage reported for the execution.
+    pub(crate) usage: Usage,
+}
+
 struct Output {
     execution: ExecutionId,
     accumulator: Option<StreamAccumulator>,
@@ -43,37 +75,34 @@ struct Output {
 }
 
 /// Consumer-owned bounded projection for one ordered North stream.
-pub struct NorthMessageAssembler {
+pub(super) struct NorthMessageAssembler {
     session: SessionId,
     stream: StreamId,
     applied: u64,
     limit: NonZeroUsize,
     remaining: usize,
     messages: BTreeMap<NorthMessageId, Output>,
+    usages: BTreeMap<ExecutionId, Usage>,
 }
 
 impl NorthMessageAssembler {
-    /// Starts at origin or the last applied sequence.
-    pub fn new(
+    /// Starts at the stream origin. There is deliberately no
+    /// sequence-cursor parameter: restarting mid-message without the
+    /// open accumulator would misapply the next incremental event.
+    pub(super) fn new(
         attachment: &Attachment,
-        after: Option<Sequence>,
         identities: NonZeroUsize,
         bytes: NonZeroUsize,
     ) -> Self {
         Self {
             session: attachment.session.clone(),
             stream: attachment.stream.clone(),
-            applied: after.map_or(0, Sequence::get),
+            applied: 0,
             limit: identities,
             remaining: bytes.get(),
             messages: BTreeMap::new(),
+            usages: BTreeMap::new(),
         }
-    }
-
-    /// Remaining byte budget.
-    #[must_use]
-    pub fn remaining_bytes(&self) -> usize {
-        self.remaining
     }
 
     /// Applies one processed frame.
@@ -82,10 +111,10 @@ impl NorthMessageAssembler {
     /// Rejects stream mismatches, gaps, invalid native stream progression
     /// and exhausted bounds. Native fold failures surface as lifecycle or
     /// capacity errors without hiding the underlying progression.
-    pub fn apply(
+    pub(super) fn apply(
         &mut self,
         processed: &Processed<NorthDomain>,
-    ) -> Result<Option<Observed<crate::Message>>, NorthAssemblyError> {
+    ) -> Result<Option<Observed<AssembledMessage>>, NorthAssemblyError> {
         if matches!(
             processed.delivery,
             Delivery::Gap { .. } | Delivery::ReplayExpired { .. } | Delivery::Interrupted
@@ -108,8 +137,13 @@ impl NorthMessageAssembler {
             return Err(NorthAssemblyError::Gap);
         }
         let result = match &event.message {
-            raep_types::Event::Message(observed) => self.update(observed)?,
-            raep_types::Event::Execution(phase) if phase.observation.is_terminal() => {
+            Event::Message(observed) => self.update(observed)?,
+            Event::Usage(observed) => {
+                self.usages
+                    .insert(observed.execution.clone(), observed.value.clone());
+                None
+            }
+            Event::Execution(phase) if phase.observation.is_terminal() => {
                 self.messages.retain(|_, output| {
                     if output.execution != phase.execution_id {
                         return true;
@@ -117,6 +151,7 @@ impl NorthMessageAssembler {
                     self.remaining = self.remaining.saturating_add(output.charged);
                     false
                 });
+                self.usages.remove(&phase.execution_id);
                 None
             }
             _ => None,
@@ -128,35 +163,36 @@ impl NorthMessageAssembler {
     fn update(
         &mut self,
         observed: &Observed<NorthMessageEvent>,
-    ) -> Result<Option<Observed<crate::Message>>, NorthAssemblyError> {
+    ) -> Result<Option<Observed<AssembledMessage>>, NorthAssemblyError> {
         match &observed.value {
             NorthMessageEvent::Opened(id) => {
-                if self.messages.contains_key(id) {
+                if self.messages.contains_key(id)
+                    || self
+                        .messages
+                        .values()
+                        .any(|output| output.execution == observed.execution)
+                {
+                    // One open message per execution: native stream
+                    // events carry no message identity, so a second
+                    // open for the same execution would be ambiguous.
                     return Err(NorthAssemblyError::Lifecycle);
                 }
                 if self.messages.len() >= self.limit.get() {
                     return Err(NorthAssemblyError::Capacity);
                 }
-                let limits = StreamLimits {
-                    max_part_bytes: self.remaining,
-                    max_total_bytes: self.remaining,
-                    max_continuity_bytes: self.remaining,
-                    ..StreamLimits::default()
-                };
                 self.messages.insert(
                     id.clone(),
                     Output {
                         execution: observed.execution.clone(),
-                        accumulator: Some(StreamAccumulator::new(limits)),
+                        accumulator: Some(StreamAccumulator::new(
+                            norte_core::StreamLimits::default(),
+                        )),
                         charged: 0,
                     },
                 );
                 Ok(None)
             }
             NorthMessageEvent::Stream(event) => {
-                // One execution produces one message stream in this domain,
-                // and native stream events carry part indices but no
-                // message identity; the execution is the association.
                 let output = self
                     .messages
                     .values_mut()
@@ -184,10 +220,19 @@ impl NorthMessageAssembler {
                 Ok(None)
             }
             NorthMessageEvent::Closed(id) => {
+                // Validate ownership before removing anything: a
+                // rejected close must not destroy another message's
+                // accumulator or its accounting.
+                let execution = self
+                    .messages
+                    .get(id)
+                    .filter(|output| output.execution == observed.execution)
+                    .ok_or(NorthAssemblyError::Lifecycle)?
+                    .execution
+                    .clone();
                 let output = self
                     .messages
                     .remove(id)
-                    .filter(|output| output.execution == observed.execution)
                     .ok_or(NorthAssemblyError::Lifecycle)?;
                 self.remaining = self.remaining.saturating_add(output.charged);
                 let accumulator = output.accumulator.ok_or(NorthAssemblyError::Lifecycle)?;
@@ -195,9 +240,14 @@ impl NorthMessageAssembler {
                     SdkError::LimitExceeded { .. } => NorthAssemblyError::Capacity,
                     _ => NorthAssemblyError::Lifecycle,
                 })?;
+                let usage = self.usages.remove(&execution).unwrap_or(assembled.usage);
                 Ok(Some(Observed {
                     execution: observed.execution.clone(),
-                    value: crate::Message::new(crate::Role::Assistant, assembled.parts),
+                    value: AssembledMessage {
+                        message: Message::new(Role::Assistant, assembled.parts),
+                        finish_reason: assembled.finish_reason,
+                        usage,
+                    },
                 }))
             }
         }
@@ -217,3 +267,7 @@ impl Write for Budget {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/private/assembly.rs"]
+mod tests;

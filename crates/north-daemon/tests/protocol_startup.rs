@@ -4,9 +4,10 @@
 mod startup;
 
 use north_domain::{
-    AdvertisedCapability, AttachAccess, AttachRequest, AttachmentId, Control, DiscoverRequest,
-    Domain, Envelope, ErrorCode, Frame, FrameId, InvocationId, NorthSessionTarget, Request,
-    ResourceRef, ResourceRequest, Response, SessionTarget, StandardCapability, StandardErrorCode,
+    AdvertisedCapability, AttachAccess, AttachRequest, AttachmentId, Control, DetachRequest,
+    DiscoverRequest, Domain, Envelope, ErrorCode, ExtensionName, ExtensionResourceRef, Frame,
+    FrameId, InvocationId, NorthSessionTarget, Request, ResourceId, ResourceRef, ResourceRequest,
+    Response, SessionTarget, StandardCapability, StandardErrorCode,
 };
 use raep_client::{Carrier, Client};
 use raep_net::Endpoint;
@@ -239,6 +240,49 @@ async fn service_session_round_trip(
     assert_eq!(attach.header.metadata.request, attach_id);
     let Response::Attached(binding) = attach.message else {
         return Err("missing service session".into());
+    };
+    let detach = client
+        .send(Envelope::new(
+            FrameId::generate(),
+            0,
+            (),
+            Request::Detach(DetachRequest {
+                attachment: binding.attachment,
+            }),
+        ))
+        .await?;
+    let Frame::Response(detached) = client.receive().await?.ok_or("missing detach")?.frame else {
+        return Err("not a response".into());
+    };
+    assert_eq!(detached.header.metadata.request, detach);
+    assert!(matches!(detached.message, Response::Detached(_)));
+
+    // Extension-targeted sessions are supported end to end on the same
+    // governed path: authorization, identity keys and creation.
+    let attach_id = client
+        .send(Envelope::new(
+            FrameId::generate(),
+            0,
+            (),
+            Request::Attach(AttachRequest {
+                after: None,
+                target: SessionTarget::Create(NorthSessionTarget::Extension(
+                    ExtensionResourceRef {
+                        kind: ExtensionName::new("north.test")?,
+                        id: ResourceId::new("resource-1")?,
+                    },
+                )),
+                access: AttachAccess::AcquireController,
+                invocation: InvocationId::generate(),
+            }),
+        ))
+        .await?;
+    let Frame::Response(attach) = client.receive().await?.ok_or("missing attach")?.frame else {
+        return Err("not a response".into());
+    };
+    assert_eq!(attach.header.metadata.request, attach_id);
+    let Response::Attached(binding) = attach.message else {
+        return Err("missing extension session".into());
     };
     let close = client
         .send(Envelope::new(

@@ -3,7 +3,8 @@
 use super::cli::{Cli, CommonArgs, RootCommand, ServiceSubcommand};
 use super::{
     Action, CancelCommand, CommandKind, DEFAULT_TIMEOUT_SECONDS, EventsCommand, InvokeCommand,
-    RemoteAction, ResourceSpec, STREAM_TIMEOUT_SECONDS, SessionOptions, resolve_endpoint,
+    RemoteAction, ResourceSpec, STREAM_TIMEOUT_SECONDS, SessionOptions, SessionSelection,
+    resolve_endpoint,
 };
 use crate::{Error, MAX_PROMPT_BYTES};
 use clap::Parser;
@@ -73,9 +74,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Erro
     for name in offers {
         parsed_offers.insert(ExtensionName::from_str(&name).map_err(|_| Error::Arguments)?);
     }
-    let session_unused = options.session.is_some()
-        || options.agent.is_some()
-        || options.service
+    let session_unused = !matches!(options.selection, SessionSelection::New)
         || options.access.is_some()
         || options.print_session
         || options.keep_session;
@@ -87,10 +86,10 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Erro
         CommandKind::Events(command) => command.after.is_some(),
         _ => false,
     };
-    if after_without_session && options.session.is_none() && !options.service {
+    if after_without_session && !matches!(options.selection, SessionSelection::Existing(_)) {
         return Err(Error::Arguments);
     }
-    if options.service
+    if matches!(options.selection, SessionSelection::Service)
         && matches!(
             command,
             CommandKind::Prompt { .. } | CommandKind::Submit { .. }
@@ -131,10 +130,17 @@ fn session_options(
     if session.is_none() && access.is_some() {
         return Err(Error::Arguments);
     }
+    let selection = if let Some(session) = session {
+        SessionSelection::Existing(session)
+    } else if service {
+        SessionSelection::Service
+    } else if let Some(agent) = agent {
+        SessionSelection::Agent(agent)
+    } else {
+        SessionSelection::New
+    };
     Ok(SessionOptions {
-        session,
-        agent,
-        service,
+        selection,
         access,
         print_session,
         keep_session,

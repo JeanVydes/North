@@ -4,6 +4,7 @@ use north_domain::{
     ErrorCode, Event, ExecutionObservation, ExecutionOutcome, MessageEvent, Part,
     StandardErrorCode, StreamEvent,
 };
+use std::io;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 pub(super) async fn catalog<E: std::error::Error + 'static>(
@@ -11,8 +12,62 @@ pub(super) async fn catalog<E: std::error::Error + 'static>(
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<E>> {
     // Serialize only the public, scoped response, not a connection or envelope.
-    let line = serde_json::to_string(discovery).map_err(|_| Error::Protocol)?;
-    json_line(&line, output).await
+    let bytes = serialize_bounded(discovery)?;
+    write_line(&bytes, output).await
+}
+
+/// Serializes with the output bound applied during encoding, so an
+/// oversized value fails before its full representation is allocated
+/// beyond the budget (a length check after `to_string` would only
+/// report damage already done).
+pub(super) fn serialize_bounded<E: std::error::Error + 'static, T: serde::Serialize>(
+    value: &T,
+) -> Result<Vec<u8>, Error<E>> {
+    struct Limited {
+        bytes: Vec<u8>,
+        exceeded: bool,
+    }
+    impl std::io::Write for Limited {
+        fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+            if self.bytes.len().saturating_add(chunk.len()) > MAX_OUTPUT_BYTES {
+                self.exceeded = true;
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "bounded output"));
+            }
+            self.bytes.extend_from_slice(chunk);
+            Ok(chunk.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = Limited {
+        bytes: Vec::new(),
+        exceeded: false,
+    };
+    match serde_json::to_writer(&mut writer, value) {
+        Ok(()) => Ok(writer.bytes),
+        Err(_) if writer.exceeded => Err(Error::Limit),
+        Err(_) => Err(Error::Protocol),
+    }
+}
+
+/// Bounded serialization rendered as one JSON line for small protocol
+/// values (operation outcomes), sharing the encoding-time bound.
+pub(super) fn json_value<E: std::error::Error + 'static, T: serde::Serialize>(
+    value: &T,
+) -> Result<String, Error<E>> {
+    let bytes = serialize_bounded(value)?;
+    String::from_utf8(bytes).map_err(|_| Error::Protocol)
+}
+
+async fn write_line<E: std::error::Error + 'static>(
+    bytes: &[u8],
+    output: &mut (impl AsyncWrite + Unpin),
+) -> Result<(), Error<E>> {
+    output.write_all(bytes).await?;
+    output.write_all(b"\n").await?;
+    output.flush().await?;
+    Ok(())
 }
 
 pub(super) async fn json_line<E: std::error::Error + 'static>(
@@ -35,8 +90,8 @@ pub(super) async fn event_line<E: std::error::Error + 'static>(
     envelope: &north_domain::Envelope<north_domain::Event>,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<E>> {
-    let line = serde_json::to_string(envelope).map_err(|_| Error::Protocol)?;
-    json_line(&line, output).await
+    let bytes = serialize_bounded(envelope)?;
+    write_line(&bytes, output).await
 }
 
 pub(super) fn status<E: std::error::Error + 'static>(

@@ -82,9 +82,11 @@ impl<'a> OperationRegistrar<'a> {
         H::Input: DeserializeOwned + Send + JsonSchema + 'static,
         H::Output: Serialize + JsonSchema + Send + 'static,
     {
+        let descriptor = work.descriptor();
         let adapter = SupervisedAdapter {
             work: Arc::new(work),
             behavior: self.behavior.clone(),
+            descriptor,
         };
         let result = self
             .registry
@@ -123,6 +125,7 @@ impl<H: OperationHandler<NorthDomain>> OperationHandler<NorthDomain> for ReadOnl
 struct SupervisedAdapter<H> {
     work: Arc<H>,
     behavior: Behavior,
+    descriptor: crate::OperationDescriptor,
 }
 
 impl<H: SupervisedWork> OperationSpec<NorthDomain> for SupervisedAdapter<H> {
@@ -130,7 +133,7 @@ impl<H: SupervisedWork> OperationSpec<NorthDomain> for SupervisedAdapter<H> {
     type Output = H::Output;
 
     fn descriptor(&self) -> crate::OperationDescriptor {
-        self.work.descriptor()
+        self.descriptor.clone()
     }
 }
 

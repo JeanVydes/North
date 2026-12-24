@@ -5,8 +5,8 @@
 use super::*;
 use norte_core::{
     CallId, Citation, CitationSource, ContinuityFragment, ContinuityScope, ContinuitySemantics,
-    ExtensionPart, FinishReason, MediaKind, MediaMetadata, MimeType, Part, ProviderTool,
-    ReasoningVisibility, Usage, WireFamily,
+    ContinuityToken, ExtensionPart, FinishReason, MediaKind, MediaMetadata, MimeType, Part,
+    ProviderTool, ReasoningVisibility, TextPart, Usage, WireFamily,
 };
 use north_runtime::{
     Fingerprint, PrincipalId, RequestKey, ScopeId, Submission,
@@ -29,6 +29,7 @@ fn ready() -> Position {
     Position {
         cursor: Cursor::new(1),
         progress: Progress::BeforeMessage,
+        reasoning: BTreeMap::new(),
     }
 }
 
@@ -36,6 +37,7 @@ fn opened() -> Position {
     Position {
         cursor: Cursor::new(2),
         progress: Progress::Opened,
+        reasoning: BTreeMap::new(),
     }
 }
 
@@ -64,15 +66,15 @@ fn observation_replay_preserves_opening_and_native_text_events()
         Position::decode(&opened)?.project(&id, Cursor::new(2), first)?,
         Some((added.clone(), part.clone()))
     );
+    let Event::Message(observed) = &part else {
+        return Err("expected message event".into());
+    };
     assert_eq!(
-        part,
-        visible(
-            &id,
-            NorthMessageEvent::Stream(StreamEvent::TextDelta {
-                index: 0,
-                text: "é".into()
-            })
-        )
+        observed.value,
+        NorthMessageEvent::Stream(StreamEvent::TextDelta {
+            index: 0,
+            text: "é".into()
+        })
     );
     let (_, event) = Position::decode(&added)?
         .project(
@@ -169,29 +171,6 @@ fn native_kinds(
                 data: serde_json::Number::from(0).into(),
             }),
         },
-        StreamEvent::Continuity {
-            index: 0,
-            fragment: ContinuityFragment::new(
-                WireFamily::new("test.wire")?,
-                ContinuityScope::Any,
-                1,
-                ContinuitySemantics::Append,
-                vec![9],
-            ),
-        },
-        StreamEvent::SafetyRatings { ratings: vec![] },
-        StreamEvent::Logprobs {
-            index: 0,
-            entries: vec![],
-        },
-        StreamEvent::ResponseMetadata {
-            http_status: Some(200),
-            retry_count: None,
-            resolved_model: Some("model".into()),
-            provider_request_id: None,
-            provider_response_id: None,
-            provider_conversation_id: None,
-        },
         StreamEvent::Finish(FinishReason::ToolCalls),
     ])
 }
@@ -209,7 +188,11 @@ fn every_native_event_kind_is_forwarded_verbatim() -> Result<(), Box<dyn std::er
         let (token, projected) = opened()
             .project(&id, Cursor::new(3), native(event.clone()))?
             .ok_or("missing projection")?;
-        assert_eq!(token.as_str(), "3:open", "{event:?}");
+        assert!(
+            token.as_str().starts_with("3:open"),
+            "{event:?} token {}",
+            token.as_str()
+        );
         assert_eq!(
             projected,
             visible(&id, NorthMessageEvent::Stream(event.clone())),
@@ -220,12 +203,164 @@ fn every_native_event_kind_is_forwarded_verbatim() -> Result<(), Box<dyn std::er
 }
 
 #[test]
+fn withheld_native_kinds_produce_no_frame() -> Result<(), Box<dyn std::error::Error>> {
+    let id = ExecutionId::generate();
+    let withheld = vec![
+        StreamEvent::Continuity {
+            index: 0,
+            fragment: ContinuityFragment::new(
+                WireFamily::new("test.wire")?,
+                ContinuityScope::Any,
+                1,
+                ContinuitySemantics::Append,
+                vec![9],
+            ),
+        },
+        StreamEvent::ResponseMetadata {
+            http_status: Some(200),
+            retry_count: None,
+            resolved_model: Some("model".into()),
+            provider_request_id: None,
+            provider_response_id: None,
+            provider_conversation_id: None,
+        },
+        StreamEvent::Logprobs {
+            index: 0,
+            entries: vec![],
+        },
+        StreamEvent::SafetyRatings { ratings: vec![] },
+    ];
+    for event in withheld {
+        let projected = opened().project(&id, Cursor::new(3), native(event.clone()))?;
+        assert!(projected.is_none(), "{event:?} must be withheld");
+    }
+    Ok(())
+}
+
+#[test]
+fn reasoning_visibility_gates_deltas_across_resume() -> Result<(), Box<dyn std::error::Error>> {
+    let id = ExecutionId::generate();
+    let mut position = opened();
+    let redacted = position.project(
+        &id,
+        Cursor::new(3),
+        native(StreamEvent::ReasoningStart {
+            index: 1,
+            visibility: ReasoningVisibility::Redacted,
+        }),
+    )?;
+    assert!(redacted.is_none());
+    let delta = position.project(
+        &id,
+        Cursor::new(4),
+        native(StreamEvent::ReasoningDelta {
+            index: 1,
+            text: "hidden".into(),
+        }),
+    )?;
+    assert!(delta.is_none());
+
+    let (token, started) = opened()
+        .project(
+            &id,
+            Cursor::new(3),
+            native(StreamEvent::ReasoningStart {
+                index: 1,
+                visibility: ReasoningVisibility::Full,
+            }),
+        )?
+        .ok_or("missing visible reasoning start")?;
+    assert_eq!(token.as_str(), "3:open:r1F");
+    assert!(matches!(
+        started,
+        Event::Message(Observed {
+            value: NorthMessageEvent::Stream(StreamEvent::ReasoningStart { .. }),
+            ..
+        })
+    ));
+    let mut resumed = Position::decode(&token)?;
+    let delta = resumed
+        .project(
+            &id,
+            Cursor::new(4),
+            native(StreamEvent::ReasoningDelta {
+                index: 1,
+                text: "shown".into(),
+            }),
+        )?
+        .ok_or("missing visible reasoning delta")?;
+    assert!(matches!(
+        delta.1,
+        Event::Message(Observed {
+            value: NorthMessageEvent::Stream(StreamEvent::ReasoningDelta { text, .. }),
+            ..
+        }) if text == "shown"
+    ));
+    Ok(())
+}
+
+#[test]
+fn whole_parts_are_sanitized_before_forwarding() -> Result<(), Box<dyn std::error::Error>> {
+    let id = ExecutionId::generate();
+    let token = ContinuityToken::new(
+        WireFamily::new("test.wire")?,
+        ContinuityScope::Any,
+        1,
+        vec![9],
+    );
+    let dirty = Part::Text(TextPart {
+        text: "hi".into(),
+        citations: vec![],
+        continuity: Some(token),
+    });
+    let (forwarded_token, event) = opened()
+        .project(
+            &id,
+            Cursor::new(3),
+            native(StreamEvent::Part {
+                index: 0,
+                part: dirty,
+            }),
+        )?
+        .ok_or("missing sanitized part")?;
+    assert_eq!(forwarded_token.as_str(), "3:open");
+    assert_eq!(
+        event,
+        visible(
+            &id,
+            NorthMessageEvent::Stream(StreamEvent::Part {
+                index: 0,
+                part: Part::Text(TextPart {
+                    text: "hi".into(),
+                    citations: vec![],
+                    continuity: None,
+                }),
+            })
+        )
+    );
+    let redacted = opened().project(
+        &id,
+        Cursor::new(3),
+        native(StreamEvent::Part {
+            index: 1,
+            part: Part::Reasoning(norte_core::ReasoningPart {
+                visibility: ReasoningVisibility::Redacted,
+                text: String::new(),
+                continuity: None,
+            }),
+        }),
+    )?;
+    assert!(redacted.is_none());
+    Ok(())
+}
+
+#[test]
 fn usage_is_published_on_the_usage_event_at_any_progress() -> Result<(), Box<dyn std::error::Error>>
 {
     let id = ExecutionId::generate();
     let mut usage = Usage::default();
     usage.input_tokens = Some(11);
-    for (position, marker) in [(ready(), "3:ready"), (opened(), "3:open")] {
+    for (mut position, marker) in [(ready(), "3:ready"), (opened(), "3:open")] {
         let (token, event) = position
             .project(
                 &id,

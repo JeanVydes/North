@@ -1,7 +1,14 @@
 //! Installed text bindings and the inference selection content they read.
 
 use super::{BTreeMap, BoundModel, NorthAgent, RuntimeError};
+use norte::Message;
 use raep_types::{ExtensionContent, ExtensionName};
+
+/// Largest serialized submitted message the stock text service admits.
+/// Aligned with the operation payload policy: one frame can carry at
+/// most this much submitted content, so the bound is checked before
+/// admission rather than discovered at the provider.
+pub(super) const MAX_SUBMIT_BYTES: usize = 1024 * 1024;
 
 /// Installed text bindings: one public agent descriptor, one default alias and
 /// the rest selectable per execution through the inference selection part.
@@ -35,16 +42,21 @@ impl TextServices {
     }
 }
 
-/// One text prompt and at most one inference selection, read from native Norte
-/// message parts. Anything else is not a request this host serves.
-pub(super) fn inference_content(
-    parts: &[norte::Part],
-) -> Result<(String, Option<north_selection::BindingAlias>), RuntimeError> {
-    let mut prompt = None;
+/// Extracts the optional inference selection from a submitted native
+/// message and returns the message that remains for the provider: the
+/// selection part is North-internal routing content and is removed,
+/// every other part (text, media, tool results, extensions of other
+/// namespaces) is forwarded unchanged with the original envelope,
+/// including its role, origin and cache class. A message with no
+/// remaining parts, more than one selection, an undecodable selection
+/// or an oversized serialization is not a request this host serves.
+pub(super) fn submit_message(
+    message: &Message,
+) -> Result<(Message, Option<north_selection::BindingAlias>), RuntimeError> {
     let mut selected = None;
-    for part in parts {
+    let mut parts = Vec::with_capacity(message.parts.len());
+    for part in &message.parts {
         match part {
-            norte::Part::Text(text) if prompt.is_none() => prompt = Some(text.text.clone()),
             norte::Part::Extension(extension)
                 if extension.namespace == north_selection::EXTENSION =>
             {
@@ -61,12 +73,17 @@ pub(super) fn inference_content(
                     .map_err(|_| RuntimeError::Unsupported)?;
                 selected = Some(choice.binding);
             }
-            _ => return Err(RuntimeError::Unsupported),
+            other => parts.push(other.clone()),
         }
     }
-    let prompt = prompt.ok_or(RuntimeError::Unsupported)?;
-    if prompt.is_empty() || prompt.len() > 65_536 {
+    if parts.is_empty() {
         return Err(RuntimeError::Unsupported);
     }
-    Ok((prompt, selected))
+    let mut submitted = message.clone();
+    submitted.parts = parts;
+    let bytes = serde_json::to_vec(&submitted).map_err(|_| RuntimeError::Unsupported)?;
+    if bytes.len() > MAX_SUBMIT_BYTES {
+        return Err(RuntimeError::Unsupported);
+    }
+    Ok((submitted, selected))
 }

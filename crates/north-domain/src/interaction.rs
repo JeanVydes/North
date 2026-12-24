@@ -5,6 +5,13 @@
 //! client supplies in reply. Neither side is reduced to plain text — every
 //! Norte part (media, tool calls and results, reasoning, extensions)
 //! remains representable.
+//!
+//! Representable is not implemented: the stock host issues no
+//! challenges and answers none (its interaction port rejects every
+//! answer as explicitly unsupported), and no capability advertises
+//! interaction support beyond the vocabulary itself. A future host
+//! interaction producer must wire the port end to end before any of
+//! this is negotiated as available.
 use norte_core::Message;
 use raep_types::{ExtensionInteraction, InteractionRoute};
 use serde::{Deserialize, Serialize};

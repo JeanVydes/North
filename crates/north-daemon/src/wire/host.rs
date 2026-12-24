@@ -3,11 +3,11 @@
 mod keys;
 mod text;
 pub(crate) use text::TextServices;
-use text::inference_content;
+use text::submit_message;
 
 use super::{OperationGate, WireError};
 use keys::identity;
-use norte::{Message, ModelRequest, StreamLimits};
+use norte::{Message, ModelRequest};
 use north_domain::{
     NorthAgent, NorthDomain, NorthInteractionAnswer, NorthResource, NorthSessionTarget,
 };
@@ -130,7 +130,7 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async move {
             let _operation = self.enter(ctx.principal())?;
-            let binding: [u8; 32] = match target {
+            let binding: Option<[u8; 32]> = match target {
                 NorthSessionTarget::Agent(agent) => {
                     let text = self.text.as_ref().ok_or(RuntimeError::NotFound)?;
                     if agent != &text.descriptor.id
@@ -139,24 +139,22 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
                     {
                         return Err(RuntimeError::NotFound);
                     }
-                    text.model(None)?.deployment()
+                    Some(text.model(None)?.deployment())
                 }
                 NorthSessionTarget::Service => {
                     if ctx.key().resource() != &ResourceRef::Server {
                         return Err(RuntimeError::NotFound);
                     }
-                    [0u8; 32]
+                    None
                 }
                 NorthSessionTarget::Extension(extension) => {
-                    if ctx.key().resource()
-                        != &ResourceRef::Domain(NorthResource::Extension(extension.clone()))
-                    {
+                    if ctx.key().resource() != &ResourceRef::Extension(extension.clone()) {
                         return Err(RuntimeError::NotFound);
                     }
-                    [0u8; 32]
+                    None
                 }
             };
-            let (key, fingerprint) = identity(ctx, &binding)?;
+            let (key, fingerprint) = identity(ctx, binding.as_ref())?;
             let proposed = session_id(&SessionId::generate())?;
             let id = self
                 .supervisor
@@ -219,6 +217,15 @@ impl<S: Store + Send + Sync + 'static> ResourceAccess<NorthDomain> for Host<S> {
                     .exists(&self.owner, &session_id(session)?)
                     .await
                     .map_err(|error| failure(&error)),
+                // Extension resources are owned by their extension; the
+                // session binding only proves the resource is addressed
+                // inside an existing session, and the extension handler
+                // itself authorizes the addressed resource.
+                ResourceRef::Extension(_) => self
+                    .supervisor
+                    .exists(&self.owner, &session_id(session)?)
+                    .await
+                    .map_err(|error| failure(&error)),
                 _ => Ok(false),
             }
         })
@@ -229,6 +236,9 @@ impl<S: Store + Send + Sync + 'static> ResourceAccess<NorthDomain> for Host<S> {
         _: &'a Principal,
         _: &'a ResourceRef,
     ) -> RuntimeFuture<'a, ResourceResult<NorthDomain>> {
+        // The stock host serves no resource projection: discovery and
+        // operations are its read surface. This is an explicit
+        // unsupported, not a silent empty result.
         Box::pin(async { Err(RuntimeError::Unsupported) })
     }
 }
@@ -246,25 +256,20 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl<NorthDomain> for Host<S>
                 return Err(RuntimeError::NotFound);
             }
             let text = self.text.as_ref().ok_or(RuntimeError::Unsupported)?;
-            let (prompt, selected) = inference_content(&message.parts)?;
+            let (submitted, selected) = submit_message(&message)?;
             let model = text.model(selected.as_ref())?;
-            let (key, fingerprint) = identity(ctx, &model.deployment())?;
+            let (key, fingerprint) = identity(ctx, Some(&model.deployment()))?;
             let proposal = Submission::new(
                 Some(session_id(session)?),
                 key,
                 fingerprint,
                 execution_id(&ExecutionId::generate())?,
             );
-            let mut generation = ModelRequest::new(
-                model.reference().clone(),
-                vec![norte::Message::user(prompt)],
-            );
-            generation.limits = StreamLimits {
-                max_part_bytes: 1024 * 1024,
-                max_total_bytes: 1024 * 1024,
-                max_parts: 1,
-                max_continuity_bytes: 64 * 1024,
-            };
+            let mut generation = ModelRequest::new(model.reference().clone(), vec![submitted]);
+            // Stream bounds are the Norte SDK's canonical defaults, so a
+            // multi-part answer (reasoning, text, tool calls, media) is
+            // admitted exactly as the SDK admits it.
+            generation.limits = norte::StreamLimits::default();
             let id = self
                 .supervisor
                 .submit(&self.owner, proposal, model.clone(), generation)
@@ -303,3 +308,7 @@ impl<S: Store + Send + Sync + 'static> InteractionAccess<NorthDomain> for Host<S
         Box::pin(async { Err(RuntimeError::Unsupported) })
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/private/submit.rs"]
+mod tests;

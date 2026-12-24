@@ -1,8 +1,8 @@
 //! Generic RAEP event observation and execution cancellation.
 
-use super::session::{next, open, send, timestamp};
+use super::session::{acknowledge, next, open, send};
 use super::{Error, MAX_EVENTS, OwnedSession, invoke, output};
-use crate::args::{CancelCommand, EventsCommand, SessionOptions};
+use crate::args::{CancelCommand, EventsCommand, SessionOptions, SessionSelection};
 use north_domain::NorthDomain;
 use north_domain::{
     CancelRequest, DiscoveryResult, Envelope, Event, ExecutionId, ExecutionLifecycle,
@@ -21,7 +21,7 @@ pub(super) async fn events<C: Carrier<NorthDomain>>(
     command: EventsCommand,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<C::Error>> {
-    let access = if options.session.is_some() {
+    let access = if matches!(options.selection, SessionSelection::Existing(_)) {
         north_domain::AttachAccess::Observe
     } else {
         north_domain::AttachAccess::AcquireController
@@ -34,13 +34,12 @@ pub(super) async fn events<C: Carrier<NorthDomain>>(
             return Err(Error::Protocol);
         };
         let message = envelope.message.clone();
-        client.confirm_processed(&item)?;
-        client
-            .acknowledge_confirmed(timestamp()?)
-            .await
-            .map_err(Error::Acknowledge)?
-            .ok_or(Error::Protocol)?;
+        // Deliver before acknowledging: the wire acknowledgement is
+        // the server-visible commit point and must never precede the
+        // consumer-visible write it claims was processed.
         output::event_line(envelope, output).await?;
+        client.confirm_processed(&item)?;
+        acknowledge(client).await?;
         seen = seen.saturating_add(1);
         if command.count.is_some_and(|limit| seen >= limit) {
             return Ok(());
@@ -78,8 +77,12 @@ pub(super) async fn cancel<C: Carrier<NorthDomain>>(
         execution: command.execution,
     });
     let id = send(client, request).await?;
-    let response = invoke::answer(client, &id, |_| {}).await?;
-    let line = serde_json::to_string(&response).map_err(|_| Error::Protocol)?;
+    let response = if matches!(options.selection, SessionSelection::Existing(_)) {
+        invoke::answer_visible(client, &id, output).await?
+    } else {
+        invoke::answer(client, &id, |_| {}).await?
+    };
+    let line = output::json_value(&response)?;
     output::json_line(&line, output).await
 }
 
@@ -91,11 +94,22 @@ pub(super) async fn follow_execution<C: Carrier<NorthDomain>>(
     early: Vec<Envelope<Event>>,
     output: &mut (impl AsyncWrite + Unpin),
 ) -> Result<(), Error<C::Error>> {
-    for envelope in early {
-        output::event_line(&envelope, output).await?;
+    // Buffered events were confirmed locally (stream bookkeeping) but
+    // deliberately not acknowledged on the wire: acknowledgement now
+    // follows their actual delivery to the consumer, in batch.
+    let mut early_terminal = None;
+    for envelope in &early {
+        output::event_line(envelope, output).await?;
         if terminal_for(&envelope.message, execution) {
-            return settled_status(&envelope.message);
+            early_terminal = Some(envelope.message.clone());
+            break;
         }
+    }
+    if !early.is_empty() {
+        acknowledge(client).await?;
+    }
+    if let Some(message) = &early_terminal {
+        return settled_status(message);
     }
     for _ in 0..MAX_EVENTS {
         let item = next(client).await?;
@@ -103,13 +117,9 @@ pub(super) async fn follow_execution<C: Carrier<NorthDomain>>(
             return Err(Error::Protocol);
         };
         let message = envelope.message.clone();
-        client.confirm_processed(&item)?;
-        client
-            .acknowledge_confirmed(timestamp()?)
-            .await
-            .map_err(Error::Acknowledge)?
-            .ok_or(Error::Protocol)?;
         output::event_line(envelope, output).await?;
+        client.confirm_processed(&item)?;
+        acknowledge(client).await?;
         if terminal_for(&message, execution) {
             return settled_status(&message);
         }

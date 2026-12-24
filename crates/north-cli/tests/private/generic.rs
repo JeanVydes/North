@@ -5,7 +5,9 @@ mod peer;
 
 use super::{Error, execute_with};
 use crate::CommandKind;
-use crate::args::{CancelCommand, EventsCommand, InvokeCommand, ResourceSpec, SessionOptions};
+use crate::args::{
+    CancelCommand, EventsCommand, InvokeCommand, ResourceSpec, SessionOptions, SessionSelection,
+};
 use north_domain::ExecutionId;
 use peer::{contract, deadline, events, peer};
 use std::io;
@@ -59,7 +61,7 @@ async fn service_session_needs_no_agent() -> Result<(), Error<io::Error>> {
         carrier,
         command,
         SessionOptions {
-            service: true,
+            selection: SessionSelection::Service,
             ..SessionOptions::default()
         },
         Vec::new(),
@@ -91,7 +93,7 @@ async fn events_reattaches_existing_session_and_stops_at_terminal() -> Result<()
         carrier,
         command,
         SessionOptions {
-            session: Some(session),
+            selection: SessionSelection::Existing(session),
             ..SessionOptions::default()
         },
         Vec::new(),
@@ -130,5 +132,32 @@ async fn cancel_sends_raep_cancel_and_prints_response() -> Result<(), Error<io::
     assert!(text.contains("response.cancellation_requested"), "{text}");
     assert!(text.contains(execution.as_str()), "{text}");
     assert!(seen.contains("cancel"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn submit_keeps_the_session_it_created() -> Result<(), Error<io::Error>> {
+    let execution = ExecutionId::generate();
+    let (carrier, seen) = peer(execution.clone(), vec![])?;
+    let command = CommandKind::Submit {
+        text: "hello".to_owned(),
+        binding: None,
+    };
+    let mut output = Vec::new();
+    let exchange = execute_with(
+        carrier,
+        command,
+        SessionOptions::default(),
+        Vec::new(),
+        &mut output,
+    )
+    .await?;
+    let (result, _) = exchange.finish(deadline()).await;
+    result?;
+    let text = String::from_utf8(output).map_err(|_| Error::Protocol)?;
+    assert!(text.contains(execution.as_str()), "{text}");
+    assert!(seen.contains("attach-create"));
+    assert!(seen.contains("submit"));
+    assert!(!seen.contains("close"), "submit must not close its session");
     Ok(())
 }

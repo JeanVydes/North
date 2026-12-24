@@ -1,7 +1,7 @@
 //! RAEP session lifecycle and request/response helpers.
 
 use super::{Error, OwnedSession, WINDOW};
-use crate::args::SessionOptions;
+use crate::args::{SessionOptions, SessionSelection};
 use north_domain::NorthDomain;
 use north_domain::{
     AgentId, AttachAccess, AttachMode, AttachRequest, Attachment, Control, Envelope, ErrorCode,
@@ -19,6 +19,20 @@ pub(super) fn timestamp<E: std::error::Error + 'static>() -> Result<i64, Error<E
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::Clock)?;
     i64::try_from(elapsed.as_millis()).map_err(|_| Error::Clock)
+}
+
+/// Sends the wire acknowledgement for everything confirmed so far.
+/// Callers must confirm only after the consumer has actually received
+/// the content; acknowledgement is the server-visible commit point.
+pub(super) async fn acknowledge<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
+) -> Result<(), Error<C::Error>> {
+    client
+        .acknowledge_confirmed(timestamp()?)
+        .await
+        .map_err(Error::Acknowledge)?
+        .ok_or(Error::Protocol)?;
+    Ok(())
 }
 
 pub(super) async fn send<C: Carrier<NorthDomain>>(
@@ -91,8 +105,8 @@ pub(super) async fn open<C: Carrier<NorthDomain>>(
     after: Option<StreamPosition>,
     access: AttachAccess,
 ) -> Result<Attachment, Error<C::Error>> {
-    if let Some(session) = &options.session {
-        if options.agent.is_some() || owned.is_some() {
+    if let SessionSelection::Existing(session) = &options.selection {
+        if owned.is_some() {
             return Err(Error::Options);
         }
         let effective = options.access.clone().unwrap_or(access);
@@ -104,12 +118,15 @@ pub(super) async fn open<C: Carrier<NorthDomain>>(
         return Ok(binding);
     }
     if after.is_some() {
+        // The parser admits replay cursors only for existing sessions;
+        // reaching creation with one is an internal invariant break.
         return Err(Error::Options);
     }
-    let target = if options.service {
-        NorthSessionTarget::Service
-    } else {
-        NorthSessionTarget::Agent(select_agent(catalog, options.agent.as_ref())?)
+    let target = match &options.selection {
+        SessionSelection::Agent(agent) => NorthSessionTarget::Agent(agent.clone()),
+        SessionSelection::Service => NorthSessionTarget::Service,
+        SessionSelection::New => NorthSessionTarget::Agent(select_agent(catalog, None)?),
+        SessionSelection::Existing(_) => return Err(Error::Options),
     };
     let binding = create(client, target, owned).await?;
     if options.keep_session

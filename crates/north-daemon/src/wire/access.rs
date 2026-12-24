@@ -50,13 +50,13 @@ impl Access {
             return supported && (self.permits_operation)(check);
         }
         match (&check.scope, &check.resource) {
-            (
-                Scope::Standard(StandardScope::Discover | StandardScope::Control),
-                ResourceRef::Server,
-            )
+            (Scope::Standard(StandardScope::Discover), ResourceRef::Server)
             | (
                 Scope::Standard(StandardScope::Control),
-                ResourceRef::Execution(_) | ResourceRef::Session(_),
+                ResourceRef::Server
+                | ResourceRef::Execution(_)
+                | ResourceRef::Session(_)
+                | ResourceRef::Extension(_),
             )
             | (
                 Scope::Standard(StandardScope::Observe | StandardScope::Interact),

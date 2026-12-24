@@ -118,6 +118,15 @@ impl Carrier<NorthDomain> for Peer {
                             );
                         }
                     }
+                    Request::Submit(_) => {
+                        self.seen.push("submit");
+                        self.respond(
+                            id,
+                            Response::Accepted(north_domain::ExecutionAccepted {
+                                execution: self.async_execution.clone(),
+                            }),
+                        );
+                    }
                     Request::Cancel(request) => {
                         self.seen.push("cancel");
                         self.respond(id, Response::CancellationRequested(request.execution));

@@ -1,12 +1,20 @@
 //! Deterministic projection. A cursor can stop between two wire observations
 //! derived from one immutable host record, without consuming the record twice.
 //!
-//! Every native inference event is forwarded verbatim as a
-//! [`NorthMessageEvent::Stream`] value — text, reasoning, refusal,
-//! tool-call, media, provider-tool, citation, continuity and metadata
-//! events alike. Usage is published on RAEP's dedicated usage event
-//! instead. Nothing is hidden: an unrecognized native event still
-//! advances the stream rather than being dropped or failing the walk.
+//! Exposure policy (explicit, applied here and nowhere else): the remote
+//! observer receives message content, not provider internals. Usage is
+//! published on RAEP's dedicated usage event. Continuity fragments,
+//! response metadata (provider request/response/conversation ids),
+//! logprobs and safety ratings are withheld — they are host-internal
+//! replay and diagnostics material, and a record carrying only withheld
+//! material advances the private cursor without producing a frame.
+//! Reasoning is forwarded only at `Full`/`Summary` visibility; at
+//! `Redacted`/`Omitted` visibility both its start and its deltas are
+//! withheld. Whole parts are forwarded with embedded continuity tokens
+//! stripped, recursively. Everything else — text, refusal, tool-call,
+//! media, provider-tool, citation and finish events — is forwarded
+//! verbatim, so authorized observation never needs to guess which
+//! native events existed.
 
 use super::{
     OperationGate,
@@ -20,9 +28,9 @@ use raep_types::{
     ErrorCode, Event, ExecutionId, ExecutionLifecycle, ExecutionObservation,
     ExecutionObservationPayload, ExecutionOutcome, Observed, StandardErrorCode,
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Progress {
     BeforeMessage,
     Opened,
@@ -33,6 +41,9 @@ enum Progress {
 struct Position {
     cursor: Cursor,
     progress: Progress,
+    /// Reasoning visibility by part index for the open message, carried
+    /// in the cursor token so a resumed projection keeps the policy.
+    reasoning: BTreeMap<u32, norte_core::ReasoningVisibility>,
 }
 
 impl Position {
@@ -42,92 +53,224 @@ impl Position {
             .split_once(':')
             .ok_or(RuntimeError::InvalidIdentifier)?;
         let cursor = Cursor::new(index.parse().map_err(|_| RuntimeError::InvalidIdentifier)?);
-        let progress = match marker {
-            "ready" => Progress::BeforeMessage,
-            "open" => Progress::Opened,
-            "closed" => Progress::Closed,
-            "done" => Progress::Settled,
-            _ => return Err(RuntimeError::InvalidIdentifier),
+        let (progress, reasoning) = match marker {
+            "ready" => (Progress::BeforeMessage, BTreeMap::new()),
+            "open" => (Progress::Opened, BTreeMap::new()),
+            "closed" => (Progress::Closed, BTreeMap::new()),
+            "done" => (Progress::Settled, BTreeMap::new()),
+            rest => {
+                let Some(encoded) = rest.strip_prefix("open:r") else {
+                    return Err(RuntimeError::InvalidIdentifier);
+                };
+                let mut reasoning = BTreeMap::new();
+                for pair in encoded.split(',') {
+                    let (digits, code) = pair.split_at(pair.len().saturating_sub(1));
+                    let visibility = match code {
+                        "F" => norte_core::ReasoningVisibility::Full,
+                        "S" => norte_core::ReasoningVisibility::Summary,
+                        "R" => norte_core::ReasoningVisibility::Redacted,
+                        _ => return Err(RuntimeError::InvalidIdentifier),
+                    };
+                    let index: u32 = digits
+                        .parse()
+                        .map_err(|_| RuntimeError::InvalidIdentifier)?;
+                    reasoning.insert(index, visibility);
+                }
+                (Progress::Opened, reasoning)
+            }
         };
-        Ok(Self { cursor, progress })
+        Ok(Self {
+            cursor,
+            progress,
+            reasoning,
+        })
     }
 
-    fn emit(
-        self,
-        event: Event<NorthDomain>,
-    ) -> Result<(ObservationCursor, Event<NorthDomain>), RuntimeError> {
-        let marker = match self.progress {
-            Progress::BeforeMessage => "ready",
-            Progress::Opened => "open",
-            Progress::Closed => "closed",
-            Progress::Settled => "done",
+    fn token(&self, cursor: Cursor) -> Result<ObservationCursor, RuntimeError> {
+        self.token_with(self.progress, cursor)
+    }
+
+    fn token_with(
+        &self,
+        progress: Progress,
+        cursor: Cursor,
+    ) -> Result<ObservationCursor, RuntimeError> {
+        let marker = match progress {
+            Progress::BeforeMessage => "ready".to_owned(),
+            Progress::Closed => "closed".to_owned(),
+            Progress::Settled => "done".to_owned(),
+            Progress::Opened => {
+                if self.reasoning.is_empty() {
+                    "open".to_owned()
+                } else {
+                    let pairs: Vec<String> = self
+                        .reasoning
+                        .iter()
+                        .map(|(index, visibility)| {
+                            let code = match visibility {
+                                norte_core::ReasoningVisibility::Full => "F",
+                                norte_core::ReasoningVisibility::Summary => "S",
+                                _ => "R",
+                            };
+                            format!("{index}{code}")
+                        })
+                        .collect();
+                    format!("open:r{}", pairs.join(","))
+                }
+            }
         };
-        Ok((
-            ObservationCursor::new(format!("{}:{marker}", self.cursor.get()))?,
-            event,
-        ))
+        ObservationCursor::new(format!("{}:{marker}", cursor.get()))
     }
 
     fn project(
-        &self,
+        &mut self,
         id: &ExecutionId,
         next: Cursor,
         item: Observation,
     ) -> Result<Option<(ObservationCursor, Event<NorthDomain>)>, RuntimeError> {
-        let (cursor, progress, event) = match (item, self.progress) {
-            (Observation::Started, Progress::BeforeMessage) => (
-                next,
-                Progress::BeforeMessage,
+        match item {
+            Observation::Started if self.progress == Progress::BeforeMessage => Ok(Some((
+                self.token(next)?,
                 lifecycle(id, ExecutionLifecycle::Active),
-            ),
-            (Observation::Inference(native), _) => {
-                return self.project_native(id, next, *native).map(Some);
-            }
-            (Observation::Terminal(_), Progress::Opened) => (
-                self.cursor,
-                Progress::Closed,
+            ))),
+            Observation::Inference(native) => self.project_native(id, next, *native),
+            Observation::Terminal(_) if self.progress == Progress::Opened => Ok(Some((
+                self.token_at(Progress::Closed, self.cursor)?,
                 visible(id, NorthMessageEvent::Closed(message_id(id)?)),
-            ),
-            (Observation::Terminal(outcome), Progress::Closed | Progress::BeforeMessage) => {
+            ))),
+            Observation::Terminal(outcome)
+                if matches!(self.progress, Progress::Closed | Progress::BeforeMessage) =>
+            {
                 let phase = ExecutionLifecycle::Settled {
                     outcome: settlement(outcome),
                 };
-                (next, Progress::Settled, lifecycle(id, phase))
+                Ok(Some((
+                    self.token_at(Progress::Settled, next)?,
+                    lifecycle(id, phase),
+                )))
             }
-            _ => return Err(RuntimeError::InvalidIdentifier),
-        };
-        Self { cursor, progress }.emit(event).map(Some)
+            _ => Err(RuntimeError::InvalidIdentifier),
+        }
+    }
+
+    fn token_at(
+        &self,
+        progress: Progress,
+        cursor: Cursor,
+    ) -> Result<ObservationCursor, RuntimeError> {
+        self.token_with(progress, cursor)
     }
 
     fn project_native(
+        &mut self,
+        id: &ExecutionId,
+        next: Cursor,
+        event: StreamEvent,
+    ) -> Result<Option<(ObservationCursor, Event<NorthDomain>)>, RuntimeError> {
+        match event {
+            StreamEvent::Usage(usage) => Ok(Some((
+                self.token(next)?,
+                Event::Usage(Observed {
+                    execution: id.clone(),
+                    value: usage,
+                }),
+            ))),
+            StreamEvent::Continuity { .. }
+            | StreamEvent::ResponseMetadata { .. }
+            | StreamEvent::Logprobs { .. }
+            | StreamEvent::SafetyRatings { .. } => Ok(None),
+            StreamEvent::ReasoningStart { index, visibility } => {
+                self.reasoning.insert(index, visibility);
+                if matches!(
+                    visibility,
+                    norte_core::ReasoningVisibility::Full
+                        | norte_core::ReasoningVisibility::Summary
+                ) {
+                    self.forward(id, next, StreamEvent::ReasoningStart { index, visibility })
+                } else {
+                    Ok(None)
+                }
+            }
+            StreamEvent::ReasoningDelta { index, .. }
+                if matches!(
+                    self.reasoning.get(&index),
+                    Some(
+                        norte_core::ReasoningVisibility::Redacted
+                            | norte_core::ReasoningVisibility::Omitted
+                    )
+                ) =>
+            {
+                Ok(None)
+            }
+            StreamEvent::Part { index, part } => {
+                let part = sanitized(part);
+                if matches!(
+                    &part,
+                    norte::Part::Reasoning(part)
+                        if matches!(
+                            part.visibility,
+                            norte_core::ReasoningVisibility::Redacted
+                                | norte_core::ReasoningVisibility::Omitted
+                        )
+                ) {
+                    return Ok(None);
+                }
+                self.forward(id, next, StreamEvent::Part { index, part })
+            }
+            other => self.forward(id, next, other),
+        }
+    }
+
+    fn forward(
         &self,
         id: &ExecutionId,
         next: Cursor,
         event: StreamEvent,
-    ) -> Result<(ObservationCursor, Event<NorthDomain>), RuntimeError> {
-        if let StreamEvent::Usage(usage) = event {
-            return Self {
-                cursor: next,
-                progress: self.progress,
-            }
-            .emit(Event::Usage(Observed {
-                execution: id.clone(),
-                value: usage,
-            }));
-        }
+    ) -> Result<Option<(ObservationCursor, Event<NorthDomain>)>, RuntimeError> {
         match self.progress {
-            Progress::BeforeMessage => Self {
-                cursor: self.cursor,
-                progress: Progress::Opened,
-            }
-            .emit(visible(id, NorthMessageEvent::Opened(message_id(id)?))),
-            Progress::Opened => Self {
-                cursor: next,
-                progress: Progress::Opened,
-            }
-            .emit(visible(id, NorthMessageEvent::Stream(event))),
+            Progress::BeforeMessage => Ok(Some((
+                self.token_with(Progress::Opened, self.cursor)?,
+                visible(id, NorthMessageEvent::Opened(message_id(id)?)),
+            ))),
+            Progress::Opened => Ok(Some((
+                self.token(next)?,
+                visible(id, NorthMessageEvent::Stream(event)),
+            ))),
             Progress::Closed | Progress::Settled => Err(RuntimeError::InvalidIdentifier),
         }
+    }
+}
+
+/// Removes embedded continuity tokens from a whole part, recursively for
+/// tool results. Continuity material is host-internal replay state and
+/// never crosses the remote boundary inside a part.
+fn sanitized(part: norte::Part) -> norte::Part {
+    match part {
+        norte::Part::Text(mut part) => {
+            part.continuity = None;
+            norte::Part::Text(part)
+        }
+        norte::Part::Reasoning(mut part) => {
+            part.continuity = None;
+            norte::Part::Reasoning(part)
+        }
+        norte::Part::ToolCall(mut part) => {
+            part.continuity = None;
+            norte::Part::ToolCall(part)
+        }
+        norte::Part::ProviderToolCall(mut part) => {
+            part.continuity = None;
+            norte::Part::ProviderToolCall(part)
+        }
+        norte::Part::ProviderToolResult(mut part) => {
+            part.continuity = None;
+            norte::Part::ProviderToolResult(part)
+        }
+        norte::Part::ToolResult(mut part) => {
+            part.parts = part.parts.into_iter().map(sanitized).collect();
+            norte::Part::ToolResult(part)
+        }
+        other => other,
     }
 }
 
@@ -198,19 +341,22 @@ impl<S: Store + Send + Sync + 'static> ExecutionObservationPort<NorthDomain> for
                 let start = Position {
                     cursor: Cursor::new(0),
                     progress: Progress::BeforeMessage,
+                    reasoning: BTreeMap::new(),
                 };
-                return start
-                    .emit(lifecycle(id, ExecutionLifecycle::Admitted))
-                    .map(Some);
+                let admitted = start.token(Cursor::new(0))?;
+                return Ok(Some((
+                    admitted,
+                    lifecycle(id, ExecutionLifecycle::Admitted),
+                )));
             };
             let mut position = Position::decode(token)?;
-            if matches!(position.progress, Progress::Settled) {
+            if position.progress == Progress::Settled {
                 return Ok(None);
             }
             let execution = execution_id(id)?;
-            // Every native event becomes exactly one wire observation.
-            // The loop only guards the theoretical empty-projection case;
-            // the cursor never advances past a record without emitting it.
+            // Withheld native events advance only the private host
+            // cursor (and the in-memory reasoning-visibility state);
+            // every other record produces exactly one wire observation.
             for _ in 0..=16_384 {
                 let Some((next, item)) = self
                     .reader

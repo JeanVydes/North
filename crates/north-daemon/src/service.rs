@@ -232,7 +232,14 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn stock_operations() -> (OperationRegistry, fn(&ScopeCheck) -> bool) {
-    (OperationRegistry::new(16, 16_384, 16_384), |_| false)
+    (
+        OperationRegistry::new(
+            operations::MAX_OPERATIONS,
+            operations::MAX_OPERATION_SCHEMA_BYTES,
+            operations::MAX_OPERATION_PAYLOAD_BYTES,
+        ),
+        |_| false,
+    )
 }
 
 mod admin;
