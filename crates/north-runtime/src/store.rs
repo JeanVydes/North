@@ -84,27 +84,23 @@ pub trait Store {
         session: &SessionId,
     ) -> impl Future<Output = Stored<SessionId, Self::Error>> + Send;
 
-    /// Create a session and record agent metadata as one coherent transition
-    /// when the backend supports it.
+    /// Create a session and record agent metadata as one coherent transition.
+    ///
+    /// Backends that cannot guarantee atomic creation with agent metadata must
+    /// fail explicitly; they must not create a session without the bound agent.
     ///
     /// # Errors
-    /// Conflict on fingerprint mismatch, closed receipt or duplicate ID.
+    /// Returns [`StoreError::Unsupported`] by default. Implementations that
+    /// support agent sessions must override this method atomically.
     fn create_with_agent(
         &self,
-        owner: &Owner,
-        key: &RequestKey,
-        fingerprint: &Fingerprint,
-        session: &SessionId,
-        agent: &str,
-    ) -> impl Future<Output = Stored<SessionId, Self::Error>> + Send
-    where
-        Self: Sync,
-    {
-        async move {
-            let id = self.create(owner, key, fingerprint, session).await?;
-            self.record_session_agent(owner, &id, agent).await?;
-            Ok(id)
-        }
+        _owner: &Owner,
+        _key: &RequestKey,
+        _fingerprint: &Fingerprint,
+        _session: &SessionId,
+        _agent: &str,
+    ) -> impl Future<Output = Stored<SessionId, Self::Error>> + Send {
+        std::future::ready(Err(StoreError::Unsupported))
     }
 
     /// Foreign and closed sessions are indistinguishable from missing ones.
@@ -151,17 +147,18 @@ pub trait Store {
     /// Records concrete agent metadata for an open owned agent session.
     ///
     /// This is session metadata and is not part of the admission fingerprint
-    /// or request key. Backends that do not persist this metadata may ignore it.
+    /// or request key. Backends that cannot persist this metadata must fail
+    /// explicitly.
     ///
     /// # Errors
-    /// Reports storage unavailability or corruption.
+    /// Returns [`StoreError::Unsupported`] by default.
     fn record_session_agent(
         &self,
         _owner: &Owner,
         _session: &SessionId,
         _agent: &str,
     ) -> impl Future<Output = Stored<(), Self::Error>> + Send {
-        std::future::ready(Ok(()))
+        std::future::ready(Err(StoreError::Unsupported))
     }
 
     /// Close an owned session idempotently.

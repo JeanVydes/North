@@ -10,7 +10,8 @@ use north_extension_api::{CompositionError, ExtensionId, ExtensionManifest};
 use north_extension_host::{HostError, HostServiceDeclaration, HostServiceSet, HostServiceSource};
 use north_operation_api::{
     Behavior, OperationContract, OperationContractId, OperationContributor, OperationError,
-    OperationRegistrar, OperationRegistry, OperationSource, ScopeCheck,
+    OperationRegistrar, OperationRegistry, OperationSource, ScopeCheck, SessionBinding,
+    SessionBindingContract,
 };
 use north_runtime::supervisor::Supervisor;
 use north_runtime::{Owner, Store};
@@ -44,10 +45,12 @@ pub(crate) const MAX_OPERATION_PAYLOAD_BYTES: usize = 1024 * 1024;
 /// Returns a composition error only if the canonical contract constants are invalid.
 pub(super) fn reserved_declarations() -> Result<BTreeSet<HostServiceDeclaration>, CompositionError>
 {
-    Ok(BTreeSet::from([HostServiceDeclaration::new::<
-        OperationContract,
-    >()
-    .map_err(|_| CompositionError::InvalidContractId)?]))
+    Ok(BTreeSet::from([
+        HostServiceDeclaration::new::<OperationContract>()
+            .map_err(|_| CompositionError::InvalidContractId)?,
+        HostServiceDeclaration::new::<SessionBindingContract>()
+            .map_err(|_| CompositionError::InvalidContractId)?,
+    ]))
 }
 
 /// Registry entries installed by extensions in one daemon instance.
@@ -62,6 +65,8 @@ struct OperationState {
 pub(crate) struct OperationServices<S: Store> {
     state: Arc<Mutex<OperationState>>,
     behavior: Behavior,
+    supervisor: Supervisor<S>,
+    owner: Owner,
     revoked: CancellationToken,
     reserved: BTreeSet<HostServiceDeclaration>,
     marker: std::marker::PhantomData<fn() -> S>,
@@ -94,6 +99,8 @@ impl<S: Store + Send + Sync + 'static> OperationServices<S> {
                 failed: false,
             })),
             behavior,
+            supervisor: supervisor.clone(),
+            owner: owner.clone(),
             revoked,
             reserved: reserved_declarations()?,
             marker: std::marker::PhantomData,
@@ -166,7 +173,43 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for OperationServices<S
     ) -> Result<HostServiceSet, HostError> {
         let mut set = HostServiceSet::new();
         set.provide::<OperationContract>(Arc::new(self.handle(manifest)))?;
+        set.provide::<SessionBindingContract>(Arc::new(SessionBindingService {
+            supervisor: self.supervisor.clone(),
+            owner: self.owner.clone(),
+        }))?;
         Ok(set)
+    }
+}
+
+struct SessionBindingService<S: Store> {
+    supervisor: Supervisor<S>,
+    owner: Owner,
+}
+
+#[async_trait::async_trait]
+impl<S: Store + Send + Sync + 'static> SessionBinding for SessionBindingService<S> {
+    async fn agent_for_session(
+        &self,
+        _principal: &raep_types::Principal,
+        session: &raep_types::SessionId,
+    ) -> Result<Option<String>, north_operation_api::RuntimeError> {
+        let id = north_runtime::SessionId::new(session.as_str())
+            .map_err(|_| north_operation_api::RuntimeError::InvalidIdentifier)?;
+        self.supervisor
+            .session_agent(&self.owner, &id)
+            .await
+            .map_err(|error| match error {
+                north_runtime::supervisor::SupervisionError::Missing => {
+                    north_operation_api::RuntimeError::NotFound
+                }
+                north_runtime::supervisor::SupervisionError::Unsupported => {
+                    north_operation_api::RuntimeError::Unsupported
+                }
+                _ => north_operation_api::RuntimeError::Failed {
+                    message: "session lookup failed".to_owned(),
+                    retryable: false,
+                },
+            })
     }
 }
 
