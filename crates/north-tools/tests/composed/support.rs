@@ -14,8 +14,6 @@ use std::str::FromStr;
 
 pub(super) type R<T = ()> = Result<T, Box<dyn Error>>;
 
-/// North revision integrated for this stage (Stage C.1 merge commit).
-pub(super) const NORTH_REV: &str = "17ed3284fd8a62dab9c65e37f89327b4bf660432";
 /// Fixture-only daemon bearer credential.
 pub(super) const TOKEN: &str = "north-fixture-only-control-secret-00001";
 
@@ -199,7 +197,8 @@ package = "example-tool-consumer"
 
 fn options() -> R<SyncOptions> {
     let mut options = SyncOptions::new(RepositoryUrl::new("https://github.com/JeanVydes/North")?);
-    options.north_revision = Some(GitRevision::from_str(NORTH_REV)?);
+    let revision = git(&north_extensions_root()?, &["rev-parse", "HEAD"])?;
+    options.north_revision = Some(GitRevision::from_str(&revision)?);
     options.profile = BuildProfile::Dev;
     Ok(options)
 }
