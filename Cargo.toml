@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/north-domain", "crates/north-runtime", "crates/north-record-codec", "crates/north-daemon", "crates/north-cli", "crates/north-store-memory", "crates/north-store-sql", "crates/north-selection", "crates/north-extension-api", "crates/north-extension-host", "crates/north-inference-api", "crates/north-operation-api"]
+members = ["crates/north-domain", "crates/north-runtime", "crates/north-record-codec", "crates/north-daemon", "crates/north-cli", "crates/north-store-memory", "crates/north-store-sql", "crates/north-selection", "crates/north-extension-api", "crates/north-extension-host", "crates/north-inference-api", "crates/north-operation-api", "crates/north-conversations", "crates/north-conversations-contract", "crates/north-tools"]
 resolver = "3"
 
 [workspace.package]
@@ -17,6 +17,10 @@ north-extension-api = { path = "crates/north-extension-api", version = "=0.1.0" 
 north-extension-host = { path = "crates/north-extension-host", version = "=0.1.0" }
 north-inference-api = { path = "crates/north-inference-api", version = "=0.1.0" }
 north-operation-api = { path = "crates/north-operation-api", version = "=0.1.0" }
+north-daemon = { path = "crates/north-daemon", version = "=0.1.0" }
+north-store-memory = { path = "crates/north-store-memory", version = "=0.1.0" }
+north-conversations-contract = { path = "crates/north-conversations-contract", version = "=0.1.0" }
+north-tools = { path = "crates/north-tools", version = "=0.1.0" }
 async-trait = "0.1"
 schemars = "1"
 semver = { version = "1", features = ["serde"] }
@@ -36,6 +40,8 @@ serde_json = "1"
 sha2 = "0.10"
 subtle = "2"
 tempfile = "3"
+jiff = "0.2"
+uuid = { version = "1", features = ["v7"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "macros", "net", "sync", "time", "signal", "io-std", "io-util"] }
 tokio-util = { version = "0.7", features = ["rt"] }

@@ -1554,6 +1554,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "north-conversations"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures-util",
+ "jiff",
+ "norte-core",
+ "north-conversations-contract",
+ "north-daemon",
+ "north-domain",
+ "north-extension-api",
+ "north-inference-api",
+ "north-operation-api",
+ "north-runtime",
+ "north-store-memory",
+ "north-tools",
+ "raep-client",
+ "raep-net",
+ "raep-ports",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "north-conversations-contract"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "north-daemon"
 version = "0.1.0"
 dependencies = [
@@ -1730,6 +1768,15 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "north-tools"
+version = "0.1.0"
+dependencies = [
+ "norte-core",
+ "north-extension-api",
+ "serde",
 ]
 
 [[package]]

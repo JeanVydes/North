@@ -1,0 +1,482 @@
+//! Minimal in-memory `ConversationStore` backend used only by North-side
+//! contract tests. It implements the standard trait with ordinary
+//! semantics so handler and adapter tests exercise the real contract
+//! without any storage backend; production backends live outside North.
+
+use jiff::Timestamp;
+use norte_core::{Digest, Message};
+use north_conversations::{
+    AppendMessages, CommitReceipt, ContentRevision, ConversationId, ConversationInfo,
+    ConversationListing, ConversationMetadata, ConversationPage, ConversationQuery,
+    ConversationSnapshot, ConversationStore, ConversationVersion, CreateConversation,
+    ForkConversation, ItemId, MessageBoundary, MessageEntry, MessagePage, MessageProvenance,
+    MessageRef, NewMessage, OperationId, ReadRequest, RenameConversation, RevertConversation,
+    Revision, SCHEMA_VERSION, SegmentId, SegmentOrigin, Sequence, StoreError,
+    TransitionConversation, Wait,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Mutex,
+};
+
+pub(crate) struct FakeWriter {
+    conversation: ConversationId,
+}
+
+struct Stored {
+    id: ItemId,
+    message: Message,
+    provenance: MessageProvenance,
+    evidence: north_conversations::MessageEvidence,
+}
+
+struct FakeConversation {
+    name: north_conversations::ConversationName,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+    revision: Revision,
+    content_revision: ContentRevision,
+    create_operation: OperationId,
+    messages: Vec<Stored>,
+}
+
+pub(crate) struct FakeStore {
+    conversations: Mutex<BTreeMap<ConversationId, FakeConversation>>,
+    retired: Mutex<BTreeSet<ConversationId>>,
+}
+
+impl Default for FakeStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl FakeStore {
+    pub(crate) fn new() -> Self {
+        Self {
+            conversations: Mutex::new(BTreeMap::new()),
+            retired: Mutex::new(BTreeSet::new()),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<ConversationId, FakeConversation>> {
+        self.conversations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn receipt(
+        operation: OperationId,
+        id: ConversationId,
+        conversation: &FakeConversation,
+    ) -> CommitReceipt {
+        CommitReceipt {
+            operation_id: operation,
+            conversation_id: id,
+            segment_id: SegmentId::root(id),
+            revision: conversation.revision,
+            content_revision: conversation.content_revision,
+            committed_at: Timestamp::now(),
+        }
+    }
+
+    fn info(id: ConversationId, conversation: &FakeConversation) -> ConversationInfo {
+        ConversationInfo {
+            metadata: ConversationMetadata {
+                schema_version: SCHEMA_VERSION,
+                conversation_id: id,
+                segment_id: SegmentId::root(id),
+                name: conversation.name.clone(),
+                created_at: conversation.created_at,
+                segment_created_at: conversation.created_at,
+                previous: None,
+                next: None,
+                origin: SegmentOrigin::Original,
+            },
+            version: ConversationVersion {
+                revision: conversation.revision,
+                content_revision: conversation.content_revision,
+            },
+            updated_at: conversation.updated_at,
+        }
+    }
+
+    fn snapshot(id: ConversationId, conversation: &FakeConversation) -> ConversationSnapshot {
+        ConversationSnapshot {
+            conversation_id: id,
+            segment_id: SegmentId::root(id),
+            version: ConversationVersion {
+                revision: conversation.revision,
+                content_revision: conversation.content_revision,
+            },
+            through: Sequence::new(conversation.messages.len() as u64),
+            commit_digest: Digest::of(id.to_string().as_bytes()),
+            record_count: conversation.messages.len() as u64,
+            transition_seed_messages: 0,
+        }
+    }
+
+    fn entry(id: ConversationId, index: usize, stored: &Stored) -> MessageEntry {
+        MessageEntry {
+            reference: MessageRef {
+                conversation_id: id,
+                segment_id: SegmentId::root(id),
+                item_id: stored.id,
+            },
+            sequence: Sequence::new(index as u64),
+            message: stored.message.clone(),
+            provenance: stored.provenance.clone(),
+            evidence: stored.evidence.clone(),
+        }
+    }
+
+    fn stored(messages: Vec<NewMessage>) -> Vec<Stored> {
+        messages
+            .into_iter()
+            .map(|message| Stored {
+                id: message.id,
+                message: message.message,
+                provenance: message.provenance,
+                evidence: message.evidence,
+            })
+            .collect()
+    }
+
+    fn prefix_index(
+        conversation: &FakeConversation,
+        source: MessageRef,
+        boundary: MessageBoundary,
+    ) -> Result<usize, StoreError> {
+        let position = conversation
+            .messages
+            .iter()
+            .position(|stored| stored.id == source.item_id)
+            .ok_or(StoreError::InvalidInput(
+                north_conversations::InvalidInput::InvalidBoundary,
+            ))?;
+        Ok(match boundary {
+            MessageBoundary::Through => position.saturating_add(1),
+            MessageBoundary::Before => position,
+        })
+    }
+}
+
+fn not_found(id: ConversationId) -> StoreError {
+    StoreError::NotFound { conversation: id }
+}
+
+impl ConversationStore for FakeStore {
+    type Writer = FakeWriter;
+
+    fn create(
+        &self,
+        request: CreateConversation,
+        _wait: &Wait,
+    ) -> Result<CommitReceipt, StoreError> {
+        if self
+            .retired
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&request.id)
+        {
+            return Err(StoreError::RetiredConversation {
+                conversation: request.id,
+            });
+        }
+        let mut conversations = self.lock();
+        if let Some(existing) = conversations.get(&request.id) {
+            if existing.create_operation == request.operation_id {
+                return Ok(Self::receipt(request.operation_id, request.id, existing));
+            }
+            return Err(StoreError::AlreadyExists {
+                conversation: request.id,
+            });
+        }
+        let now = Timestamp::now();
+        let has_messages = !request.messages.is_empty();
+        let conversation = FakeConversation {
+            name: request.name.clone(),
+            created_at: now,
+            updated_at: now,
+            revision: Revision::ZERO.incremented()?,
+            content_revision: if has_messages {
+                ContentRevision::ZERO.incremented()?
+            } else {
+                ContentRevision::ZERO
+            },
+            create_operation: request.operation_id,
+            messages: Self::stored(request.messages),
+        };
+        let receipt = Self::receipt(request.operation_id, request.id, &conversation);
+        conversations.insert(request.id, conversation);
+        Ok(receipt)
+    }
+
+    fn list(&self, query: ConversationQuery, _wait: &Wait) -> Result<ConversationPage, StoreError> {
+        let conversations = self.lock();
+        let mut entries = Vec::new();
+        let mut next = None;
+        for (id, conversation) in conversations.iter() {
+            if query.after.is_some_and(|after| *id <= after) {
+                continue;
+            }
+            if entries.len() >= query.limit.get() {
+                next = Some(*id);
+                break;
+            }
+            entries.push(ConversationListing::Available(Self::info(
+                *id,
+                conversation,
+            )));
+        }
+        Ok(ConversationPage { entries, next })
+    }
+
+    fn get(
+        &self,
+        id: ConversationId,
+        _wait: &Wait,
+    ) -> Result<Option<ConversationInfo>, StoreError> {
+        Ok(self
+            .lock()
+            .get(&id)
+            .map(|conversation| Self::info(id, conversation)))
+    }
+
+    fn head(
+        &self,
+        id: ConversationId,
+        _wait: &Wait,
+    ) -> Result<Option<ConversationSnapshot>, StoreError> {
+        Ok(self
+            .lock()
+            .get(&id)
+            .map(|conversation| Self::snapshot(id, conversation)))
+    }
+
+    fn snapshot(
+        &self,
+        id: ConversationId,
+        segment: SegmentId,
+        _wait: &Wait,
+    ) -> Result<Option<ConversationSnapshot>, StoreError> {
+        if segment != SegmentId::root(id) {
+            return Ok(None);
+        }
+        self.head(id, &Wait::new(std::time::Duration::from_secs(1)))
+    }
+
+    fn segment_info(
+        &self,
+        id: ConversationId,
+        segment: SegmentId,
+        _wait: &Wait,
+    ) -> Result<Option<ConversationInfo>, StoreError> {
+        if segment != SegmentId::root(id) {
+            return Ok(None);
+        }
+        self.get(id, &Wait::new(std::time::Duration::from_secs(1)))
+    }
+
+    fn read(&self, request: ReadRequest, _wait: &Wait) -> Result<MessagePage, StoreError> {
+        let id = request.snapshot.conversation_id;
+        let conversations = self.lock();
+        let conversation = conversations.get(&id).ok_or(not_found(id))?;
+        if request.snapshot.segment_id != SegmentId::root(id) {
+            return Err(StoreError::SnapshotUnavailable);
+        }
+        let after = request.after.map_or(0, Sequence::get);
+        let mut entries = Vec::new();
+        let mut next = None;
+        for (index, stored) in conversation.messages.iter().enumerate() {
+            let sequence = index as u64;
+            if sequence <= after && request.after.is_some() {
+                continue;
+            }
+            if entries.len() >= request.limit.get() {
+                next = Some(Sequence::new(sequence.saturating_sub(1)));
+                break;
+            }
+            entries.push(Self::entry(id, index, stored));
+        }
+        Ok(MessagePage { entries, next })
+    }
+
+    fn resolve(
+        &self,
+        reference: MessageRef,
+        _wait: &Wait,
+    ) -> Result<Option<MessageEntry>, StoreError> {
+        let conversations = self.lock();
+        let Some(conversation) = conversations.get(&reference.conversation_id) else {
+            return Ok(None);
+        };
+        Ok(conversation
+            .messages
+            .iter()
+            .position(|stored| stored.id == reference.item_id)
+            .and_then(|index| {
+                conversation
+                    .messages
+                    .get(index)
+                    .map(|stored| Self::entry(reference.conversation_id, index, stored))
+            }))
+    }
+
+    fn acquire_writer(
+        &self,
+        id: ConversationId,
+        _wait: &Wait,
+    ) -> Result<Option<Self::Writer>, StoreError> {
+        Ok(self
+            .lock()
+            .contains_key(&id)
+            .then_some(FakeWriter { conversation: id }))
+    }
+
+    fn release_writer(&self, _writer: Self::Writer) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn append(
+        &self,
+        writer: &mut Self::Writer,
+        request: AppendMessages,
+        _wait: &Wait,
+    ) -> Result<CommitReceipt, StoreError> {
+        let mut conversations = self.lock();
+        let conversation = conversations
+            .get_mut(&writer.conversation)
+            .ok_or(not_found(writer.conversation))?;
+        if conversation.content_revision != request.expected {
+            return Err(StoreError::RevisionConflict {
+                expected: request.expected,
+                actual: conversation.content_revision,
+            });
+        }
+        conversation.messages.extend(Self::stored(request.messages));
+        conversation.revision = conversation.revision.incremented()?;
+        conversation.content_revision = conversation.content_revision.incremented()?;
+        conversation.updated_at = Timestamp::now();
+        Ok(Self::receipt(
+            request.operation_id,
+            writer.conversation,
+            conversation,
+        ))
+    }
+
+    fn rename(
+        &self,
+        id: ConversationId,
+        request: RenameConversation,
+        _wait: &Wait,
+    ) -> Result<CommitReceipt, StoreError> {
+        let mut conversations = self.lock();
+        let conversation = conversations.get_mut(&id).ok_or(not_found(id))?;
+        conversation.name = request.name;
+        conversation.revision = conversation.revision.incremented()?;
+        conversation.updated_at = Timestamp::now();
+        Ok(Self::receipt(request.operation_id, id, conversation))
+    }
+
+    fn transition(
+        &self,
+        writer: &mut Self::Writer,
+        request: TransitionConversation,
+        _wait: &Wait,
+    ) -> Result<CommitReceipt, StoreError> {
+        let mut conversations = self.lock();
+        let conversation = conversations
+            .get_mut(&writer.conversation)
+            .ok_or(not_found(writer.conversation))?;
+        if conversation.content_revision != request.expected {
+            return Err(StoreError::RevisionConflict {
+                expected: request.expected,
+                actual: conversation.content_revision,
+            });
+        }
+        conversation.messages = Self::stored(request.messages);
+        conversation.revision = conversation.revision.incremented()?;
+        conversation.content_revision = conversation.content_revision.incremented()?;
+        conversation.updated_at = Timestamp::now();
+        Ok(Self::receipt(
+            request.operation_id,
+            writer.conversation,
+            conversation,
+        ))
+    }
+
+    fn fork(
+        &self,
+        request: ForkConversation,
+        _wait: &Wait,
+    ) -> Result<Option<CommitReceipt>, StoreError> {
+        let mut conversations = self.lock();
+        let Some(source) = conversations.get(&request.source.conversation_id) else {
+            return Ok(None);
+        };
+        let keep = Self::prefix_index(source, request.source, request.boundary)?;
+        let now = Timestamp::now();
+        let messages = source
+            .messages
+            .iter()
+            .take(keep)
+            .map(|stored| Stored {
+                id: ItemId::generate(),
+                message: stored.message.clone(),
+                provenance: stored.provenance.clone(),
+                evidence: stored.evidence.clone(),
+            })
+            .collect();
+        let conversation = FakeConversation {
+            name: request.name.clone(),
+            created_at: now,
+            updated_at: now,
+            revision: Revision::ZERO.incremented()?,
+            content_revision: ContentRevision::ZERO.incremented()?,
+            create_operation: request.operation_id,
+            messages,
+        };
+        let receipt = Self::receipt(request.operation_id, request.destination, &conversation);
+        conversations.insert(request.destination, conversation);
+        Ok(Some(receipt))
+    }
+
+    fn revert(
+        &self,
+        writer: &mut Self::Writer,
+        request: RevertConversation,
+        _wait: &Wait,
+    ) -> Result<Option<CommitReceipt>, StoreError> {
+        let mut conversations = self.lock();
+        let conversation = conversations
+            .get_mut(&writer.conversation)
+            .ok_or(not_found(writer.conversation))?;
+        // Boundaries are resolved against the writer's own conversation by
+        // item identity; the reference's conversation must match it.
+        if request.source.conversation_id != writer.conversation {
+            return Err(StoreError::InvalidInput(
+                north_conversations::InvalidInput::InvalidSource,
+            ));
+        }
+        let keep = Self::prefix_index(conversation, request.source, request.boundary)?;
+        conversation.messages.truncate(keep);
+        conversation.revision = conversation.revision.incremented()?;
+        conversation.content_revision = conversation.content_revision.incremented()?;
+        conversation.updated_at = Timestamp::now();
+        Ok(Some(Self::receipt(
+            request.operation_id,
+            writer.conversation,
+            conversation,
+        )))
+    }
+
+    fn delete(&self, writer: Self::Writer, _wait: &Wait) -> Result<(), StoreError> {
+        self.lock().remove(&writer.conversation);
+        self.retired
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(writer.conversation);
+        Ok(())
+    }
+}
