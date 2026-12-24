@@ -198,6 +198,7 @@ async fn close_releases_only_session_result_capacity_and_preserves_terminal_evid
                     &RequestKey::new("session")?,
                     &Fingerprint::new("session")?,
                     &SessionId::new("session")?,
+                    None,
                 )
                 .await?;
             let (admission, _) = admit_behavior(
