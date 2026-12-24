@@ -51,6 +51,8 @@ macro_rules! north_id {
             pub struct $name(String);
 
             impl $name {
+                /// Maximum length in bytes.
+                pub const MAX_BYTES: usize = 128;
                 /// Creates a bounded identifier without normalization.
                 ///
                 /// # Errors

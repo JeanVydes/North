@@ -80,7 +80,7 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
     let host = Arc::new(host);
     let access = Access::new(
         bearer,
-        host.text.as_ref().map(|text| text.descriptor.id.clone()),
+        Arc::clone(&host.agents),
         host.principal.clone(),
         host.gate.clone(),
         permits,

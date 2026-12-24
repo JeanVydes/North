@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 north-domain.workspace = true
+north-agents.workspace = true
 async-trait = "0.1"
 north-runtime.workspace = true
 north-selection.workspace = true

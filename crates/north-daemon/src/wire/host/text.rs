@@ -1,6 +1,6 @@
 //! Installed text bindings and the inference selection content they read.
 
-use super::{BTreeMap, BoundModel, NorthAgent, RuntimeError};
+use super::{BTreeMap, BoundModel, RuntimeError};
 use norte::Message;
 use raep_types::{ExtensionContent, ExtensionName};
 
@@ -13,22 +13,16 @@ pub(super) const MAX_SUBMIT_BYTES: usize = 1024 * 1024;
 /// Installed text bindings: one public agent descriptor, one default alias and
 /// the rest selectable per execution through the inference selection part.
 pub(crate) struct TextServices {
-    pub(crate) descriptor: NorthAgent,
     pub(crate) default: north_selection::BindingAlias,
     pub(crate) bindings: BTreeMap<north_selection::BindingAlias, BoundModel>,
 }
 
 impl TextServices {
     pub(crate) fn new(
-        descriptor: NorthAgent,
         default: north_selection::BindingAlias,
         bindings: BTreeMap<north_selection::BindingAlias, BoundModel>,
     ) -> Self {
-        Self {
-            descriptor,
-            default,
-            bindings,
-        }
+        Self { default, bindings }
     }
 
     /// The installed binding for an explicit selection, or the default one.

@@ -26,6 +26,7 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 pub(crate) struct Host<S: Store> {
     pub(super) principal: Principal,
     pub(super) text: Option<TextServices>,
+    pub(super) agents: Arc<dyn north_agents::AgentRegistry>,
     owner: Owner,
     supervisor: Supervisor<S>,
     pub(super) gate: Arc<OperationGate>,
@@ -36,6 +37,7 @@ impl<S: Store> Host<S> {
         owner: Owner,
         supervisor: Supervisor<S>,
         text: Option<TextServices>,
+        agents: Arc<dyn north_agents::AgentRegistry>,
         gate: Arc<OperationGate>,
     ) -> Result<Self, WireError> {
         Ok(Self {
@@ -45,6 +47,7 @@ impl<S: Store> Host<S> {
                 tenant: None,
             },
             text,
+            agents,
             owner,
             supervisor,
             gate,
@@ -111,10 +114,18 @@ impl<S: Store + Send + Sync + 'static> AgentDiscovery<NorthDomain> for Host<S> {
         Box::pin(async move {
             let _operation = self.enter(principal)?;
             Ok(self
-                .text
-                .iter()
-                .map(|text| raep_types::DomainAgentDescriptor::<NorthDomain> {
-                    agent: text.descriptor.clone(),
+                .agents
+                .list()
+                .into_iter()
+                .map(|definition| raep_types::DomainAgentDescriptor::<NorthDomain> {
+                    agent: NorthAgent {
+                        id: definition.id.clone(),
+                        name: definition.name.as_str().to_owned(),
+                        description: definition
+                            .description
+                            .as_ref()
+                            .map(|description| description.as_str().to_owned()),
+                    },
                     resources: Vec::new(),
                 })
                 .collect())
@@ -132,14 +143,16 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
             let _operation = self.enter(ctx.principal())?;
             let binding: Option<[u8; 32]> = match target {
                 NorthSessionTarget::Agent(agent) => {
-                    let text = self.text.as_ref().ok_or(RuntimeError::NotFound)?;
-                    if agent != &text.descriptor.id
+                    if self.agents.get(agent).is_none()
                         || ctx.key().resource()
                             != &ResourceRef::Domain(NorthResource::Agent(agent.clone()))
                     {
                         return Err(RuntimeError::NotFound);
                     }
-                    Some(text.model(None)?.deployment())
+                    match &self.text {
+                        Some(text) => Some(text.model(None)?.deployment()),
+                        None => None,
+                    }
                 }
                 NorthSessionTarget::Service => {
                     if ctx.key().resource() != &ResourceRef::Server {

@@ -266,12 +266,20 @@ async fn heterogeneous_reads_use_the_public_daemon_registry() -> Check {
     let calls = Arc::new(AtomicUsize::new(0));
     let grants = allowed.clone();
     let operations = registry(&calls)?;
+    let agents_dir = tempfile::tempdir()?;
+    std::fs::create_dir_all(agents_dir.path().join("agents"))?;
+    std::fs::write(
+        agents_dir.path().join("agents/north.toml"),
+        "id = \"north\"\nname = \"North\"\n[instructions]\ntext = \"fixture\"\n",
+    )?;
+    let agents = north_agents::load_registry(agents_dir.path())?;
     let (ready, start) = tokio::sync::oneshot::channel();
     let server = run(
         settings,
         north_store_memory::Memory::new(),
         Idle(model, GenerationCapabilities::default()),
         [0; 32],
+        agents,
         stop.clone().cancelled_owned(),
         move |_| {
             ready

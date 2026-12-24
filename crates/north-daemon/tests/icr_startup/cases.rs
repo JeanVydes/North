@@ -17,11 +17,6 @@ principal = "test-owner"
 scope = "test"
 [daemon.text]
 binding = "chat"
-[daemon.text.descriptor]
-id = "north"
-name = "North"
-description = "Single text inference"
-resources = []
 [supervisor]
 parallelism = 1
 recovery_bound = 8
@@ -115,11 +110,6 @@ principal = "test-owner"
 scope = "test"
 [daemon.text]
 binding = "chat"
-[daemon.text.descriptor]
-id = "north"
-name = "North"
-description = "Single text inference"
-resources = []
 [supervisor]
 parallelism = 1
 recovery_bound = 8

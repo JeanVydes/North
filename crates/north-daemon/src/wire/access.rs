@@ -1,7 +1,7 @@
 //! Single configured owner. RAEP validates attachments; host checks membership.
 
 use super::{OperationGate, WireError};
-use north_domain::{NorthAgentId, NorthResource};
+use north_domain::NorthResource;
 use north_operation_api::{ResourceRef, ScopeCheck};
 use raep_http::auth::AuthError;
 use raep_ports::{Authentication, Authenticator, Authorization, Authorizer, BoxFuture};
@@ -12,7 +12,7 @@ use subtle::ConstantTimeEq;
 #[derive(Clone)]
 pub(super) struct Access {
     bearer: Arc<str>,
-    agent: Option<NorthAgentId>,
+    agents: Arc<dyn north_agents::AgentRegistry>,
     principal: Principal,
     gate: Arc<OperationGate>,
     permits_operation: Arc<dyn Fn(&ScopeCheck) -> bool + Send + Sync>,
@@ -21,7 +21,7 @@ pub(super) struct Access {
 impl Access {
     pub(super) fn new(
         bearer: String,
-        agent: Option<NorthAgentId>,
+        agents: Arc<dyn north_agents::AgentRegistry>,
         principal: Principal,
         gate: Arc<OperationGate>,
         permits: impl Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
@@ -31,7 +31,7 @@ impl Access {
         }
         Ok(Self {
             bearer: bearer.into(),
-            agent,
+            agents,
             principal,
             gate,
             permits_operation: Arc::new(permits),
@@ -65,7 +65,7 @@ impl Access {
             (
                 Scope::Standard(StandardScope::Control),
                 ResourceRef::Domain(NorthResource::Agent(id)),
-            ) => self.agent.as_ref() == Some(id),
+            ) => self.agents.get(id).is_some(),
             _ => false,
         }
     }

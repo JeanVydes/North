@@ -143,11 +143,6 @@ principal = "test-owner"
 scope = "test"
 [daemon.text]
 binding = "text"
-[daemon.text.descriptor]
-id = "north"
-name = "North"
-description = "Single text inference"
-resources = []
 [supervisor]
 parallelism = 1
 recovery_bound = 8

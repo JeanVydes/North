@@ -236,18 +236,25 @@ impl OperationContributor for OperationHandle {
 pub(crate) struct HostServices<S: Store> {
     pub(crate) inference: InferenceServices<S>,
     pub(crate) operations: OperationServices<S>,
+    pub(crate) agents: std::sync::Arc<dyn north_agents::AgentRegistry>,
 }
 
 impl<S: Store + Send + Sync + 'static> HostServiceSource for HostServices<S> {
     fn provided(&self) -> BTreeSet<HostServiceDeclaration> {
         let mut set = self.inference.provided();
         set.extend(self.operations.provided());
+        if let Ok(declaration) =
+            HostServiceDeclaration::new::<north_agents::AgentsContract>()
+        {
+            set.insert(declaration);
+        }
         set
     }
 
     fn services_for(&self, extension: &ExtensionId) -> Result<HostServiceSet, HostError> {
         let mut set = self.inference.services_for(extension)?;
         set.merge(self.operations.services_for(extension)?);
+        set.provide::<north_agents::AgentsContract>(std::sync::Arc::clone(&self.agents))?;
         Ok(set)
     }
 
@@ -257,6 +264,7 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for HostServices<S> {
     ) -> Result<HostServiceSet, HostError> {
         let mut set = self.inference.services_for(manifest.id())?;
         set.merge(self.operations.services_for_manifest(manifest)?);
+        set.provide::<north_agents::AgentsContract>(std::sync::Arc::clone(&self.agents))?;
         Ok(set)
     }
 }

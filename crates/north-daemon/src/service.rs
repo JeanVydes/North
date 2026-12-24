@@ -114,6 +114,7 @@ struct LoadedInstance {
     runtime: RuntimeSettings,
     protocol: raep_server::ServerConfig,
     text: Option<wire::TextServices>,
+    agents: Arc<dyn north_agents::AgentRegistry>,
     bindings: std::collections::BTreeMap<north_selection::BindingAlias, BoundModel>,
     default: Option<north_selection::BindingAlias>,
     grants: std::collections::BTreeMap<
@@ -132,6 +133,7 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
         database,
         provider,
         text,
+        agents_directory,
         extension_grants,
         inference_default,
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
@@ -143,8 +145,7 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
             let bindings = config.open()?;
             match text {
                 Some(text) => {
-                    let services =
-                        wire::TextServices::new(text.descriptor, text.binding, bindings.clone());
+                    let services = wire::TextServices::new(text.binding, bindings.clone());
                     Ok((bindings, Some(services)))
                 }
                 None => Ok((bindings, None)),
@@ -156,10 +157,16 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
         },
     })
     .await??;
+    let agents = task::spawn_blocking(move || match agents_directory {
+        Some(directory) => north_agents::load_registry(&directory),
+        None => Ok(north_agents::empty_registry()),
+    })
+    .await??;
     Ok(LoadedInstance {
         runtime,
         protocol,
         text,
+        agents,
         bindings,
         default: inference_default,
         grants: extension_grants,
@@ -180,6 +187,7 @@ where
         runtime,
         protocol,
         text,
+        agents,
         bindings,
         default,
         grants,
@@ -195,6 +203,7 @@ where
                 store,
                 ComposedInput {
                     text,
+                    agents,
                     bindings,
                     default,
                     grants,
@@ -213,6 +222,7 @@ where
         north_store_memory::Memory::new(),
         ComposedInput {
             text,
+            agents,
             bindings,
             default,
             grants,
@@ -258,6 +268,10 @@ pub(super) fn reserved_host_services() -> Result<
 > {
     let mut reserved = crate::inference::reserved_declarations()?;
     reserved.extend(operations::reserved_declarations()?);
+    reserved.insert(
+        north_extension_host::HostServiceDeclaration::new::<north_agents::AgentsContract>()
+            .map_err(|_| north_extension_api::CompositionError::InvalidContractId)?,
+    );
     Ok(reserved)
 }
 pub use composed::{CompiledComposition, CompiledExtension, start_composed};
