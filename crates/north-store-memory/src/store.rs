@@ -74,7 +74,7 @@ impl Store for Memory {
         owner: &Owner,
         session: &SessionId,
     ) -> impl std::future::Future<Output = ResultOf<Option<SessionKind>>> + Send {
-        on_poll(move || lock(&self.state)?.session_kind_of(owner, session))
+        on_poll(move || Ok(lock(&self.state)?.session_kind_of(owner, session)))
     }
 
     fn session_agent(
@@ -82,7 +82,7 @@ impl Store for Memory {
         owner: &Owner,
         session: &SessionId,
     ) -> impl std::future::Future<Output = ResultOf<Option<String>>> + Send {
-        on_poll(move || lock(&self.state)?.session_agent_of(owner, session))
+        on_poll(move || Ok(lock(&self.state)?.session_agent_of(owner, session)))
     }
 
     fn record_session_agent(

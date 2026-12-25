@@ -46,16 +46,11 @@ impl Tables {
         Ok(session.clone())
     }
 
-    pub(super) fn session_agent_of(
-        &self,
-        owner: &Owner,
-        session: &SessionId,
-    ) -> ResultOf<Option<String>> {
-        Ok(self
-            .sessions
+    pub(super) fn session_agent_of(&self, owner: &Owner, session: &SessionId) -> Option<String> {
+        self.sessions
             .iter()
             .find(|e| &e.owner == owner && &e.id == session && e.open)
-            .and_then(|e| e.agent.clone()))
+            .and_then(|e| e.agent.clone())
     }
 
     pub(super) fn record_session_agent_for(
@@ -83,11 +78,10 @@ impl Tables {
         &self,
         owner: &Owner,
         session: &SessionId,
-    ) -> ResultOf<Option<SessionKind>> {
-        Ok(self
-            .sessions
+    ) -> Option<SessionKind> {
+        self.sessions
             .iter()
             .find(|e| &e.owner == owner && &e.id == session && e.open)
-            .and_then(|e| SessionKind::from_bound(&e.fingerprint)))
+            .and_then(|e| SessionKind::from_bound(&e.fingerprint))
     }
 }
