@@ -136,7 +136,7 @@ impl Tables {
             t.session.as_ref().is_none_or(|sid| {
                 sessions
                     .iter()
-                    .any(|s| &s.owner == &t.owner && &s.id == sid && s.open)
+                    .any(|s| s.owner == t.owner && &s.id == sid && s.open)
             })
         });
         if self.tombstones.len() >= MAX_TOMBSTONES {
