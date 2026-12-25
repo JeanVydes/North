@@ -377,7 +377,7 @@ def verify_discovery(target, root, origin, env, db):
     assert found.returncode == 0 and not found.stderr
     assert TOKEN.encode() not in found.stdout and KEY.encode() not in found.stdout
     catalog = json.loads(found.stdout)
-    assert [agent["id"] for agent in catalog["agents"]] == ["north"]
+    assert [agent["agent"]["id"] for agent in catalog["agents"]] == ["north"]
     assert catalog["operations"] == []
     assert ProviderPeer.calls.empty(), "discovery dispatched inference"
     if db is None:
@@ -690,11 +690,17 @@ def verify(target, usage_recovery=False, fault_then_ok=False,
             root = Path(temporary)
             settings = root / "config.toml"
             db = root / "north.sqlite"
+            agents = root / "agents-tree"
+            (agents / "agents").mkdir(parents=True)
+            (agents / "config.toml").write_text('default = "north"\n')
+            (agents / "agents" / "north.toml").write_text(
+                'id = "north"\nname = "North"\n[instructions]\n'
+                'text = "Single text inference"\n'
+            )
             config = {
                 "daemon": {"listen": "127.0.0.1:0", "principal": "ci-owner", "scope": "local-ci",
-                           "text": {"binding": "text", "descriptor": {
-                               "id": "north", "name": "North",
-                               "description": "Single text inference", "resources": []}}},
+                           "text": {"binding": "text"}},
+                "agents": {"directory": str(agents)},
                 "supervisor": {"parallelism": 2, "recovery_bound": 16},
                 "provider": provider_config(peer.server_port),
             }

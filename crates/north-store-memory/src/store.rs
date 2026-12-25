@@ -3,7 +3,7 @@ use std::{convert::Infallible, num::NonZeroUsize};
 
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
-    SessionId, Snapshot, State, Store, StoreError, Submission,
+    SessionId, SessionKind, Snapshot, State, Store, StoreError, Submission,
 };
 
 use super::{MAX_EXECUTIONS, MAX_SESSIONS, Memory, Record, ResultOf, Session, lock};
@@ -41,41 +41,25 @@ impl Store for Memory {
         on_poll(move || lock(&self.state)?.read_result(scope))
     }
 
-    fn create(
-        &self,
-        owner: &Owner,
-        key: &RequestKey,
-        fingerprint: &Fingerprint,
-        session: &SessionId,
-    ) -> impl std::future::Future<Output = ResultOf<SessionId>> + Send {
+    #[rustfmt::skip]
+    fn create(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId) -> impl std::future::Future<Output = ResultOf<SessionId>> + Send {
         on_poll(move || {
             let mut state = lock(&self.state)?;
             let sessions = &mut state.sessions;
             if let Some(s) = sessions.iter().find(|s| &s.owner == owner && &s.key == key) {
-                return if s.open && &s.fingerprint == fingerprint {
-                    Ok(s.id.clone())
-                } else {
-                    Err(StoreError::Conflict)
-                };
+                return if s.open && &s.fingerprint == fingerprint { Ok(s.id.clone()) } else { Err(StoreError::Conflict) };
             }
-            if sessions
-                .iter()
-                .any(|s| &s.owner == owner && &s.id == session)
-            {
-                return Err(StoreError::Conflict);
-            }
-            if sessions.len() >= MAX_SESSIONS {
-                return Err(StoreError::Limit);
-            }
-            sessions.push(Session {
-                owner: owner.clone(),
-                key: key.clone(),
-                fingerprint: fingerprint.clone(),
-                id: session.clone(),
-                open: true,
-            });
+            if sessions.iter().any(|s| &s.owner == owner && &s.id == session) { return Err(StoreError::Conflict); }
+            if sessions.len() >= MAX_SESSIONS { return Err(StoreError::Limit); }
+            sessions.push(Session { owner: owner.clone(), key: key.clone(), fingerprint: fingerprint.clone(), id: session.clone(), open: true, agent: None });
             Ok(session.clone())
         })
+    }
+
+    #[rustfmt::skip]
+    fn create_with_agent(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId, agent: &str) -> impl std::future::Future<Output = ResultOf<SessionId>> + Send {
+        let agent = agent.to_owned();
+        on_poll(move || lock(&self.state)?.create_with_agent_record(owner, key, fingerprint, session, agent))
     }
     fn exists(
         &self,
@@ -83,6 +67,32 @@ impl Store for Memory {
         session: &SessionId,
     ) -> impl std::future::Future<Output = ResultOf<bool>> + Send {
         on_poll(move || Ok(lock(&self.state)?.contains(owner, session)))
+    }
+
+    fn session_kind(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+    ) -> impl std::future::Future<Output = ResultOf<Option<SessionKind>>> + Send {
+        on_poll(move || Ok(lock(&self.state)?.session_kind_of(owner, session)))
+    }
+
+    fn session_agent(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+    ) -> impl std::future::Future<Output = ResultOf<Option<String>>> + Send {
+        on_poll(move || Ok(lock(&self.state)?.session_agent_of(owner, session)))
+    }
+
+    fn record_session_agent(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+        agent: &str,
+    ) -> impl std::future::Future<Output = ResultOf<()>> + Send {
+        let agent = agent.to_owned();
+        on_poll(move || lock(&self.state)?.record_session_agent_for(owner, session, agent))
     }
     fn close(
         &self,
@@ -109,6 +119,10 @@ impl Store for Memory {
                     record.output = super::result::Slot::Vacant;
                 }
             }
+            // Session-scoped tombstones become unreachable after close (receipt gates on open session).
+            state
+                .tombstones
+                .retain(|t| !(&t.owner == owner && t.session.as_ref() == Some(session)));
             Ok(())
         })
     }

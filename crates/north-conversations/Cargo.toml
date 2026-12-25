@@ -1,0 +1,47 @@
+[package]
+name = "north-conversations"
+description = "Conversation storage contract, service adapter and standard remote operations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+async-trait.workspace = true
+jiff.workspace = true
+north-conversations-contract.workspace = true
+north-domain.workspace = true
+north-extension-api.workspace = true
+north-inference-api.workspace = true
+north-operation-api.workspace = true
+north-tools.workspace = true
+norte-core.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+north-agents.workspace = true
+futures-util.workspace = true
+jiff.workspace = true
+north-daemon.workspace = true
+north-runtime.workspace = true
+north-store-memory.workspace = true
+norte-core.workspace = true
+raep-client.workspace = true
+raep-net.workspace = true
+raep-ports.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

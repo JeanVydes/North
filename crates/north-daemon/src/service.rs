@@ -11,13 +11,11 @@ use crate::{
     wire::{self, Host, Observations, OperationGate},
 };
 use norte::Model;
+use north_operation_api::{OperationRegistry, ScopeCheck};
 use north_runtime::{
     Store,
     supervisor::{BoundModel, SupervisionError, Supervisor},
 };
-use raep_ports::ScopeCheck;
-use raep_server::OperationRegistry;
-use raep_types::{AgentDescriptor, AgentId};
 
 #[derive(Debug, Error)]
 enum DaemonError<E: std::error::Error + 'static> {
@@ -35,7 +33,7 @@ enum DaemonError<E: std::error::Error + 'static> {
     Settings(#[from] crate::config::ConfigError),
     #[error("operation composition failed")]
     Composition,
-    #[error("extension composition failed")]
+    #[error("extension composition failed: {0}")]
     Extensions(Box<dyn std::error::Error + Send + Sync>),
 }
 
@@ -116,12 +114,14 @@ struct LoadedInstance {
     runtime: RuntimeSettings,
     protocol: raep_server::ServerConfig,
     text: Option<wire::TextServices>,
+    agents: Arc<dyn north_agents::AgentRegistry>,
     bindings: std::collections::BTreeMap<north_selection::BindingAlias, BoundModel>,
     default: Option<north_selection::BindingAlias>,
     grants: std::collections::BTreeMap<
         north_extension_api::ExtensionId,
         std::collections::BTreeSet<north_selection::BindingAlias>,
     >,
+    retention: crate::retention::RetentionLimits,
     #[cfg(feature = "stock-sqlite")]
     database: Option<PathBuf>,
 }
@@ -134,8 +134,10 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
         database,
         provider,
         text,
+        agents_directory,
         extension_grants,
         inference_default,
+        retention,
     } = task::spawn_blocking(move || Instance::load(&path)).await??;
     // Bindings are installed independently of the stock RAEP text endpoint:
     // a configuration may expose native inference services to extensions
@@ -145,8 +147,7 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
             let bindings = config.open()?;
             match text {
                 Some(text) => {
-                    let services =
-                        wire::TextServices::new(text.descriptor, text.binding, bindings.clone());
+                    let services = wire::TextServices::new(text.binding, bindings.clone());
                     Ok((bindings, Some(services)))
                 }
                 None => Ok((bindings, None)),
@@ -158,13 +159,20 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
         },
     })
     .await??;
+    let agents = task::spawn_blocking(move || match agents_directory {
+        Some(directory) => north_agents::load_registry(&directory),
+        None => Ok(north_agents::empty_registry()),
+    })
+    .await??;
     Ok(LoadedInstance {
         runtime,
         protocol,
         text,
+        agents,
         bindings,
         default: inference_default,
         grants: extension_grants,
+        retention,
         #[cfg(feature = "stock-sqlite")]
         database,
     })
@@ -182,9 +190,11 @@ where
         runtime,
         protocol,
         text,
+        agents,
         bindings,
         default,
         grants,
+        retention,
         #[cfg(feature = "stock-sqlite")]
         database,
     } = loaded;
@@ -197,9 +207,11 @@ where
                 store,
                 ComposedInput {
                     text,
+                    agents,
                     bindings,
                     default,
                     grants,
+                    retention,
                     extensions,
                 },
                 shutdown,
@@ -212,12 +224,14 @@ where
     serve_bound(
         runtime,
         protocol,
-        north_store_memory::Memory::new(),
+        retention.memory()?,
         ComposedInput {
             text,
+            agents,
             bindings,
             default,
             grants,
+            retention,
             extensions,
         },
         shutdown,
@@ -234,16 +248,41 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn stock_operations() -> (OperationRegistry, fn(&ScopeCheck) -> bool) {
-    (OperationRegistry::new(16, 16_384, 16_384), |_| false)
+    (
+        OperationRegistry::new(
+            operations::MAX_OPERATIONS,
+            operations::MAX_OPERATION_SCHEMA_BYTES,
+            operations::MAX_OPERATION_PAYLOAD_BYTES,
+        ),
+        |_| false,
+    )
 }
 
 mod admin;
 mod composed;
 mod drain;
 mod extensions;
+mod input;
 mod operations;
 mod runner;
+
+/// Every host-provided service declaration used by composition,
+/// administration and runtime initialization. Each owning service module
+/// declares its own reserved identities; this is the single union.
+pub(super) fn reserved_host_services() -> Result<
+    std::collections::BTreeSet<north_extension_host::HostServiceDeclaration>,
+    north_extension_api::CompositionError,
+> {
+    let mut reserved = crate::inference::reserved_declarations()?;
+    reserved.extend(operations::reserved_declarations()?);
+    reserved.insert(
+        north_extension_host::HostServiceDeclaration::new::<north_agents::AgentsContract>()
+            .map_err(|_| north_extension_api::CompositionError::InvalidContractId)?,
+    );
+    Ok(reserved)
+}
 pub use composed::{CompiledComposition, CompiledExtension, start_composed};
 use extensions::ExtensionSetup;
+use input::ComposedInput;
 pub use runner::run;
-use runner::{ComposedInput, serve_bound, shutdown_signal};
+use runner::{serve_bound, shutdown_signal};

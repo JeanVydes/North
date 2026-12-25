@@ -15,10 +15,11 @@ mod startup;
 #[path = "support.rs"]
 mod support;
 
-use raep_net::Endpoint;
-use raep_types::{
-    AttachAccess, AttachRequest, ExecutionOutcome, InvocationId, Request, Response, SessionTarget,
+use north_domain::{
+    AttachAccess, AttachRequest, DiscoverRequest, ExecutionOutcome, InvocationId,
+    NorthSessionTarget, Request, Response, SessionTarget,
 };
+use raep_net::Endpoint;
 use std::{
     net::SocketAddr,
     process::Command,
@@ -63,21 +64,16 @@ async fn one_session_two_bindings_and_unknown_rejected_before_provider() -> R {
     )?;
 
     let mut client = connect(&endpoint).await?;
-    let Response::Discovery(catalog) = exchange(
-        &mut client,
-        Request::Discover(raep_types::DiscoverRequest {}),
-    )
-    .await?
+    let Response::Discovery(catalog) =
+        exchange(&mut client, Request::Discover(DiscoverRequest {})).await?
     else {
         return Err("no discovery".into());
     };
-    let [agent] = catalog.agents.as_slice() else {
-        return Err("expected one agent".into());
-    };
+    assert_eq!(catalog.agents.len(), 1);
     let attachment = match exchange(
         &mut client,
         Request::Attach(AttachRequest {
-            target: SessionTarget::Create(agent.id.clone()),
+            target: SessionTarget::Create(NorthSessionTarget::Service),
             access: AttachAccess::AcquireController,
             invocation: InvocationId::generate(),
             after: None,

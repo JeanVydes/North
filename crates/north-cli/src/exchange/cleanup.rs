@@ -1,15 +1,18 @@
 //! Finish one proven disposable session without changing the command's outcome.
-use super::{Error, Exchange, invoke, send, timestamp};
-use raep_client::{Carrier, Client, NextError, SendError};
-use raep_types::{
+use super::session::{send, timestamp};
+use super::{Error, Exchange, invoke};
+use north_domain::NorthDomain;
+use north_domain::{
     Attachment, AttachmentId, CloseRequest, InvocationId, Request, Response, SessionId,
 };
+use raep_client::{Carrier, Client, NextError, SendError};
 use std::fmt;
 use tokio::time::{Instant, timeout_at};
 
 pub(super) struct OwnedSession {
     session: SessionId,
     attachment: AttachmentId,
+    close: bool,
 }
 
 impl OwnedSession {
@@ -17,7 +20,20 @@ impl OwnedSession {
         Self {
             session: binding.session.clone(),
             attachment: binding.attachment.clone(),
+            close: true,
         }
+    }
+
+    pub(super) fn reattached(binding: &Attachment) -> Self {
+        Self {
+            session: binding.session.clone(),
+            attachment: binding.attachment.clone(),
+            close: false,
+        }
+    }
+
+    pub(super) fn keep(&mut self) {
+        self.close = false;
     }
 
     pub(super) fn matches(&self, binding: &Attachment) -> bool {
@@ -53,7 +69,7 @@ pub(crate) struct Cleanup {
     pub(crate) shutdown: Option<Cause>,
 }
 
-impl<C: Carrier> Exchange<C> {
+impl<C: Carrier<NorthDomain>> Exchange<C> {
     pub(crate) async fn finish(
         mut self,
         deadline: Instant,
@@ -64,12 +80,20 @@ impl<C: Carrier> Exchange<C> {
 
     async fn finish_cleanup(&mut self, deadline: Instant) -> Cleanup {
         let mut report = Cleanup::default();
-        if let Some(owned) = self.owned.as_ref() {
+        // A cumulative ACK would cover every locally confirmed event,
+        // including buffered events that were never delivered because the
+        // command failed while writing them. Closing could also consume and
+        // acknowledge racing events. In that case only transport shutdown is
+        // attempted; no ACK or Close is sent.
+        if !self.undelivered
+            && let Some(owned) = self.owned.as_ref()
+        {
             if current(&self.client, owned) {
                 report.ack = until(deadline, ack(&mut self.client)).await.err();
                 // Never send Close after a failed ACK. A carrier send failure
                 // disconnects the client; local failures are also left unretried.
-                if report.ack.is_none() && current(&self.client, owned) {
+                // A reattached or explicitly kept session is never closed.
+                if report.ack.is_none() && owned.close && current(&self.client, owned) {
                     match close(&mut self.client, owned, deadline).await {
                         Err(CloseFailure::Ack(cause)) => report.ack = Some(cause),
                         Err(CloseFailure::Close(cause)) => report.close = Some(cause),
@@ -101,13 +125,13 @@ async fn until<T, E: From<Cause>>(
         .map_err(|_| E::from(Cause::Deadline))?
 }
 
-fn current<C: Carrier>(client: &Client<C>, owned: &OwnedSession) -> bool {
+fn current<C: Carrier<NorthDomain>>(client: &Client<NorthDomain, C>, owned: &OwnedSession) -> bool {
     client
         .attachment()
         .is_some_and(|binding| owned.matches(binding))
 }
 
-async fn ack<C: Carrier>(client: &mut Client<C>) -> Result<(), Cause> {
+async fn ack<C: Carrier<NorthDomain>>(client: &mut Client<NorthDomain, C>) -> Result<(), Cause> {
     let at = timestamp::<C::Error>().map_err(|_| Cause::Local)?;
     client
         .acknowledge_confirmed(at)
@@ -134,8 +158,8 @@ impl From<Cause> for CloseFailure {
     }
 }
 
-async fn close<C: Carrier>(
-    client: &mut Client<C>,
+async fn close<C: Carrier<NorthDomain>>(
+    client: &mut Client<NorthDomain, C>,
     owned: &OwnedSession,
     deadline: Instant,
 ) -> Result<(), CloseFailure> {

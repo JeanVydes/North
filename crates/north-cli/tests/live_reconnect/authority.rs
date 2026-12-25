@@ -1,20 +1,20 @@
 //! A second connection with the same credential does not inherit control.
 
 use super::{TestResult, attach, connect, request};
+use north_domain::NorthDomain;
+use north_domain::{
+    AttachAccess, AttachMode, AttachRequest, Attachment, AttachmentId, ErrorCode, Frame,
+    InteractionId, InteractionResponse, InvocationId, Message, NorthInteractionAnswer, Request,
+    Response, SessionTarget, StandardErrorCode, SubmitRequest,
+};
 use raep_client::Client;
 use raep_net::{Endpoint, NetworkCarrier};
-use raep_types::{
-    ApprovalDecision, AttachAccess, AttachMode, AttachRequest, Attachment, AttachmentId, Content,
-    ContentPart, ErrorCode, Frame, InteractionAnswer, InteractionId, InteractionResponse,
-    InvocationId, Message, MessageId, Request, Response, SessionTarget, StandardErrorCode,
-    SubmitRequest,
-};
 
 pub(super) async fn replace(
     endpoint: &Endpoint,
-    mut previous: Client<NetworkCarrier>,
+    mut previous: Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     original: Attachment,
-) -> TestResult<(Client<NetworkCarrier>, Attachment)> {
+) -> TestResult<(Client<NorthDomain, NetworkCarrier<NorthDomain>>, Attachment)> {
     let mut current = connect(endpoint).await?;
     assert_ne!(
         current.handshake().welcome.connection,
@@ -49,10 +49,7 @@ pub(super) async fn replace(
     let submit = Request::Submit(SubmitRequest {
         attachment: original.attachment,
         invocation: InvocationId::generate(),
-        message: Message {
-            id: MessageId::generate(),
-            content: Content::new(vec![ContentPart::Text("displaced controller".into())])?,
-        },
+        message: Message::user("displaced controller"),
     });
     reject(&mut previous, submit, StandardErrorCode::Forbidden).await?;
     previous.shutdown().await?;
@@ -60,9 +57,9 @@ pub(super) async fn replace(
 }
 
 async fn reject_unsolicited_approval(
-    previous: &mut Client<NetworkCarrier>,
+    previous: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     original: &AttachmentId,
-    current: &mut Client<NetworkCarrier>,
+    current: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     replacement: &AttachmentId,
 ) -> TestResult<()> {
     // No challenge was opened. A displaced controller must fail the authority
@@ -73,7 +70,7 @@ async fn reject_unsolicited_approval(
             attachment: attachment.clone(),
             invocation: InvocationId::generate(),
             interaction: interaction.clone(),
-            answer: InteractionAnswer::Approval(ApprovalDecision::Approve),
+            answer: NorthInteractionAnswer::Approval(true),
         })
     };
     reject(previous, approval(original), StandardErrorCode::Forbidden).await?;
@@ -81,7 +78,7 @@ async fn reject_unsolicited_approval(
 }
 
 async fn reject(
-    client: &mut Client<NetworkCarrier>,
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     action: Request,
     expected: StandardErrorCode,
 ) -> TestResult<()> {

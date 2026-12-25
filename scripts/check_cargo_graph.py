@@ -11,11 +11,17 @@ NORTE_VERSION = "0.1.0"
 NORTE_REV = "20b032abee7b0e3379cb7bf15791fa6028b439b4"
 NORTE_SOURCE = f"git+https://github.com/JeanVydes/Norte?rev={NORTE_REV}#{NORTE_REV}"
 REQUIRED_SDK = {"norte", "norte-core", "norte-http", "norte-macros", "norte-openai", "norte-otel", "norte-types"}
-RAEP_REV = "5c42b87a85cf28968bc4d3cbe611d9690a373d70"
+RAEP_REV = "90440d057eabe8d674cfe2455af176b8935cfac0"
 ICR_REV = "8813766b0c58c1afaf3d3a2aa8f2fb24be5538ad"
 RAEP_SOURCE = f"git+https://github.com/JeanVydes/RAEP?rev={RAEP_REV}#{RAEP_REV}"
 ICR_SOURCE = f"git+https://github.com/JeanVydes/ICR?rev={ICR_REV}#{ICR_REV}"
-REQUIRED_MEMBERS = {"north-runtime", "north-cli", "north-daemon", "north-store-memory", "north-store-sql", "north-selection", "north-extension-api", "north-extension-host", "north-inference-api"}
+REQUIRED_MEMBERS = {
+    "north-runtime", "north-domain", "north-record-codec", "north-cli",
+    "north-daemon", "north-store-memory", "north-store-sql", "north-selection",
+    "north-extension-api", "north-extension-host", "north-inference-api",
+    "north-operation-api", "north-conversations", "north-conversations-contract",
+    "north-agents", "north-tools",
+}
 LINUX = 'cfg(target_os = "linux")'
 
 
@@ -47,9 +53,10 @@ def check(graph, stock_sqlite=True):
     # The source checks below must not pass vacuously when a dependency is
     # removed, moved to tests or builds, or hidden behind a target selector.
     for member, required in {
-        "north-cli": {"raep-client", "raep-net", "north-selection"},
+        "north-cli": {"raep-client", "raep-net", "north-domain", "north-selection"},
         "north-runtime": {"norte-core"},
-        "north-daemon": {"icr", "norte", "raep-http", "raep-server", "north-selection", "north-extension-api", "north-extension-host", "north-inference-api"},
+        "north-domain": {"norte-core", "raep-types"},
+        "north-daemon": {"icr", "norte", "raep-http", "raep-server", "north-domain", "north-selection", "north-extension-api", "north-extension-host", "north-inference-api"},
         "north-extension-host": {"north-extension-api"},
     }.items():
         node = nodes.get(members.get(member), {})
@@ -176,8 +183,15 @@ def check(graph, stock_sqlite=True):
     for name in sorted(set(cli)):
         if storage_implementation(name):
             errors.append(f"Concrete storage reached CLI: {name}")
-    if any(name == "norte" or name.startswith("norte-") for name in cli):
-        errors.append("CLI directly or transitively links SDK")
+    # The CLI carries NorthDomain, which reuses the neutral Norte core types
+    # (native messages, stream events, tool data). It must never link the
+    # high-level SDK client, HTTP adapters, or provider implementations.
+    cli_norte = {
+        name for name in cli
+        if name == "norte" or (name.startswith("norte-") and name not in {"norte-core", "norte-types", "norte-macros"})
+    }
+    if cli_norte:
+        errors.append("CLI links non-neutral Norte SDK packages: " + ", ".join(sorted(cli_norte)))
     api = closure(members.get("north-extension-api"))
     for forbidden in {"north-runtime", "north-daemon", "north-extension-host", "north-cli", "icr", "raep-types", "raep-client", "raep-server"}:
         if forbidden in api:

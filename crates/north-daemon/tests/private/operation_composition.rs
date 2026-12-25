@@ -6,9 +6,9 @@ use north_extension_api::{Extension, ExtensionContext, ExtensionError, ServiceCo
 use north_extension_host::{InstanceRoot, Registration, initialize_all, manifest};
 use north_operation_api::{
     CapabilitySet, ContractVersion, ExtensionName, Idempotency, InvocationContext, InvocationMode,
-    InvocationOutcome, OperationContract, OperationDescriptor, OperationError, OperationHandler,
-    OperationRegistrar, OperationSource, OperationSpec, ResourceKind, ResourceRef, RuntimeFuture,
-    Scope, ScopeCheck, SideEffect,
+    InvocationOutcome, NorthDomain, OperationContract, OperationDescriptor, OperationError,
+    OperationHandler, OperationRegistrar, OperationSource, OperationSpec, ResourceKind,
+    ResourceRef, RuntimeFuture, Scope, ScopeCheck, SideEffect,
 };
 use north_runtime::{Owner, PrincipalId, ScopeId, supervisor::Supervisor};
 use north_store_memory::Memory;
@@ -21,7 +21,7 @@ type Check = Result<(), Box<dyn std::error::Error>>;
 
 struct Read(ExtensionName, ContractVersion);
 
-impl OperationSpec for Read {
+impl OperationSpec<NorthDomain> for Read {
     type Input = String;
     type Output = String;
 
@@ -48,7 +48,7 @@ impl OperationSpec for Read {
     }
 }
 
-impl OperationHandler for Read {
+impl OperationHandler<NorthDomain> for Read {
     fn invoke<'a>(
         &'a self,
         _: &'a InvocationContext,
@@ -78,6 +78,25 @@ enum Scenario {
     Valid,
     Duplicate,
     Undeclared,
+    Multiple,
+}
+
+struct SourcePair;
+
+impl OperationSource for SourcePair {
+    fn register(&self, registrar: &mut OperationRegistrar<'_>) -> Result<(), OperationError> {
+        for name in ["example.read", "example.other"] {
+            let name = ExtensionName::new(name).map_err(|_| OperationError::Unauthorized)?;
+            let version =
+                ContractVersion::new("0.1.0").map_err(|_| OperationError::Unauthorized)?;
+            registrar.register_read_only(Read(name, version))?;
+        }
+        Ok(())
+    }
+
+    fn authorize(&self, _: &ScopeCheck) -> bool {
+        false
+    }
 }
 
 struct Contributor(Scenario);
@@ -113,12 +132,16 @@ impl Extension for Contributor {
                 }
             }
             Scenario::Undeclared => {
-                if operations
+                // Remote operations are not services: no manifest
+                // `provides` declaration is required for them.
+                operations
                     .contribute(Arc::new(Source("example.other")))
-                    .is_ok()
-                {
-                    return Err(ExtensionError::message("undeclared operation accepted"));
-                }
+                    .map_err(|_| ExtensionError::message("undeclared operation rejected"))?;
+            }
+            Scenario::Multiple => {
+                operations
+                    .contribute(Arc::new(SourcePair))
+                    .map_err(|_| ExtensionError::message("multi-operation rejected"))?;
             }
         }
         context.publish::<ReadContract>(Arc::new(()))?;
@@ -139,8 +162,11 @@ fn duplicate() -> Box<dyn Extension> {
 fn undeclared() -> Box<dyn Extension> {
     Box::new(Contributor(Scenario::Undeclared))
 }
+fn multiple() -> Box<dyn Extension> {
+    Box::new(Contributor(Scenario::Multiple))
+}
 
-async fn exercise(factory: fn() -> Box<dyn Extension>, publish: bool) -> Check {
+async fn exercise(factory: fn() -> Box<dyn Extension>, expected: Option<usize>) -> Check {
     let temp = tempfile::tempdir()?;
     let root = InstanceRoot::for_config(&temp.path().join("north.toml"))?;
     root.ensure_layout()?;
@@ -181,12 +207,13 @@ version = "0.1.0"
         &supervisor,
         &owner,
         stop.clone(),
+        crate::retention::RetentionLimits::default(),
     )?;
     let running = initialize_all(vec![registration], &root, &services).await?;
     let finished = services.finish(|_| false);
-    assert_eq!(finished.is_ok(), publish);
-    if let Ok((registry, _)) = finished {
-        assert_eq!(registry.descriptors().count(), 1);
+    assert_eq!(finished.is_ok(), expected.is_some());
+    if let (Ok((registry, _)), Some(count)) = (finished, expected) {
+        assert_eq!(registry.descriptors().count(), count);
     }
     running.shutdown().await?;
     stop.cancel();
@@ -196,15 +223,20 @@ version = "0.1.0"
 
 #[tokio::test]
 async fn valid_registration_is_published() -> Check {
-    exercise(valid, true).await
+    exercise(valid, Some(1)).await
 }
 
 #[tokio::test]
 async fn duplicate_registration_poison_prevents_publication() -> Check {
-    exercise(duplicate, false).await
+    exercise(duplicate, None).await
 }
 
 #[tokio::test]
-async fn undeclared_registration_poison_prevents_publication() -> Check {
-    exercise(undeclared, false).await
+async fn undeclared_registration_is_published_without_provides() -> Check {
+    exercise(undeclared, Some(1)).await
+}
+
+#[tokio::test]
+async fn multiple_operations_in_one_contribution_are_published() -> Check {
+    exercise(multiple, Some(2)).await
 }

@@ -1,23 +1,25 @@
 //! Static read-only fixtures. No extension is installed by the product.
 #![cfg(target_os = "linux")]
 
-use norte_core::{
-    ContinuityAdapter, GenerationCapabilities, Model, ModelId, ModelRef, ModelRequest, ModelStream,
-    ProviderId, no_continuity::NoContinuity,
-};
+#[path = "operations/idle.rs"]
+mod idle;
+use idle::Idle;
+
+use norte_core::{GenerationCapabilities, ModelId, ModelRef, ProviderId};
 use north_daemon::{RuntimeSettings, run};
+use north_domain::Domain;
+use north_domain::{
+    AttachAccess, AttachRequest, Attachment, CapabilitySet, ClientId, ContractVersion,
+    DiscoverRequest, Envelope, ErrorCode, ExtensionName, Frame, FrameId, Idempotency, InvocationId,
+    InvocationMode, InvocationOutcome, InvokeRequest, Negotiate, NorthDomain, NorthSessionTarget,
+    OperationContractId, OperationDescriptor, Request, ResourceKind, ResourceRef, Response, Scope,
+    SessionId, SessionTarget, SideEffect, StandardErrorCode, StandardScope,
+};
+use north_operation_api::{InvocationContext, OperationRegistry, ScopeCheck};
 use north_runtime::{Owner, PrincipalId, ScopeId};
 use raep_client::Client;
 use raep_net::{Endpoint, NetworkCarrier};
-use raep_ports::{InvocationContext, OperationHandler, OperationSpec, RuntimeFuture, ScopeCheck};
-use raep_server::OperationRegistry;
-use raep_types::{
-    AttachAccess, AttachRequest, Attachment, CapabilitySet, ClientId, ContractVersion,
-    DiscoverRequest, Envelope, ErrorCode, ExtensionName, Frame, FrameId, Idempotency, InvocationId,
-    InvocationMode, InvocationOutcome, InvokeRequest, Negotiate, OperationContractId,
-    OperationDescriptor, Request, ResourceKind, ResourceRef, Response, Scope, SessionId,
-    SessionTarget, SideEffect, StandardErrorCode, StandardScope,
-};
+use raep_ports::{OperationHandler, OperationSpec, RuntimeFuture};
 use schemars::{JsonSchema, generate::SchemaSettings};
 use std::{
     num::NonZeroUsize,
@@ -32,31 +34,13 @@ use tokio_util::sync::CancellationToken;
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const TOKEN: &str = "loopback-test-operation-discovery-only";
-struct Idle(ModelRef, GenerationCapabilities);
-
-#[async_trait::async_trait]
-impl Model for Idle {
-    fn reference(&self) -> &ModelRef {
-        &self.0
-    }
-    fn capabilities(&self) -> &GenerationCapabilities {
-        &self.1
-    }
-    fn continuity(&self) -> &dyn ContinuityAdapter {
-        &NoContinuity
-    }
-    async fn stream(&self, _: ModelRequest) -> norte_core::Result<ModelStream> {
-        Ok(Box::pin(futures_util::stream::empty()))
-    }
-}
-
 struct Read<I, O> {
     name: ExtensionName,
     version: ContractVersion,
     calls: Arc<AtomicUsize>,
     evaluate: fn(I) -> O,
 }
-impl<I: JsonSchema, O: JsonSchema> OperationSpec for Read<I, O> {
+impl<I: JsonSchema, O: JsonSchema> OperationSpec<NorthDomain> for Read<I, O> {
     type Input = I;
     type Output = O;
     fn descriptor(&self) -> OperationDescriptor {
@@ -85,7 +69,7 @@ impl<I: JsonSchema, O: JsonSchema> OperationSpec for Read<I, O> {
         }
     }
 }
-impl<I: JsonSchema + Send + 'static, O: JsonSchema + Send + 'static> OperationHandler
+impl<I: JsonSchema + Send + 'static, O: JsonSchema + Send + 'static> OperationHandler<NorthDomain>
     for Read<I, O>
 {
     fn invoke<'a>(
@@ -122,7 +106,10 @@ fn registry(calls: &Arc<AtomicUsize>) -> Check<OperationRegistry> {
     Ok(ops)
 }
 
-async fn exchange(client: &mut Client<NetworkCarrier>, request: Request) -> Check<Response> {
+async fn exchange(
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
+    request: Request,
+) -> Check<Response> {
     let id = client
         .send(Envelope::new(FrameId::generate(), 0, (), request))
         .await?;
@@ -135,7 +122,7 @@ async fn exchange(client: &mut Client<NetworkCarrier>, request: Request) -> Chec
 
 #[derive(serde::Serialize)]
 struct Call<'a, I> {
-    attachment: &'a raep_types::AttachmentId,
+    attachment: &'a north_domain::AttachmentId,
     invocation: InvocationId,
     contract: &'a OperationContractId,
     resource: ResourceRef,
@@ -143,7 +130,7 @@ struct Call<'a, I> {
 }
 
 async fn invoke<I: serde::Serialize>(
-    client: &mut Client<NetworkCarrier>,
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     binding: &Attachment,
     contract: &OperationContractId,
     session: &SessionId,
@@ -161,11 +148,14 @@ async fn invoke<I: serde::Serialize>(
 }
 
 async fn exercise(endpoint: Endpoint, allowed: Arc<AtomicBool>, calls: Arc<AtomicUsize>) -> Check {
+    let domain = NorthDomain::identity()?;
     let offer = || Negotiate {
         client: ClientId::generate(),
+        domain: domain.clone(),
         capabilities: vec![],
     };
-    let mut client = Client::connect(endpoint.websocket().await?, offer(), 16).await?;
+    let mut client =
+        Client::connect(endpoint.websocket::<NorthDomain>().await?, offer(), 16).await?;
     let Response::Discovery(catalog) =
         exchange(&mut client, Request::Discover(DiscoverRequest {})).await?
     else {
@@ -177,9 +167,9 @@ async fn exercise(endpoint: Endpoint, allowed: Arc<AtomicBool>, calls: Arc<Atomi
     let [count, even, label] = catalog.operations.as_slice() else {
         return Err("expected three contracts".into());
     };
-    let binding = attach(&mut client, agent.id.clone()).await?;
-    let mut peer = Client::connect(endpoint.websocket().await?, offer(), 16).await?;
-    let other = attach(&mut peer, agent.id.clone()).await?;
+    let binding = attach(&mut client, agent.agent.id.clone()).await?;
+    let mut peer = Client::connect(endpoint.websocket::<NorthDomain>().await?, offer(), 16).await?;
+    let other = attach(&mut peer, agent.agent.id.clone()).await?;
     assert_ne!(binding.session, other.session);
     successful_calls(&mut client, &binding, count, even, label).await?;
     assert!(matches!(
@@ -202,11 +192,11 @@ async fn exercise(endpoint: Endpoint, allowed: Arc<AtomicBool>, calls: Arc<Atomi
 }
 
 async fn attach(
-    client: &mut Client<NetworkCarrier>,
-    agent: raep_types::AgentId,
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
+    agent: north_domain::AgentId,
 ) -> Check<Attachment> {
     let request = AttachRequest {
-        target: SessionTarget::Create(agent),
+        target: SessionTarget::Create(NorthSessionTarget::Agent(agent)),
         access: AttachAccess::AcquireController,
         invocation: InvocationId::generate(),
         after: None,
@@ -218,7 +208,7 @@ async fn attach(
 }
 
 async fn successful_calls(
-    client: &mut Client<NetworkCarrier>,
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     binding: &Attachment,
     count: &OperationDescriptor,
     even: &OperationDescriptor,
@@ -259,12 +249,20 @@ async fn heterogeneous_reads_use_the_public_daemon_registry() -> Check {
     let calls = Arc::new(AtomicUsize::new(0));
     let grants = allowed.clone();
     let operations = registry(&calls)?;
+    let agents_dir = tempfile::tempdir()?;
+    std::fs::create_dir_all(agents_dir.path().join("agents"))?;
+    std::fs::write(
+        agents_dir.path().join("agents/north.toml"),
+        "id = \"north\"\nname = \"North\"\n[instructions]\ntext = \"fixture\"\n",
+    )?;
+    let agents = north_agents::load_registry(agents_dir.path())?;
     let (ready, start) = tokio::sync::oneshot::channel();
     let server = run(
         settings,
         north_store_memory::Memory::new(),
         Idle(model, GenerationCapabilities::default()),
         [0; 32],
+        agents,
         stop.clone().cancelled_owned(),
         move |_| {
             ready
@@ -292,6 +290,6 @@ async fn heterogeneous_reads_use_the_public_daemon_registry() -> Check {
     let (server, client) = tokio::time::timeout(Duration::from_secs(15), joined).await?;
     server?;
     client??;
-    assert!(endpoint.websocket().await.is_err());
+    assert!(endpoint.websocket::<NorthDomain>().await.is_err());
     Ok(())
 }

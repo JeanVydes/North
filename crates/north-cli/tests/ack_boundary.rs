@@ -1,14 +1,16 @@
-//! RAEP 2 §11: exercise the official client at its typed carrier boundary.
+//! RAEP 3.0 §11: exercise the official client at its typed carrier boundary.
 //! No network or database: the peer scripts delivery, not application progress.
 
-use raep_client::{Carrier, Client, ClientError, Delivery};
-use raep_types::{
+use north_domain::Domain;
+use north_domain::NorthDomain;
+use north_domain::{
     AttachAccess, AttachMode, AttachRequest, Attachment, AttachmentId, CapabilitySet, ClientId,
     ConnectionId, Control, Correlation, DeliveryInterrupted, Envelope, Event, EventPosition,
     ExecutionId, ExecutionLifecycle, ExecutionObservation, ExecutionObservationPayload, Frame,
     FrameId, Hello, HelloLimits, InvocationId, Negotiate, ProtocolError, ReplayGap, Request,
     Response, Sequence, SessionId, SessionTarget, StreamId, StreamPosition, Welcome,
 };
+use raep_client::{Carrier, Client, ClientError, Delivery};
 use std::{collections::VecDeque, error::Error, io};
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
@@ -17,7 +19,7 @@ struct Peer {
     sent: Sender<Frame>,
 }
 
-impl Carrier for Peer {
+impl Carrier<NorthDomain> for Peer {
     type Error = io::Error;
     fn send(&mut self, frame: Frame) -> impl Future<Output = io::Result<()>> + Send {
         std::future::ready(
@@ -35,11 +37,12 @@ fn control(body: Control) -> Frame {
     Envelope::new(FrameId::generate(), 1, (), body).into()
 }
 
-fn peer() -> (Peer, Receiver<Frame>) {
+fn peer() -> Result<(Peer, Receiver<Frame>), Box<dyn Error>> {
     let (sent, received) = mpsc::channel(4);
     let incoming = VecDeque::from([
         control(Control::Hello(Hello {
             server_version: "boundary".into(),
+            domain: NorthDomain::identity()?,
             capabilities: vec![],
             limits: HelloLimits {
                 max_frame_bytes: 65_536,
@@ -48,10 +51,11 @@ fn peer() -> (Peer, Receiver<Frame>) {
         })),
         control(Control::Welcome(Welcome {
             connection: ConnectionId::generate(),
+            domain: NorthDomain::identity()?,
             capabilities: CapabilitySet::new(),
         })),
     ]);
-    (Peer { incoming, sent }, received)
+    Ok((Peer { incoming, sent }, received))
 }
 
 fn observe(session: SessionId) -> AttachRequest {
@@ -97,8 +101,8 @@ fn feed(peer: &mut Peer, binding: &Attachment) {
 
 async fn connected(
     binding: &Attachment,
-) -> Result<(Client<Peer>, Receiver<Frame>), Box<dyn Error>> {
-    let (mut original, mut sent) = peer();
+) -> Result<(Client<NorthDomain, Peer>, Receiver<Frame>), Box<dyn Error>> {
+    let (mut original, mut sent) = peer()?;
     let request = FrameId::generate();
     let correlation = Correlation {
         request: request.clone(),
@@ -115,6 +119,7 @@ async fn connected(
     feed(&mut original, binding);
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: NorthDomain::identity()?,
         capabilities: vec![],
     };
     let mut client = Client::connect(original, offer, 16).await?;
@@ -134,10 +139,10 @@ async fn connected(
 }
 
 async fn check_resume(
-    client: &mut Client<Peer>,
+    client: &mut Client<NorthDomain, Peer>,
     binding: &Attachment,
 ) -> Result<(), Box<dyn Error>> {
-    let (replacement, mut sent) = peer();
+    let (replacement, mut sent) = peer()?;
     client
         .reconnect(replacement, observe(binding.session.clone()), 5)
         .await?;

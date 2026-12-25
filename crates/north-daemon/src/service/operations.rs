@@ -10,22 +10,55 @@ use north_extension_api::{CompositionError, ExtensionId, ExtensionManifest};
 use north_extension_host::{HostError, HostServiceDeclaration, HostServiceSet, HostServiceSource};
 use north_operation_api::{
     Behavior, OperationContract, OperationContractId, OperationContributor, OperationError,
-    OperationRegistrar, OperationSource, ScopeCheck,
+    OperationRegistrar, OperationRegistry, OperationSource, ScopeCheck, SessionBindingContract,
 };
 use north_runtime::supervisor::Supervisor;
 use north_runtime::{Owner, Store};
-use raep_server::OperationRegistry;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 #[path = "operations/admission.rs"]
 mod admission;
+#[path = "session_binding.rs"]
+mod session_binding;
+
+/// Maximum number of operation contributions (one `contribute` call
+/// per source) a single daemon composition may accept. Sized for the
+/// full productive composition (standard domains plus every optional
+/// extension), not for an arbitrary subset.
+pub(crate) const MAX_OPERATION_SOURCES: usize = 64;
+/// Maximum number of operations in the composed registry. The
+/// registry is constructed with exactly this capacity, so the budget
+/// has one owner and one enforcement point.
+pub(crate) const MAX_OPERATIONS: usize = 256;
+/// Maximum generated schema bytes accepted for one operation.
+pub(crate) const MAX_OPERATION_SCHEMA_BYTES: usize = 256 * 1024;
+/// Maximum serialized operation input/output payload bytes. Aligned
+/// with the transport frame bound (1 MiB in the stock server profile)
+/// so the registry never rejects what the carrier can legally carry,
+/// and never admits what the carrier cannot.
+pub(crate) const MAX_OPERATION_PAYLOAD_BYTES: usize = 1024 * 1024;
+
+/// Host services reserved by the operation contribution capability.
+///
+/// # Errors
+/// Returns a composition error only if the canonical contract constants are invalid.
+pub(super) fn reserved_declarations() -> Result<BTreeSet<HostServiceDeclaration>, CompositionError>
+{
+    Ok(BTreeSet::from([
+        HostServiceDeclaration::new::<OperationContract>()
+            .map_err(|_| CompositionError::InvalidContractId)?,
+        HostServiceDeclaration::new::<SessionBindingContract>()
+            .map_err(|_| CompositionError::InvalidContractId)?,
+    ]))
+}
 
 /// Registry entries installed by extensions in one daemon instance.
 struct OperationState {
     registry: Option<OperationRegistry>,
     sources: Vec<(ExtensionId, OperationContractId, Arc<dyn OperationSource>)>,
+    contributions: usize,
     failed: bool,
 }
 
@@ -33,6 +66,8 @@ struct OperationState {
 pub(crate) struct OperationServices<S: Store> {
     state: Arc<Mutex<OperationState>>,
     behavior: Behavior,
+    supervisor: Supervisor<S>,
+    owner: Owner,
     revoked: CancellationToken,
     reserved: BTreeSet<HostServiceDeclaration>,
     marker: std::marker::PhantomData<fn() -> S>,
@@ -49,21 +84,26 @@ impl<S: Store + Send + Sync + 'static> OperationServices<S> {
         supervisor: &Supervisor<S>,
         owner: &Owner,
         revoked: CancellationToken,
+        retention: crate::retention::RetentionLimits,
     ) -> Result<Self, CompositionError> {
         let behavior = Behavior::new(Arc::new(admission::Admit {
             supervisor: supervisor.clone(),
             owner: owner.clone(),
+            revoked: revoked.clone(),
+            retention,
         }));
         Ok(Self {
             state: Arc::new(Mutex::new(OperationState {
                 registry: Some(registry),
                 sources: Vec::new(),
+                contributions: 0,
                 failed: false,
             })),
             behavior,
+            supervisor: supervisor.clone(),
+            owner: owner.clone(),
             revoked,
-            reserved: BTreeSet::from([HostServiceDeclaration::new::<OperationContract>()
-                .map_err(|_| CompositionError::InvalidContractId)?]),
+            reserved: reserved_declarations()?,
             marker: std::marker::PhantomData,
         })
     }
@@ -134,6 +174,10 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for OperationServices<S
     ) -> Result<HostServiceSet, HostError> {
         let mut set = HostServiceSet::new();
         set.provide::<OperationContract>(Arc::new(self.handle(manifest)))?;
+        set.provide::<SessionBindingContract>(Arc::new(session_binding::SessionBindingService {
+            supervisor: self.supervisor.clone(),
+            owner: self.owner.clone(),
+        }))?;
         Ok(set)
     }
 }
@@ -154,7 +198,7 @@ impl OperationContributor for OperationHandle {
         // Take exclusive ownership while invoking contributor code outside the lock.
         let mut registry = {
             let mut state = self.state.lock().map_err(|_| OperationError::Unavailable)?;
-            if state.failed || state.sources.len() >= 16 {
+            if state.failed || state.contributions >= MAX_OPERATION_SOURCES {
                 return Err(OperationError::Unavailable);
             }
             state.registry.take().ok_or(OperationError::Unavailable)?
@@ -163,6 +207,7 @@ impl OperationContributor for OperationHandle {
             .descriptors()
             .map(|entry| entry.id.clone())
             .collect();
+        let previous_count = previous.len();
         let (result, failed) = {
             let mut registrar = OperationRegistrar::new(&mut registry, self.behavior.clone());
             let result = source.register(&mut registrar);
@@ -173,30 +218,30 @@ impl OperationContributor for OperationHandle {
             .filter(|entry| !previous.contains(&entry.id))
             .map(|entry| entry.id.clone())
             .collect();
-        let authorized = installed.first().is_some_and(|id| {
-            self.manifest
-                .provides()
-                .iter()
-                .any(|(service, declaration)| {
-                    service.as_str() == id.name.as_str()
-                        && declaration.version().to_string() == id.version.as_str()
-                })
-        });
+        // A contribution registers one or more operations. Provenance
+        // is the contributing extension recorded below, authorized by
+        // the composition graph requiring this capability; remote
+        // operations are not services and are never required to appear
+        // in the manifest's service declarations.
+        let within_budget = previous_count
+            .checked_add(installed.len())
+            .is_some_and(|total| total <= MAX_OPERATIONS);
         let mut state = self.state.lock().map_err(|_| OperationError::Unavailable)?;
         if result.is_err()
             || failed
-            || !authorized
-            || installed.len() != 1
+            || installed.is_empty()
+            || !within_budget
             || self.revoked.is_cancelled()
         {
             state.failed = true;
             return result.and(Err(OperationError::Unauthorized));
         }
-        let id = installed
-            .into_iter()
-            .next()
-            .ok_or(OperationError::Unauthorized)?;
-        state.sources.push((self.manifest.id().clone(), id, source));
+        state.contributions = state.contributions.saturating_add(1);
+        for id in installed {
+            state
+                .sources
+                .push((self.manifest.id().clone(), id, Arc::clone(&source)));
+        }
         state.registry = Some(registry);
         Ok(())
     }
@@ -206,18 +251,23 @@ impl OperationContributor for OperationHandle {
 pub(crate) struct HostServices<S: Store> {
     pub(crate) inference: InferenceServices<S>,
     pub(crate) operations: OperationServices<S>,
+    pub(crate) agents: std::sync::Arc<dyn north_agents::AgentRegistry>,
 }
 
 impl<S: Store + Send + Sync + 'static> HostServiceSource for HostServices<S> {
     fn provided(&self) -> BTreeSet<HostServiceDeclaration> {
         let mut set = self.inference.provided();
         set.extend(self.operations.provided());
+        if let Ok(declaration) = HostServiceDeclaration::new::<north_agents::AgentsContract>() {
+            set.insert(declaration);
+        }
         set
     }
 
     fn services_for(&self, extension: &ExtensionId) -> Result<HostServiceSet, HostError> {
         let mut set = self.inference.services_for(extension)?;
         set.merge(self.operations.services_for(extension)?);
+        set.provide::<north_agents::AgentsContract>(std::sync::Arc::clone(&self.agents))?;
         Ok(set)
     }
 
@@ -227,6 +277,7 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for HostServices<S> {
     ) -> Result<HostServiceSet, HostError> {
         let mut set = self.inference.services_for(manifest.id())?;
         set.merge(self.operations.services_for_manifest(manifest)?);
+        set.provide::<north_agents::AgentsContract>(std::sync::Arc::clone(&self.agents))?;
         Ok(set)
     }
 }

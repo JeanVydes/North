@@ -13,7 +13,7 @@ use crate::{
     exchange::{Error, execute},
 };
 pub(super) use fixtures::{Fault, deadline, peer};
-pub(super) use raep_types::{
+pub(super) use north_domain::{
     AttachmentId, CapabilitySet, Idempotency, InvocationMode, OperationContractId,
     OperationDescriptor, ResourceKind, Scope, SessionId, SideEffect,
 };

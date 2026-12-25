@@ -4,8 +4,12 @@
 //! The extension supplies cooperative work and a cancellation token; it never
 //! receives a supervisor, a parent scope or a raw execution identity.
 
-use raep_ports::{BoxFuture, InvocationContext, RuntimeError};
-use raep_types::{InvocationId, Principal, ResourceRef};
+mod retention;
+pub use retention::{RetainedCodec, RetentionSpec};
+
+use crate::{InvocationContext, ResourceRef};
+use raep_ports::{BoxFuture, RuntimeError};
+use raep_types::{InvocationId, Principal};
 use std::any::Any;
 use std::future::Future;
 use std::sync::Arc;
@@ -95,6 +99,27 @@ pub trait Admission: Send + Sync {
         cancellation: CancellationToken,
         work: BoxFuture<'static, Admitted>,
     ) -> BoxFuture<'static, Result<Admitted, RuntimeError>>;
+    /// Admit work with a bounded, host-owned retained result.
+    fn admit_retained(
+        &self,
+        _invocation: InvocationView,
+        _contract: crate::OperationContractId,
+        _policy: RetentionSpec,
+        _codec: RetainedCodec,
+        _cancellation: CancellationToken,
+        _work: BoxFuture<'static, Admitted>,
+    ) -> BoxFuture<'static, Result<Vec<u8>, RuntimeError>> {
+        Box::pin(async { Err(RuntimeError::Unsupported) })
+    }
+    /// Read an existing retained result without admitting work.
+    fn read_retained(
+        &self,
+        _invocation: InvocationView,
+        _contract: crate::OperationContractId,
+        _policy: RetentionSpec,
+    ) -> BoxFuture<'static, Result<Vec<u8>, RuntimeError>> {
+        Box::pin(async { Err(RuntimeError::Unsupported) })
+    }
 }
 
 /// Admission capability received by an operation source.

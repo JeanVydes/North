@@ -7,22 +7,27 @@ mod detach;
 #[path = "live_reconnect/restart.rs"]
 mod restart;
 
+use north_domain::Domain;
+use north_domain::NorthDomain;
+use north_domain::{
+    AdvertisedCapability, AttachAccess, AttachMode, AttachRequest, Attachment, ClientId,
+    DetachRequest, Envelope, ErrorCode, Event, ExecutionId, ExecutionLifecycle,
+    ExecutionObservation, ExecutionObservationPayload, ExecutionOutcome, Frame, FrameId,
+    InvocationId, Message, Negotiate, Request, Response, SessionTarget, StandardCapability,
+    StandardErrorCode, StreamPosition, SubmitRequest,
+};
 use raep_client::{Client, Delivery};
 use raep_net::{Endpoint, NetworkCarrier};
-use raep_types::{
-    AdvertisedCapability, AgentId, AttachAccess, AttachMode, AttachRequest, Attachment, ClientId,
-    Content, ContentPart, DetachRequest, Envelope, ErrorCode, Event, ExecutionId,
-    ExecutionLifecycle, ExecutionObservation, ExecutionObservationPayload, ExecutionOutcome, Frame,
-    FrameId, InvocationId, Message, MessageId, Negotiate, Request, Response, SessionTarget,
-    StandardCapability, StandardErrorCode, StreamPosition, SubmitRequest,
-};
 use std::{error::Error, time::Duration};
 
-async fn connect(endpoint: &Endpoint) -> Result<Client<NetworkCarrier>, Box<dyn Error>> {
+async fn connect(
+    endpoint: &Endpoint,
+) -> Result<Client<NorthDomain, NetworkCarrier<NorthDomain>>, Box<dyn Error>> {
     Ok(Client::connect(
-        endpoint.websocket().await?,
+        endpoint.websocket::<NorthDomain>().await?,
         Negotiate {
             client: ClientId::generate(),
+            domain: NorthDomain::identity()?,
             capabilities: vec![AdvertisedCapability::Known(
                 StandardCapability::DurableRecovery,
             )],
@@ -45,7 +50,7 @@ async fn live_reconnect() -> Result<(), Box<dyn Error>> {
 type TestResult<T> = Result<T, Box<dyn Error>>;
 
 async fn attach(
-    client: &mut Client<NetworkCarrier>,
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     attach: AttachRequest,
 ) -> TestResult<Attachment> {
     let attach_id = client.send(request(Request::Attach(attach))).await?;
@@ -61,17 +66,14 @@ async fn attach(
 }
 
 async fn submit_and_checkpoint(
-    client: &mut Client<NetworkCarrier>,
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     binding: &Attachment,
 ) -> TestResult<(StreamPosition, ExecutionId, Envelope<Event>)> {
     let submit = client
         .send(request(Request::Submit(SubmitRequest {
             attachment: binding.attachment.clone(),
             invocation: InvocationId::generate(),
-            message: Message {
-                id: MessageId::generate(),
-                content: Content::new(vec![ContentPart::Text("live reconnect".into())])?,
-            },
+            message: Message::user("live reconnect"),
         })))
         .await?;
     let mut execution = None;
@@ -109,7 +111,7 @@ async fn submit_and_checkpoint(
 }
 
 async fn expect_replay(
-    client: &mut Client<NetworkCarrier>,
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     unconfirmed: &Envelope<Event>,
 ) -> TestResult<()> {
     let replay = client.receive().await?.ok_or("replay stopped")?;
@@ -125,7 +127,7 @@ async fn expect_replay(
 }
 
 async fn expect_settlement(
-    client: &mut Client<NetworkCarrier>,
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     execution: &ExecutionId,
 ) -> TestResult<u64> {
     for sequence in 3..=16 {
@@ -155,7 +157,7 @@ async fn expect_settlement(
 // An ACK has no positive response. Wait for the later ordered Detach
 // response on the same carrier so closure cannot cancel the queued ACK.
 async fn detach_after_ack(
-    client: &mut Client<NetworkCarrier>,
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     binding: &Attachment,
     execution: &ExecutionId,
 ) -> TestResult<()> {
@@ -194,7 +196,7 @@ async fn detach_after_ack(
 // The ACK from the first client reclaimed sequence one. A new client
 // with no checkpoint must not be silently advanced to the retained tail.
 async fn expect_reclaimed_origin(
-    client: &mut Client<NetworkCarrier>,
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
     binding: &Attachment,
     terminal: u64,
 ) -> TestResult<()> {
@@ -250,7 +252,7 @@ async fn witness() -> Result<(), Box<dyn Error>> {
     let binding = attach(
         &mut first,
         AttachRequest {
-            target: SessionTarget::Create(AgentId::new("north")?),
+            target: SessionTarget::Create(north_domain::NorthSessionTarget::Service),
             access: AttachAccess::AcquireController,
             invocation: InvocationId::generate(),
             after: None,
