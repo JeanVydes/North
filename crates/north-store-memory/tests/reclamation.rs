@@ -138,3 +138,28 @@ async fn open_session_records_are_never_evicted_at_capacity() -> Check {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn sessionless_terminal_records_reclaim_without_becoming_fresh_work() -> Check {
+    let store = Memory::new();
+    let who = owner()?;
+    let first = sub(None, "k0", "e0")?;
+    run_to_terminal(&store, &who, &first).await?;
+    // Fill table beyond MAX_EXECUTIONS with sessionless terminal work.
+    for i in 1..200_u32 {
+        let req = sub(None, &format!("k{i}"), &format!("e{i}"))?;
+        run_to_terminal(&store, &who, &req).await?;
+    }
+    // Oldest record was reclaimed for capacity, but replay must not become fresh work.
+    match store.admit(&who, &first).await? {
+        Admission::Replay(id) => assert_eq!(&id, first.execution()),
+        Admission::Fresh(_) => return Err("reclaimed record became fresh work".into()),
+    }
+    // New work is still admitted (capacity not permanently exhausted).
+    let fresh = sub(None, "fresh-after-reclaim", "fresh-after-reclaim")?;
+    assert!(matches!(
+        store.admit(&who, &fresh).await?,
+        Admission::Fresh(_)
+    ));
+    Ok(())
+}

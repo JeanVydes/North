@@ -50,6 +50,7 @@ impl Default for Memory {
 struct Tables {
     sessions: Vec<Session>,
     executions: Vec<Record>,
+    tombstones: Vec<Tombstone>,
     result_limits: Option<ResultLimits>,
 }
 
@@ -74,6 +75,16 @@ struct Record {
     events: Vec<(Cursor, Observation)>,
     native_bytes: usize,
     native_count: usize,
+}
+
+#[derive(Clone)]
+struct Tombstone {
+    owner: Owner,
+    id: ExecutionId,
+    session: Option<SessionId>,
+    key: RequestKey,
+    fingerprint: Fingerprint,
+    retention: Option<north_runtime::RetentionPolicy>,
 }
 
 fn lock<T>(value: &Mutex<T>) -> ResultOf<MutexGuard<'_, T>> {
@@ -107,14 +118,33 @@ impl Tables {
 
     fn reclaim_closed_terminal(&mut self) -> bool {
         let Some(index) = self.executions.iter().position(|e| {
-            e.session
+            let closed_session = e
+                .session
                 .as_ref()
-                .is_some_and(|sid| !self.contains(&e.owner, sid))
-                && matches!(e.value.state(), State::Terminal(_))
+                .is_some_and(|sid| !self.contains(&e.owner, sid));
+            let sessionless = e.session.is_none();
+            let terminal = matches!(e.value.state(), State::Terminal(_));
+            let output_reclaimable = !matches!(
+                e.output,
+                result::Slot::Reserved | result::Slot::Ready { .. }
+            );
+            (closed_session || sessionless) && terminal && output_reclaimable
         }) else {
             return false;
         };
-        self.executions.remove(index);
+        let e = self.executions.remove(index);
+        let tombstone = Tombstone {
+            owner: e.owner,
+            id: e.id,
+            session: e.session,
+            key: e.key,
+            fingerprint: e.fingerprint,
+            retention: e.retention,
+        };
+        if self.tombstones.len() >= MAX_EXECUTIONS {
+            self.tombstones.remove(0);
+        }
+        self.tombstones.push(tombstone);
         true
     }
 
@@ -134,6 +164,17 @@ impl Tables {
                 && e.retention.as_ref() == request.retention()
             {
                 Ok(Some(e.id.clone()))
+            } else {
+                Err(StoreError::Conflict)
+            };
+        }
+        if let Some(t) = self.tombstones.iter().find(|t| {
+            &t.owner == owner && t.session.as_ref() == request.session() && &t.key == request.key()
+        }) {
+            return if &t.fingerprint == request.fingerprint()
+                && t.retention.as_ref() == request.retention()
+            {
+                Ok(Some(t.id.clone()))
             } else {
                 Err(StoreError::Conflict)
             };
