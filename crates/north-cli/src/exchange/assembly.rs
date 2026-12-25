@@ -3,7 +3,7 @@
 //! Sequencing, stream identity and the cumulative traffic budget belong
 //! to this consumer-side projection. Folding native stream events into
 //! parts is owned by the Norte SDK and is reused unchanged through
-//! [`StreamAccumulator`](norte_core::StreamAccumulator) — this assembler
+//! [`StreamAccumulator`] — this assembler
 //! never reimplements that fold, so every native part kind assembles
 //! exactly as the SDK assembles it. Retained-memory bounds are the
 //! accumulator's own [`StreamLimits`](norte_core::StreamLimits) defaults
