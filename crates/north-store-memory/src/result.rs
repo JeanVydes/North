@@ -234,8 +234,7 @@ impl Tables {
             if tombstone
                 .retention
                 .as_ref()
-                .filter(|p| p.contract() == scope.contract())
-                .is_none()
+                .is_none_or(|p| p.contract() != scope.contract())
             {
                 return Err(StoreError::Missing);
             }
