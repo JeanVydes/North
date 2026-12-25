@@ -119,6 +119,10 @@ impl Store for Memory {
                     record.output = super::result::Slot::Vacant;
                 }
             }
+            // Session-scoped tombstones become unreachable after close (receipt gates on open session).
+            state
+                .tombstones
+                .retain(|t| !(&t.owner == owner && t.session.as_ref() == Some(session)));
             Ok(())
         })
     }

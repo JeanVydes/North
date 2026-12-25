@@ -130,6 +130,15 @@ impl Tables {
         }) else {
             return false;
         };
+        // Remove tombstones for closed sessions: session gate already makes them unreachable.
+        let sessions = &self.sessions;
+        self.tombstones.retain(|t| {
+            t.session.as_ref().is_none_or(|sid| {
+                sessions
+                    .iter()
+                    .any(|s| &s.owner == &t.owner && &s.id == sid && s.open)
+            })
+        });
         if self.tombstones.len() >= MAX_TOMBSTONES {
             return false;
         }
