@@ -110,13 +110,15 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
                     error: InferenceError::execution(UncertainCause),
                     partial: None,
                 })?;
+                if finish_revoked.is_cancelled() {
+                    return Err(InferenceFailure {
+                        error: InferenceError::Unauthorized,
+                        partial: None,
+                    });
+                }
                 match settled.result {
                     Ok(accumulated) => {
-                        let continuity = if finish_revoked.is_cancelled() {
-                            Ok(None)
-                        } else {
-                            provenance.issue(&extension, &accumulated, &deployment)
-                        };
+                        let continuity = provenance.issue(&extension, &accumulated, &deployment);
                         Ok(InferenceResult {
                             execution: finish_execution,
                             accumulated,
