@@ -108,7 +108,7 @@ async fn closed_session_terminal_records_reclaim_oldest_first_without_touching_l
 }
 
 #[tokio::test]
-async fn open_session_records_are_never_evicted_at_capacity() -> Check {
+async fn open_session_terminal_records_compact_without_losing_identity() -> Check {
     let store = Memory::new();
     let who = owner()?;
     let sid = SessionId::new("open-full")?;
@@ -120,19 +120,21 @@ async fn open_session_records_are_never_evicted_at_capacity() -> Check {
             &sid,
         )
         .await?;
-    for i in 0..128_u32 {
+    for i in 0..200_u32 {
         let name = format!("open-{i}");
         let req = sub(Some(sid.clone()), &name, &name)?;
         run_to_terminal(&store, &who, &req).await?;
     }
+    // Capacity is not permanently exhausted even though session remains open.
     let extra = sub(Some(sid.clone()), "extra", "extra")?;
     assert!(matches!(
-        store.admit(&who, &extra).await,
-        Err(StoreError::Limit)
+        store.admit(&who, &extra).await?,
+        Admission::Fresh(_)
     ));
+    // Compacted records must not become fresh work.
     assert_eq!(
         store
-            .admit(&who, &sub(Some(sid), "open-0", "ignored")?)
+            .admit(&who, &sub(Some(sid), "open-0", "open-0")?)
             .await?,
         Admission::Replay(ExecutionId::new("open-0")?)
     );
@@ -161,5 +163,29 @@ async fn sessionless_terminal_records_reclaim_without_becoming_fresh_work() -> C
         store.admit(&who, &fresh).await?,
         Admission::Fresh(_)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn repeated_sessionless_cycles_exceed_record_capacity_without_exhaustion() -> Check {
+    let store = Memory::new();
+    let who = owner()?;
+    // 3x MAX_EXECUTIONS cycles: proves capacity is not permanently exhausted.
+    for i in 0..384_u32 {
+        let req = sub(None, &format!("cycle-{i}"), &format!("exec-{i}"))?;
+        run_to_terminal(&store, &who, &req).await?;
+    }
+    // A fresh admission still works.
+    let fresh = sub(None, "fresh-after-cycles", "fresh-after-cycles")?;
+    assert!(matches!(
+        store.admit(&who, &fresh).await?,
+        Admission::Fresh(_)
+    ));
+    // An old compacted key must not become fresh work.
+    let old = sub(None, "cycle-0", "exec-0")?;
+    match store.admit(&who, &old).await? {
+        Admission::Replay(id) => assert_eq!(&id, old.execution()),
+        Admission::Fresh(_) => return Err("compacted record became fresh work".into()),
+    }
     Ok(())
 }

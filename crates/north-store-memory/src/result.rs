@@ -225,6 +225,29 @@ impl Tables {
         {
             return Err(StoreError::Missing);
         }
+        if let Some(tombstone) = self.tombstones.iter().find(|t| {
+            &t.owner == scope.owner()
+                && t.session.as_ref() == scope.session()
+                && &t.id == scope.execution()
+                && scope.matches_receipt(&t.key, &t.fingerprint, t.retention.as_ref())
+        }) {
+            if tombstone
+                .retention
+                .as_ref()
+                .filter(|p| p.contract() == scope.contract())
+                .is_none()
+            {
+                return Err(StoreError::Missing);
+            }
+            if scope.revoked() {
+                return Err(StoreError::Missing);
+            }
+            return match tombstone.outcome {
+                Some(north_runtime::Outcome::Completed) => Ok(RetainedStatus::Expired),
+                Some(outcome) => Ok(RetainedStatus::Unavailable(outcome)),
+                None => Ok(RetainedStatus::Pending),
+            };
+        }
         let record = self
             .executions
             .iter_mut()

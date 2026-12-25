@@ -114,9 +114,10 @@ async fn capacity_limits_reject_fresh_requests_but_keep_receipts() -> Check {
             .change(&who, id, Revision::new(0), Change::Cancel)
             .await?;
     }
+    // Terminal records may be compacted for capacity, but idempotency receipts remain.
     assert!(matches!(
-        store.admit(&who, &request("new", "new")?).await,
-        Err(StoreError::Limit)
+        store.admit(&who, &request("new", "new")?).await?,
+        Admission::Fresh(_)
     ));
     assert_eq!(
         store.admit(&who, &request("1", "proposed")?).await?,

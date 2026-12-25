@@ -7,6 +7,7 @@ pub use result::ResultLimits;
 
 pub(crate) const MAX_SESSIONS: usize = 128;
 const MAX_EXECUTIONS: usize = 128;
+const MAX_TOMBSTONES: usize = 1024;
 
 use north_runtime::{
     Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, SessionId, Snapshot,
@@ -23,9 +24,10 @@ type ResultOf<T> = Stored<T, Infallible>;
 /// instance is dropped, never a process restart. One supervisor owns the
 /// instance; hosts must exclude competing recovery and live mutation.
 ///
-/// Open-session and sessionless execution records are never evicted. Once the
-/// execution table reaches its bound, the oldest terminal record belonging to
-/// a closed session may be reclaimed to admit new work.
+/// Terminal records with no live retained result may be compacted into bounded
+/// tombstones to free execution-table capacity while preserving idempotency and
+/// conflict evidence. Tombstones never become fresh work. Live/pending/retained-ready
+/// records are never reclaimed.
 pub struct Memory {
     state: Mutex<Tables>,
 }
@@ -85,6 +87,7 @@ struct Tombstone {
     key: RequestKey,
     fingerprint: Fingerprint,
     retention: Option<north_runtime::RetentionPolicy>,
+    outcome: Option<north_runtime::Outcome>,
 }
 
 fn lock<T>(value: &Mutex<T>) -> ResultOf<MutexGuard<'_, T>> {
@@ -118,33 +121,32 @@ impl Tables {
 
     fn reclaim_closed_terminal(&mut self) -> bool {
         let Some(index) = self.executions.iter().position(|e| {
-            let closed_session = e
-                .session
-                .as_ref()
-                .is_some_and(|sid| !self.contains(&e.owner, sid));
-            let sessionless = e.session.is_none();
             let terminal = matches!(e.value.state(), State::Terminal(_));
             let output_reclaimable = !matches!(
                 e.output,
                 result::Slot::Reserved | result::Slot::Ready { .. }
             );
-            (closed_session || sessionless) && terminal && output_reclaimable
+            terminal && output_reclaimable
         }) else {
             return false;
         };
+        if self.tombstones.len() >= MAX_TOMBSTONES {
+            return false;
+        }
         let e = self.executions.remove(index);
-        let tombstone = Tombstone {
+        let outcome = match e.value.state() {
+            State::Terminal(o) => Some(o),
+            _ => None,
+        };
+        self.tombstones.push(Tombstone {
             owner: e.owner,
             id: e.id,
             session: e.session,
             key: e.key,
             fingerprint: e.fingerprint,
             retention: e.retention,
-        };
-        if self.tombstones.len() >= MAX_EXECUTIONS {
-            self.tombstones.remove(0);
-        }
-        self.tombstones.push(tombstone);
+            outcome,
+        });
         true
     }
 

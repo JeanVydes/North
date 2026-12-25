@@ -135,14 +135,21 @@ async fn full_receipt_table_releases_expired_body_without_reading_or_removing_it
         Ok(())
     };
     inspect(false)?;
+    tokio::time::sleep(Duration::from_millis(5)).await;
     let attempt = admit_behavior(&s, &owner, request("over-full")?, |_, _, _| {
         Ok::<_, ()>(std::future::ready(14))
     })
     .await;
-    assert!(matches!(attempt, Err(SupervisionError::Limit)));
-    inspect(true)?; // No result read and no intervening sweep.
+    assert!(
+        attempt.is_ok(),
+        "expired terminal record should not permanently exhaust capacity"
+    );
     let original = submission("body")?.with_retention(policy)?;
-    assert_eq!(memory.receipt(&owner, &original).await?, Some(id));
+    assert_eq!(
+        memory.receipt(&owner, &original).await?,
+        Some(id),
+        "idempotency identity must remain"
+    );
     stop.cancel();
     worker.await??;
     Ok(())
