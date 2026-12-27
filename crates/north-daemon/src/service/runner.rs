@@ -3,9 +3,9 @@
 use super::input::ComposedInput;
 use super::operations::{HostServices, OperationServices};
 use super::{
-    Arc, BoundModel, CancellationToken, DaemonError, End, ExtensionSetup, Future, Host, Model,
-    Observations, OperationGate, OperationRegistry, RuntimeSettings, ScopeCheck, Store, Supervisor,
-    TcpListener, io, task, wire,
+    Arc, CancellationToken, DaemonError, End, ExtensionSetup, Future, Host, Model, Observations,
+    OperationGate, OperationRegistry, RuntimeSettings, ScopeCheck, Store, Supervisor, TcpListener,
+    io, task, wire,
 };
 use north_runtime::Owner;
 /// Run a loopback daemon with operations explicitly supplied by a trusted host.
@@ -32,34 +32,17 @@ where
     M: Model + 'static,
     P: Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
 {
-    let provider: Arc<dyn Model> = Arc::new(provider);
-    serve_bound(
+    super::cookies::run_with_cookies(
         settings,
-        wire::Limits::default().resolve()?,
         store,
-        ComposedInput {
-            bindings: std::collections::BTreeMap::from([(
-                north_selection::BindingAlias::new("text")?,
-                BoundModel::new(Arc::clone(&provider), binding_fingerprint),
-            )]),
-            default: Some(north_selection::BindingAlias::new("text")?),
-            text: Some(wire::TextServices::new(
-                north_selection::BindingAlias::new("text")?,
-                std::collections::BTreeMap::from([(
-                    north_selection::BindingAlias::new("text")?,
-                    BoundModel::new(provider, binding_fingerprint),
-                )]),
-            )),
-            agents,
-            grants: std::collections::BTreeMap::new(),
-            retention: crate::retention::RetentionLimits::default(),
-            extensions: None,
-        },
+        provider,
+        binding_fingerprint,
+        agents,
+        None,
         shutdown,
         compose,
     )
-    .await?;
-    Ok(())
+    .await
 }
 
 pub(super) async fn serve_bound<
@@ -122,6 +105,7 @@ pub(super) async fn serve_bound<
         }
     };
     activation.activate();
+    let cookie_sessions = input.cookie_sessions.take();
     let router = (|| {
         let observations =
             Observations::new(owner.clone(), supervisor.observations(), gate.clone());
@@ -132,6 +116,7 @@ pub(super) async fn serve_bound<
             host,
             observations,
             (ops, permits),
+            cookie_sessions,
         )
         .map_err(DaemonError::from)
     })();

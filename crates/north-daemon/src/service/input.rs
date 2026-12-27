@@ -14,4 +14,5 @@ pub(super) struct ComposedInput {
     >,
     pub(super) retention: crate::retention::RetentionLimits,
     pub(super) extensions: Option<super::ExtensionSetup>,
+    pub(super) cookie_sessions: Option<raep_http::CookieSessionPolicy>,
 }

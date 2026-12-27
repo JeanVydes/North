@@ -66,6 +66,15 @@ async fn websocket_only(request: Request, next: Next) -> Result<Response, Status
     Ok(next.run(request).await)
 }
 
+async fn websocket_and_session(request: Request, next: Next) -> Result<Response, StatusCode> {
+    if request.uri().query().is_some()
+        || !matches!(request.uri().path(), "/raep/v3/ws" | "/raep/v3/session")
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(next.run(request).await)
+}
+
 /// Materialize the actual volatile RAEP carrier before announcing readiness.
 pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
     (address, bearer): (SocketAddr, String),
@@ -76,6 +85,7 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
         OperationRegistry,
         impl Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
     ),
+    cookie_sessions: Option<raep_http::CookieSessionPolicy>,
 ) -> Result<Router, WireError> {
     let host = Arc::new(host);
     let access = Access::new(
@@ -107,5 +117,16 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
     let server = ProtocolServer::<NorthDomain>::with_runtime(config, runtime)?;
     let state =
         raep_http::shared_state(server, access.clone(), access, 8).map_err(WireError::Adapter)?;
-    Ok(raep_http::router(state).layer(middleware::from_fn(websocket_only)))
+    match cookie_sessions {
+        None => Ok(raep_http::router(state).layer(middleware::from_fn(websocket_only))),
+        Some(policy) => {
+            let state = Arc::try_unwrap(state)
+                .map_err(|_| WireError::Adapter("shared state unexpectedly aliased"))?
+                .with_cookie_sessions(policy);
+            Ok(
+                raep_http::router(Arc::new(state))
+                    .layer(middleware::from_fn(websocket_and_session)),
+            )
+        }
+    }
 }

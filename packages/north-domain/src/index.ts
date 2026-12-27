@@ -4,6 +4,23 @@ import type {
   RaepConnection,
   ResolvedConnectOptions,
 } from "@raep/client";
+import { NorthWasmError, parseWasmError } from "./types.ts";
+
+export { NorthWasmError, parseWasmError } from "./types.ts";
+export type {
+  ExtensionResourceRef,
+  NorthActivity,
+  NorthAgent,
+  NorthAgentId,
+  NorthInteractionAnswer,
+  NorthInteractionRequest,
+  NorthMessageEvent,
+  NorthMessageId,
+  NorthResource,
+  NorthResourceKind,
+  NorthSessionTarget,
+  NorthWasmErrorKind,
+} from "./types.ts";
 
 /** Exact North domain identity (matches `north_domain::NorthDomain::identity()`). */
 export const NORTH_DOMAIN_IDENTITY: DomainIdentity = {
@@ -39,15 +56,7 @@ export interface NorthClient extends RaepConnection<Record<string, unknown>> {
 
 /**
  * Builds a `DomainAdapter<NorthClient>` backed by a `wasm-bindgen`-built
- * `north-domain-wasm` module, ready to pass to `RaepClient.connect`:
- *
- * ```ts
- * const client = await RaepClient.connect({
- *   endpoint: "https://daemon.example",
- *   token,
- *   domain: createNorthDomainAdapter(() => import("../pkg/north_domain_wasm.js")),
- * });
- * ```
+ * `north-domain-wasm` module, ready to pass to `RaepClient.connect`.
  */
 export function createNorthDomainAdapter(
   loadModule: () => Promise<NorthWasmModule>,
@@ -64,22 +73,36 @@ export function createNorthDomainAdapter(
           })
           .catch((error) => {
             initialized = undefined;
-            throw error;
+            throw parseWasmError(error);
           });
       }
       const mod = await initialized;
-      const raw = await mod.NorthWasmClient.connect(
-        options.wsUrl,
-        options.maxFrameBytes,
-        options.connectTimeoutMs,
-      );
+      let raw: NorthWasmClientBinding;
+      try {
+        raw = await mod.NorthWasmClient.connect(
+          options.wsUrl,
+          options.maxFrameBytes,
+          options.connectTimeoutMs,
+        );
+      } catch (error) {
+        throw parseWasmError(error);
+      }
       const client: NorthClient = {
         domain: { name: raw.domain_name, version: raw.domain_version },
         async sendRequest(request: Record<string, unknown>): Promise<string> {
-          return raw.send_request(JSON.stringify(request));
+          try {
+            return await raw.send_request(JSON.stringify(request));
+          } catch (error) {
+            throw parseWasmError(error);
+          }
         },
         async nextEvent(): Promise<Record<string, unknown> | null> {
-          const frame = await raw.next_frame();
+          let frame: string | undefined;
+          try {
+            frame = await raw.next_frame();
+          } catch (error) {
+            throw parseWasmError(error);
+          }
           return frame === undefined ? null : (JSON.parse(frame) as Record<string, unknown>);
         },
         events(): AsyncIterable<Record<string, unknown>> {
@@ -94,11 +117,15 @@ export function createNorthDomainAdapter(
             },
           };
         },
-        close(): Promise<void> {
-          return raw.close();
+        async close(): Promise<void> {
+          try {
+            await raw.close();
+          } catch (error) {
+            throw parseWasmError(error);
+          }
         },
         [Symbol.asyncDispose](): Promise<void> {
-          return raw.close();
+          return client.close();
         },
       };
       return client;
