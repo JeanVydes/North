@@ -391,7 +391,9 @@ An interruption after a possible effect remains indeterminate.
 
 ## Shell tool environment note
 
-When composing `north-shell`, the SDK `ShellTool` runs commands under a
-sanitized `PATH`. Host toolchains such as `rustc` (via `rustup` shims) and
-the system linker `cc` are not found by default unless referenced explicitly
-or provided through the shell configuration.
+The SDK `ShellTool` calls `command.env_clear()`, clearing the entire inherited
+environment (not only `PATH`). `north-shell` passes no default host `PATH` and
+does not currently expose an `env` or `PATH` field in `config.toml` (which uses
+`deny_unknown_fields`). Host toolchains such as `rustc` (via `rustup` shims)
+and the system linker `cc` are therefore not found by default unless referenced
+explicitly or supplied through per-request `env` when exposed by the caller.
