@@ -1680,6 +1680,8 @@ dependencies = [
 name = "north-domain-wasm"
 version = "0.1.0"
 dependencies = [
+ "futures-channel",
+ "futures-util",
  "north-domain",
  "raep-client",
  "raep-types",

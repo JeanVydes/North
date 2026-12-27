@@ -57,10 +57,15 @@ export function createNorthDomainAdapter(
     identity: NORTH_DOMAIN_IDENTITY,
     async connect(options: ResolvedConnectOptions): Promise<NorthClient> {
       if (initialized === undefined) {
-        initialized = loadModule().then(async (mod) => {
-          await mod.default();
-          return mod;
-        });
+        initialized = loadModule()
+          .then(async (mod) => {
+            await mod.default();
+            return mod;
+          })
+          .catch((error) => {
+            initialized = undefined;
+            throw error;
+          });
       }
       const mod = await initialized;
       const raw = await mod.NorthWasmClient.connect(
