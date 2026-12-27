@@ -213,6 +213,7 @@ where
                     grants,
                     retention,
                     extensions,
+                    cookie_sessions: None,
                 },
                 shutdown,
                 |_| Ok(stock_operations()),
@@ -233,6 +234,7 @@ where
             grants,
             retention,
             extensions,
+            cookie_sessions: None,
         },
         shutdown,
         |_| Ok(stock_operations()),
@@ -260,6 +262,7 @@ fn stock_operations() -> (OperationRegistry, fn(&ScopeCheck) -> bool) {
 
 mod admin;
 mod composed;
+mod cookies;
 mod drain;
 mod extensions;
 mod input;
@@ -282,6 +285,7 @@ pub(super) fn reserved_host_services() -> Result<
     Ok(reserved)
 }
 pub use composed::{CompiledComposition, CompiledExtension, start_composed};
+pub use cookies::run_with_cookies;
 use extensions::ExtensionSetup;
 use input::ComposedInput;
 pub use runner::run;
