@@ -1,5 +1,5 @@
 //! Typed error serialization for the `wasm-bindgen` boundary.
-use raep_client::{ConnectError, NextError, SendError, ShutdownError};
+use raep_client::{ClientError, ConnectError, NextError, SendError, ShutdownError};
 use raep_web::WebError;
 use wasm_bindgen::JsValue;
 
@@ -53,6 +53,9 @@ pub(super) fn send_error(error: &SendError<WebError>) -> String {
 pub(super) fn next_error(error: &NextError<WebError>) -> String {
     match error {
         NextError::Carrier(e) => encode_error(web_error_kind(e), &e.to_string()),
+        NextError::Client(ClientError::ConfirmationBackpressure) => {
+            encode_error("backpressure", &error.to_string())
+        }
         NextError::Client(e) => encode_error("protocol", &e.to_string()),
     }
 }
