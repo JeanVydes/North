@@ -2,6 +2,7 @@ import type {
   DomainAdapter,
   DomainIdentity,
   RaepConnection,
+  ReceivedDelivery,
   ResolvedConnectOptions,
 } from "@raep/client";
 import { NorthWasmError, parseWasmError } from "./types.ts";
@@ -28,12 +29,19 @@ export const NORTH_DOMAIN_IDENTITY: DomainIdentity = {
   version: "2",
 };
 
+/** Raw received frame emitted by `wasm-bindgen` for `crates/north-domain-wasm`. */
+export interface NorthReceivedFrameBinding {
+  readonly frame_json: string;
+  readonly ack_token: string | undefined;
+}
+
 /** Raw binding shape emitted by `wasm-bindgen` for `crates/north-domain-wasm`. */
 export interface NorthWasmClientBinding {
   readonly domain_name: string;
   readonly domain_version: string;
   send_request(requestJson: string): Promise<string>;
-  next_frame(): Promise<string | undefined>;
+  next_frame(): Promise<NorthReceivedFrameBinding | undefined>;
+  confirm_processed(ackToken: string): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -45,11 +53,17 @@ export interface NorthWasmModule {
       wsUrl: string,
       maxFrameBytes?: number,
       connectTimeoutMs?: number,
+      signal?: AbortSignal,
     ): Promise<NorthWasmClientBinding>;
   };
 }
 
-/** High-level typed handle wrapping `NorthWasmClient`. */
+/**
+ * High-level handle wrapping `NorthWasmClient`.
+ *
+ * Strictly single-reader: do not call `nextDelivery()`, `nextEvent()`, or
+ * iterate `events()` concurrently.
+ */
 export interface NorthClient extends RaepConnection<Record<string, unknown>> {
   sendRequest(request: Record<string, unknown>): Promise<string>;
 }
@@ -65,6 +79,9 @@ export function createNorthDomainAdapter(
   return {
     identity: NORTH_DOMAIN_IDENTITY,
     async connect(options: ResolvedConnectOptions): Promise<NorthClient> {
+      if (options.signal?.aborted) {
+        throw new NorthWasmError("interrupted", "connection aborted");
+      }
       if (initialized === undefined) {
         initialized = loadModule()
           .then(async (mod) => {
@@ -77,16 +94,21 @@ export function createNorthDomainAdapter(
           });
       }
       const mod = await initialized;
+      if (options.signal?.aborted) {
+        throw new NorthWasmError("interrupted", "connection aborted");
+      }
       let raw: NorthWasmClientBinding;
       try {
         raw = await mod.NorthWasmClient.connect(
           options.wsUrl,
           options.maxFrameBytes,
           options.connectTimeoutMs,
+          options.signal,
         );
       } catch (error) {
         throw parseWasmError(error);
       }
+      let reading = false;
       const client: NorthClient = {
         domain: { name: raw.domain_name, version: raw.domain_version },
         async sendRequest(request: Record<string, unknown>): Promise<string> {
@@ -96,14 +118,36 @@ export function createNorthDomainAdapter(
             throw parseWasmError(error);
           }
         },
-        async nextEvent(): Promise<Record<string, unknown> | null> {
-          let frame: string | undefined;
+        async nextDelivery(): Promise<ReceivedDelivery<Record<string, unknown>> | null> {
+          if (reading) {
+            throw new NorthWasmError("protocol", "concurrent read on single-reader connection");
+          }
+          reading = true;
           try {
-            frame = await raw.next_frame();
+            const received = await raw.next_frame();
+            if (received === undefined) {
+              return null;
+            }
+            const event = JSON.parse(received.frame_json) as Record<string, unknown>;
+            return received.ack_token === undefined
+              ? { event }
+              : { event, ackToken: received.ack_token };
+          } catch (error) {
+            throw parseWasmError(error);
+          } finally {
+            reading = false;
+          }
+        },
+        async confirmProcessed(ackToken: string): Promise<void> {
+          try {
+            await raw.confirm_processed(ackToken);
           } catch (error) {
             throw parseWasmError(error);
           }
-          return frame === undefined ? null : (JSON.parse(frame) as Record<string, unknown>);
+        },
+        async nextEvent(): Promise<Record<string, unknown> | null> {
+          const delivery = await client.nextDelivery();
+          return delivery === null ? null : delivery.event;
         },
         events(): AsyncIterable<Record<string, unknown>> {
           return {

@@ -2,150 +2,58 @@
 //! `north_domain::NorthDomain` over `raep-web::BrowserCarrier`.
 //!
 //! No dynamic JSON domain is introduced: every outbound request is decoded
-//! into `north_domain::Request` (enforcing `UnsupportedPresentation`,
-//! `NorthResourceKind`, and typed identifiers in Rust) before hitting the wire.
-//! A single `spawn_local` owner task drives `Client` via `receive_selectable()`,
-//! so concurrent `send_request()`, `next_frame()`, and `close()` never block
-//! each other or turn `close()` into a no-op. Zero `unsafe` and zero `tokio`.
+//! into `north_domain::Request` before hitting the wire. Sequenced deliveries
+//! are never confirmed before the application applies them; callers invoke
+//! `confirm_processed(ack_token)` explicitly in contiguous FIFO order.
+//! Zero `unsafe` and zero `tokio`.
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod abort;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod driver;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod errors;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod wasm {
-    use super::errors::{
-        connect_error, encode_error, js_error, next_error, send_error, shutdown_error,
-        web_error_kind,
-    };
+    use super::abort::race_abort;
+    use super::driver::{CONFIRM_WINDOW, Command, drive_client};
+    use super::errors::{connect_error, js_error, web_error_kind};
     use futures_channel::{mpsc, oneshot};
-    use futures_util::{
-        SinkExt, StreamExt,
-        future::{Either, select},
-    };
+    use futures_util::SinkExt;
     use north_domain::{ClientId, Domain, Envelope, FrameId, Negotiate, NorthDomain, Request};
-    use raep_client::{Client, NextError, Processed};
+    use raep_client::Client;
     use raep_web::{BrowserCarrier, Limits};
     use std::time::Duration;
     use wasm_bindgen::prelude::*;
+    use web_sys::AbortSignal;
 
     const COMMAND_QUEUE_CAPACITY: usize = 16;
 
-    type WireClient = Client<NorthDomain, BrowserCarrier<NorthDomain>>;
-    type WireResult<T> = Result<T, String>;
-
-    enum Command {
-        Send {
-            envelope: Box<Envelope<Request>>,
-            ack: oneshot::Sender<WireResult<String>>,
-        },
-        Next {
-            ack: oneshot::Sender<WireResult<Option<String>>>,
-        },
-        Close {
-            ack: oneshot::Sender<WireResult<()>>,
-        },
+    /// One frame delivered by `NorthWasmClient::next_frame`.
+    ///
+    /// When `ack_token` is present, apply `frame_json` first and then call
+    /// `confirm_processed(ack_token)` in contiguous FIFO order.
+    #[wasm_bindgen]
+    pub struct ReceivedFrame {
+        frame_json: String,
+        ack_token: Option<String>,
     }
 
-    fn answer_next(
-        client: &mut WireClient,
-        waiter: oneshot::Sender<WireResult<Option<String>>>,
-        outcome: Result<Option<Processed<NorthDomain>>, NextError<raep_web::WebError>>,
-    ) -> bool {
-        match outcome {
-            Ok(Some(processed)) => match serde_json::to_string(&processed.frame) {
-                Ok(json) => {
-                    // Confirm only after serialization succeeds so a local encode
-                    // failure never advances the protocol cursor.
-                    let _ = client.confirm_processed(&processed);
-                    let _ = waiter.send(Ok(Some(json)));
-                    true
-                }
-                Err(err) => {
-                    let _ = waiter.send(Err(encode_error("protocol", &err.to_string())));
-                    false
-                }
-            },
-            Ok(None) => {
-                let _ = waiter.send(Ok(None));
-                false
-            }
-            Err(err) => {
-                let _ = waiter.send(Err(next_error(&err)));
-                false
-            }
+    #[wasm_bindgen]
+    impl ReceivedFrame {
+        /// Serialized `north_domain::Frame` JSON payload.
+        #[wasm_bindgen(getter)]
+        #[must_use]
+        pub fn frame_json(&self) -> String {
+            self.frame_json.clone()
         }
-    }
 
-    async fn handle_command(
-        client: &mut WireClient,
-        pending_next: &mut Option<oneshot::Sender<WireResult<Option<String>>>>,
-        cmd: Option<Command>,
-    ) -> bool {
-        match cmd {
-            Some(Command::Send { envelope, ack }) => {
-                let reply = client
-                    .send(*envelope)
-                    .await
-                    .map(|id| id.as_str().to_owned())
-                    .map_err(|err| send_error(&err));
-                let _ = ack.send(reply);
-                true
-            }
-            Some(Command::Next { ack }) => {
-                if pending_next.is_some() {
-                    let _ = ack.send(Err(encode_error("protocol", "concurrent next_frame call")));
-                } else {
-                    *pending_next = Some(ack);
-                }
-                true
-            }
-            Some(Command::Close { ack }) => {
-                if let Some(waiter) = pending_next.take() {
-                    let _ = waiter.send(Ok(None));
-                }
-                let reply = client.shutdown().await.map_err(|err| shutdown_error(&err));
-                let _ = ack.send(reply);
-                false
-            }
-            None => {
-                if let Some(waiter) = pending_next.take() {
-                    let _ = waiter.send(Ok(None));
-                }
-                let _ = client.shutdown().await;
-                false
-            }
-        }
-    }
-
-    async fn drive_client(mut client: WireClient, mut cmd_rx: mpsc::Receiver<Command>) {
-        let mut pending_next: Option<oneshot::Sender<WireResult<Option<String>>>> = None;
-        let mut open = true;
-        while open {
-            if pending_next.is_some() {
-                // `BrowserCarrier` implements `CancelSafeRead`, so dropping the
-                // pending `receive_selectable()` future to serve a `Send` or
-                // `Close` never loses or reorders buffered frames.
-                let next_outcome = {
-                    let read = std::pin::pin!(client.receive_selectable());
-                    let cmd = std::pin::pin!(cmd_rx.next());
-                    match select(read, cmd).await {
-                        Either::Left((outcome, _)) => Ok(outcome),
-                        Either::Right((command, _)) => Err(command),
-                    }
-                };
-                match next_outcome {
-                    Ok(outcome) => {
-                        if let Some(waiter) = pending_next.take() {
-                            open = answer_next(&mut client, waiter, outcome);
-                        }
-                    }
-                    Err(command) => {
-                        open = handle_command(&mut client, &mut pending_next, command).await;
-                    }
-                }
-            } else {
-                open = handle_command(&mut client, &mut pending_next, cmd_rx.next().await).await;
-            }
+        /// Opaque confirmation token for sequenced `Delivery::Deliver` events.
+        #[wasm_bindgen(getter)]
+        #[must_use]
+        pub fn ack_token(&self) -> Option<String> {
+            self.ack_token.clone()
         }
     }
 
@@ -162,15 +70,18 @@ mod wasm {
         /// Opens a cookie-authenticated browser WebSocket to a North daemon and
         /// completes the RAEP `Hello`/`Negotiate`/`Welcome` handshake.
         ///
+        /// Passing an `AbortSignal` cancels the in-flight connect future cleanly.
+        ///
         /// # Errors
         ///
         /// Rejects with a JSON-encoded `{ kind, message }` error string on
-        /// invalid URL/limits, transport error, timeout, or domain mismatch.
+        /// invalid URL/limits, abort, transport error, timeout, or domain mismatch.
         #[wasm_bindgen]
         pub async fn connect(
             ws_url: String,
             max_frame_bytes: Option<u32>,
             connect_timeout_ms: Option<u32>,
+            signal: Option<AbortSignal>,
         ) -> Result<NorthWasmClient, JsValue> {
             let mut limits = Limits::default();
             if let Some(bytes) = max_frame_bytes {
@@ -182,17 +93,23 @@ mod wasm {
             }
             let identity = NorthDomain::identity()
                 .map_err(|_| js_error("configuration", "invalid NorthDomain identity"))?;
-            let carrier = BrowserCarrier::<NorthDomain>::connect(ws_url, limits)
-                .await
-                .map_err(|err| js_error(web_error_kind(&err), &err.to_string()))?;
-            let offer = Negotiate {
-                client: ClientId::generate(),
-                domain: identity.clone(),
-                capabilities: Vec::new(),
+            let connect_fut = async {
+                let carrier = BrowserCarrier::<NorthDomain>::connect(ws_url, limits)
+                    .await
+                    .map_err(|err| js_error(web_error_kind(&err), &err.to_string()))?;
+                let offer = Negotiate {
+                    client: ClientId::generate(),
+                    domain: identity.clone(),
+                    capabilities: Vec::new(),
+                };
+                Client::connect(carrier, offer, CONFIRM_WINDOW)
+                    .await
+                    .map_err(|err| connect_error(&err))
             };
-            let client = Client::connect(carrier, offer, 16)
-                .await
-                .map_err(|err| connect_error(&err))?;
+            let Some(result) = race_abort(signal, connect_fut).await else {
+                return Err(js_error("interrupted", "connection aborted"));
+            };
+            let client = result?;
             let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE_CAPACITY);
             wasm_bindgen_futures::spawn_local(drive_client(client, cmd_rx));
             Ok(Self {
@@ -244,19 +161,47 @@ mod wasm {
                 .map_err(|encoded| JsValue::from_str(&encoded))
         }
 
-        /// Receives the next validated `north_domain::Frame` serialized as JSON,
-        /// or `undefined` on clean close.
+        /// Receives the next validated `north_domain::Frame` without confirming
+        /// it, or `undefined` on clean close.
         ///
         /// # Errors
         ///
         /// Rejects with `{ kind, message }` on transport interruption, overflow,
         /// protocol error, or concurrent `next_frame()` calls.
         #[wasm_bindgen]
-        pub async fn next_frame(&self) -> Result<Option<String>, JsValue> {
+        pub async fn next_frame(&self) -> Result<Option<ReceivedFrame>, JsValue> {
             let (ack_tx, ack_rx) = oneshot::channel();
             self.cmd_tx
                 .clone()
                 .send(Command::Next { ack: ack_tx })
+                .await
+                .map_err(|_| js_error("closed", "client is closed"))?;
+            let next = ack_rx
+                .await
+                .map_err(|_| js_error("closed", "client is closed"))?
+                .map_err(|encoded| JsValue::from_str(&encoded))?;
+            Ok(next.map(|(frame_json, ack_token)| ReceivedFrame {
+                frame_json,
+                ack_token,
+            }))
+        }
+
+        /// Confirms that a sequenced delivery returned by `next_frame()` has
+        /// been applied by the application, strictly in contiguous FIFO order.
+        ///
+        /// # Errors
+        ///
+        /// Rejects with `{ kind, message }` if the token is missing, duplicate,
+        /// out of order, stale, or rejected by `raep_client::Client`.
+        #[wasm_bindgen]
+        pub async fn confirm_processed(&self, ack_token: String) -> Result<(), JsValue> {
+            let (ack_tx, ack_rx) = oneshot::channel();
+            self.cmd_tx
+                .clone()
+                .send(Command::Confirm {
+                    token: ack_token,
+                    ack: ack_tx,
+                })
                 .await
                 .map_err(|_| js_error("closed", "client is closed"))?;
             ack_rx
@@ -265,8 +210,8 @@ mod wasm {
                 .map_err(|encoded| JsValue::from_str(&encoded))
         }
 
-        /// Permanently closes the connection (safe to call while `next_frame()`
-        /// is pending and safe to call repeatedly).
+        /// Permanently closes the connection without confirming unapplied
+        /// events (safe to call while `next_frame()` is pending or repeatedly).
         ///
         /// # Errors
         ///
@@ -292,4 +237,4 @@ mod wasm {
 }
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use wasm::NorthWasmClient;
+pub use wasm::{NorthWasmClient, ReceivedFrame};

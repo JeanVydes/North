@@ -39,6 +39,7 @@ test("createNorthDomainAdapter retries after transient load failure and wraps er
           async next_frame() {
             return undefined;
           },
+          async confirm_processed() {},
           async close() {
             closed += 1;
           },
@@ -74,4 +75,89 @@ test("createNorthDomainAdapter retries after transient load failure and wraps er
   assert.equal(await client.nextEvent(), null);
   await client[Symbol.asyncDispose]();
   assert.equal(closed, 1);
+});
+
+test("explicit post-application confirmation and single-reader guard are enforced", async () => {
+  const frames = [
+    { frame_json: '{"seq":1}', ack_token: "1" },
+    { frame_json: '{"seq":2}', ack_token: "2" },
+  ];
+  const confirmed: string[] = [];
+  let releaseFirst: (() => void) | undefined;
+  let seenSignal: AbortSignal | undefined;
+  const fakeModule: NorthWasmModule = {
+    async default() {},
+    NorthWasmClient: {
+      async connect(_url, _max, _timeout, signal) {
+        seenSignal = signal;
+        return {
+          domain_name: "north.domain",
+          domain_version: "2",
+          async send_request() {
+            return "req-1";
+          },
+          async next_frame() {
+            if (frames.length === 2) {
+              await new Promise<void>((resolve) => {
+                releaseFirst = resolve;
+              });
+            }
+            return frames.shift();
+          },
+          async confirm_processed(token) {
+            if (token !== String(confirmed.length + 1)) {
+              throw JSON.stringify({ kind: "protocol", message: "out of order" });
+            }
+            confirmed.push(token);
+          },
+          async close() {},
+        };
+      },
+    },
+  };
+  const controller = new AbortController();
+  const adapter = createNorthDomainAdapter(async () => fakeModule);
+  const client = await adapter.connect({
+    httpBaseUrl: "http://127.0.0.1:8080",
+    wsUrl: "ws://127.0.0.1:8080/raep/v3/ws",
+    signal: controller.signal,
+  });
+  assert.equal(seenSignal, controller.signal);
+
+  const firstRead = client.nextDelivery();
+  await assert.rejects(
+    () => client.nextDelivery(),
+    (err: unknown) => err instanceof NorthWasmError && err.kind === "protocol",
+  );
+  releaseFirst?.();
+  const d1 = await firstRead;
+  const d2 = await client.nextDelivery();
+  assert.deepEqual(confirmed, []);
+  await assert.rejects(
+    () => client.confirmProcessed(d2!.ackToken!),
+    (err: unknown) => err instanceof NorthWasmError && err.kind === "protocol",
+  );
+  await client.confirmProcessed(d1!.ackToken!);
+  await client.confirmProcessed(d2!.ackToken!);
+  assert.deepEqual(confirmed, ["1", "2"]);
+});
+
+test("pre-aborted AbortSignal rejects before opening WebSocket", async () => {
+  let loaded = false;
+  const adapter = createNorthDomainAdapter(async () => {
+    loaded = true;
+    throw new Error("must not load");
+  });
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    () =>
+      adapter.connect({
+        httpBaseUrl: "http://127.0.0.1:8080",
+        wsUrl: "ws://127.0.0.1:8080/raep/v3/ws",
+        signal: controller.signal,
+      }),
+    (err: unknown) => err instanceof NorthWasmError && err.kind === "interrupted",
+  );
+  assert.equal(loaded, false);
 });
