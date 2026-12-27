@@ -1,4 +1,4 @@
-//! Loopback RAEP 2 endpoint. The caller owns execution shutdown and its deadline.
+//! Loopback RAEP 3 endpoint. The caller owns execution shutdown and its deadline.
 
 mod access;
 mod gate;
@@ -15,9 +15,10 @@ use axum::{
 };
 pub(crate) use gate::OperationGate;
 pub(crate) use host::{Host, TextServices};
+use north_operation_api::{NorthDomain, OperationRegistry, ScopeCheck};
 use north_runtime::Store;
 pub(crate) use observe::Observations;
-use raep_server::{OperationRegistry, ProtocolServer, RuntimeBinding, ServerConfig};
+use raep_server::{ProtocolServer, RuntimeBinding, ServerConfig};
 use std::{net::SocketAddr, num::NonZeroUsize, sync::Arc};
 
 /// Startup and serving failures; no credential or provider payload is retained.
@@ -59,7 +60,7 @@ impl Limits {
 // RAEP ships both carriers together. Do not expose the untested HTTP command
 // and event endpoints or allow credentials in a query string.
 async fn websocket_only(request: Request, next: Next) -> Result<Response, StatusCode> {
-    if request.uri().query().is_some() || request.uri().path() != "/raep/v2/ws" {
+    if request.uri().query().is_some() || request.uri().path() != "/raep/v3/ws" {
         return Err(StatusCode::NOT_FOUND);
     }
     Ok(next.run(request).await)
@@ -73,13 +74,13 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
     observations: Observations<S>,
     (operations, permits): (
         OperationRegistry,
-        impl Fn(&raep_ports::ScopeCheck) -> bool + Send + Sync + 'static,
+        impl Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
     ),
 ) -> Result<Router, WireError> {
     let host = Arc::new(host);
     let access = Access::new(
         bearer,
-        host.text.as_ref().map(|text| text.descriptor.id.clone()),
+        Arc::clone(&host.agents),
         host.principal.clone(),
         host.gate.clone(),
         permits,
@@ -103,7 +104,7 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
     } else {
         runtime
     };
-    let server = ProtocolServer::with_runtime(config, runtime)?;
+    let server = ProtocolServer::<NorthDomain>::with_runtime(config, runtime)?;
     let state =
         raep_http::shared_state(server, access.clone(), access, 8).map_err(WireError::Adapter)?;
     Ok(raep_http::router(state).layer(middleware::from_fn(websocket_only)))

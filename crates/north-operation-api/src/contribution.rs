@@ -1,8 +1,8 @@
 //! The host capability an extension requires to contribute one operation.
 
+use crate::ScopeCheck;
 use crate::{OperationError, OperationRegistrar};
 use north_extension_api::ServiceContract;
-use raep_ports::ScopeCheck;
 use std::sync::Arc;
 
 /// One extension-owned RAEP operation contributed to the host.

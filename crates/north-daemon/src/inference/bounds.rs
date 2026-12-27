@@ -90,46 +90,56 @@ fn count_parts(
     Ok(())
 }
 
+#[allow(
+    clippy::disallowed_types,
+    reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
+)]
+fn depth_exceeded_json(value: &serde_json::Value, depth: u8) -> bool {
+    if depth > 64 {
+        return true;
+    }
+    match value {
+        serde_json::Value::Array(items) => items
+            .iter()
+            .any(|i| depth_exceeded_json(i, depth.saturating_add(1))),
+        serde_json::Value::Object(fields) => fields
+            .values()
+            .any(|i| depth_exceeded_json(i, depth.saturating_add(1))),
+        _ => false,
+    }
+}
+
+struct LimitedBudget<'a> {
+    remaining: &'a mut usize,
+}
+
+impl std::io::Write for LimitedBudget<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.len() > *self.remaining {
+            *self.remaining = 0;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "budget exceeded",
+            ));
+        }
+        *self.remaining = self.remaining.saturating_sub(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Charges a JSON value against a byte budget without allocating a copy.
 #[allow(
     clippy::disallowed_types,
     reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
 )]
 fn json_within(value: &serde_json::Value, budget: &mut usize, depth: u8) -> bool {
-    if depth > 64 {
+    if depth_exceeded_json(value, depth) {
         return false;
     }
-    let cost = match value {
-        serde_json::Value::Null | serde_json::Value::Bool(_) => 8,
-        serde_json::Value::Number(_) => 32,
-        serde_json::Value::String(text) => text.len().saturating_add(2),
-        serde_json::Value::Array(items) => items.iter().fold(2_usize, |total, item| {
-            total.saturating_add(json_cost(item, depth.saturating_add(1)))
-        }),
-        serde_json::Value::Object(fields) => fields.iter().fold(2_usize, |total, (key, item)| {
-            total
-                .saturating_add(key.len())
-                .saturating_add(json_cost(item, depth.saturating_add(1)))
-        }),
-    };
-    match budget.checked_sub(cost) {
-        Some(remaining) => {
-            *budget = remaining;
-            true
-        }
-        None => false,
-    }
-}
-
-#[allow(
-    clippy::disallowed_types,
-    reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
-)]
-fn json_cost(value: &serde_json::Value, depth: u8) -> usize {
-    let mut budget = usize::MAX;
-    if json_within(value, &mut budget, depth) {
-        usize::MAX.saturating_sub(budget)
-    } else {
-        usize::MAX
-    }
+    let mut out = LimitedBudget { remaining: budget };
+    serde_json::to_writer(&mut out, value).is_ok()
 }

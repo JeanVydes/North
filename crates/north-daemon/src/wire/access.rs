@@ -1,16 +1,18 @@
 //! Single configured owner. RAEP validates attachments; host checks membership.
 
 use super::{OperationGate, WireError};
+use north_domain::NorthResource;
+use north_operation_api::{ResourceRef, ScopeCheck};
 use raep_http::auth::AuthError;
-use raep_ports::{Authentication, Authenticator, Authorization, Authorizer, BoxFuture, ScopeCheck};
-use raep_types::{AgentId, Principal, ResourceRef, Scope, StandardScope};
+use raep_ports::{Authentication, Authenticator, Authorization, Authorizer, BoxFuture};
+use raep_types::{Principal, Scope, StandardScope};
 use std::{convert::Infallible, sync::Arc};
 use subtle::ConstantTimeEq;
 
 #[derive(Clone)]
 pub(super) struct Access {
     bearer: Arc<str>,
-    agent: Option<AgentId>,
+    agents: Arc<dyn north_agents::AgentRegistry>,
     principal: Principal,
     gate: Arc<OperationGate>,
     permits_operation: Arc<dyn Fn(&ScopeCheck) -> bool + Send + Sync>,
@@ -19,7 +21,7 @@ pub(super) struct Access {
 impl Access {
     pub(super) fn new(
         bearer: String,
-        agent: Option<AgentId>,
+        agents: Arc<dyn north_agents::AgentRegistry>,
         principal: Principal,
         gate: Arc<OperationGate>,
         permits: impl Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
@@ -29,7 +31,7 @@ impl Access {
         }
         Ok(Self {
             bearer: bearer.into(),
-            agent,
+            agents,
             principal,
             gate,
             permits_operation: Arc::new(permits),
@@ -49,16 +51,21 @@ impl Access {
         }
         match (&check.scope, &check.resource) {
             (Scope::Standard(StandardScope::Discover), ResourceRef::Server)
-            | (Scope::Standard(StandardScope::Control), ResourceRef::Execution(_))
             | (
-                Scope::Standard(
-                    StandardScope::Observe | StandardScope::Interact | StandardScope::Control,
-                ),
+                Scope::Standard(StandardScope::Control),
+                ResourceRef::Server
+                | ResourceRef::Execution(_)
+                | ResourceRef::Session(_)
+                | ResourceRef::Extension(_),
+            )
+            | (
+                Scope::Standard(StandardScope::Observe | StandardScope::Interact),
                 ResourceRef::Session(_),
             ) => true,
-            (Scope::Standard(StandardScope::Control), ResourceRef::Agent(id)) => {
-                self.agent.as_ref() == Some(id)
-            }
+            (
+                Scope::Standard(StandardScope::Control),
+                ResourceRef::Domain(NorthResource::Agent(id)),
+            ) => self.agents.get(id).is_some(),
             _ => false,
         }
     }
@@ -92,7 +99,7 @@ impl Authenticator for Access {
     }
 }
 
-impl Authorizer for Access {
+impl Authorizer<NorthResource> for Access {
     type Error = Infallible;
 
     fn authorize<'a>(

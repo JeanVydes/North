@@ -77,8 +77,33 @@ impl<S: crate::Store + Send + Sync + 'static> super::Supervisor<S> {
                 execution,
                 contract,
                 revoked,
+                submission: None,
             },
         })
+    }
+
+    /// Issue a reader bound to the exact admitted request and retention policy.
+    ///
+    /// # Errors
+    /// Rejects unsupported retention, invalid grants or a transient submission.
+    pub fn retained_submission_reader(
+        &self,
+        owner: &crate::Owner,
+        submission: &Submission,
+        revoked: tokio_util::sync::CancellationToken,
+    ) -> super::Supervised<RetainedReader<S>, S::Error> {
+        let policy = submission
+            .retention()
+            .ok_or(super::SupervisionError::Missing)?;
+        let mut reader = self.retained_result_reader(
+            owner,
+            submission.session().cloned(),
+            submission.execution().clone(),
+            policy.contract().clone(),
+            revoked,
+        )?;
+        reader.scope.submission = Some(submission.clone());
+        Ok(reader)
     }
 }
 
@@ -88,10 +113,15 @@ impl<S: crate::Store + Send + Sync + 'static> RetainedReader<S> {
     /// # Errors
     /// Missing for foreign, closed, revoked, non-retained or wrong-codec scope.
     pub async fn read(&self) -> super::Supervised<crate::RetainedStatus, S::Error> {
-        self.shared
-            .store
-            .read_retained(&self.scope)
-            .await
-            .map_err(super::store_error)
+        if self.scope.revoked() {
+            return Err(super::SupervisionError::Missing);
+        }
+        let result = self.shared.store.read_retained(&self.scope).await;
+        // A backend can suspend after checking the grant. Never hand its
+        // response to the caller after the grant has been revoked.
+        if self.scope.revoked() {
+            return Err(super::SupervisionError::Missing);
+        }
+        result.map_err(super::store_error)
     }
 }

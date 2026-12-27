@@ -1,10 +1,11 @@
 //! The embeddable daemon entry point and its supervision binding.
 
+use super::input::ComposedInput;
 use super::operations::{HostServices, OperationServices};
 use super::{
-    AgentDescriptor, AgentId, Arc, BoundModel, CancellationToken, DaemonError, End, ExtensionSetup,
-    Future, Host, Model, Observations, OperationGate, OperationRegistry, RuntimeSettings,
-    ScopeCheck, Store, Supervisor, TcpListener, io, task, wire,
+    Arc, BoundModel, CancellationToken, DaemonError, End, ExtensionSetup, Future, Host, Model,
+    Observations, OperationGate, OperationRegistry, RuntimeSettings, ScopeCheck, Store, Supervisor,
+    TcpListener, io, task, wire,
 };
 use north_runtime::Owner;
 /// Run a loopback daemon with operations explicitly supplied by a trusted host.
@@ -22,6 +23,7 @@ pub async fn run<S, M, P>(
     store: S,
     provider: M,
     binding_fingerprint: [u8; 32],
+    agents: Arc<dyn north_agents::AgentRegistry>,
     shutdown: impl Future<Output = ()>,
     compose: impl FnOnce(&Supervisor<S>) -> Result<(OperationRegistry, P), Box<dyn std::error::Error>>,
 ) -> Result<(), Box<dyn std::error::Error>>
@@ -42,19 +44,15 @@ where
             )]),
             default: Some(north_selection::BindingAlias::new("text")?),
             text: Some(wire::TextServices::new(
-                AgentDescriptor {
-                    id: AgentId::new("north")?,
-                    name: "North".to_owned(),
-                    description: Some("Single text inference".to_owned()),
-                    resources: vec![],
-                },
                 north_selection::BindingAlias::new("text")?,
                 std::collections::BTreeMap::from([(
                     north_selection::BindingAlias::new("text")?,
                     BoundModel::new(provider, binding_fingerprint),
                 )]),
             )),
+            agents,
             grants: std::collections::BTreeMap::new(),
+            retention: crate::retention::RetentionLimits::default(),
             extensions: None,
         },
         shutdown,
@@ -62,18 +60,6 @@ where
     )
     .await?;
     Ok(())
-}
-
-/// Inference inputs shared by the stock, embedded and composed entrypoints.
-pub(super) struct ComposedInput {
-    pub(super) text: Option<wire::TextServices>,
-    pub(super) bindings: std::collections::BTreeMap<north_selection::BindingAlias, BoundModel>,
-    pub(super) default: Option<north_selection::BindingAlias>,
-    pub(super) grants: std::collections::BTreeMap<
-        north_extension_api::ExtensionId,
-        std::collections::BTreeSet<north_selection::BindingAlias>,
-    >,
-    pub(super) extensions: Option<ExtensionSetup>,
 }
 
 pub(super) async fn serve_bound<
@@ -106,6 +92,7 @@ pub(super) async fn serve_bound<
     let gate = Arc::new(OperationGate::default());
     let activation = Arc::new(crate::inference::Activation::new());
     let revoked = CancellationToken::new();
+    let retention = input.retention;
     let prepared = prepare_services(
         &supervisor,
         &owner,
@@ -120,9 +107,12 @@ pub(super) async fn serve_bound<
         &owner,
         revoked.clone(),
         prepared,
+        Arc::clone(&input.agents),
         input.extensions,
+        retention,
     )
     .await;
+    let agents = Arc::clone(&input.agents);
     let (ops, permits, running, text) = match started {
         Ok(started) => started,
         Err(error) => {
@@ -135,7 +125,7 @@ pub(super) async fn serve_bound<
     let router = (|| {
         let observations =
             Observations::new(owner.clone(), supervisor.observations(), gate.clone());
-        let host = Host::new(owner, supervisor, text, gate.clone())?;
+        let host = Host::new(owner, supervisor, text, agents, gate.clone())?;
         wire::prepare(
             (address, bearer),
             protocol,
@@ -197,18 +187,21 @@ async fn start_host<S, P>(
     owner: &Owner,
     revoked: CancellationToken,
     prepared: Result<PreparedServices<S, P>, DaemonError<S::Error>>,
+    agents: Arc<dyn north_agents::AgentRegistry>,
     extensions: Option<ExtensionSetup>,
+    retention: crate::retention::RetentionLimits,
 ) -> Result<HostOps, DaemonError<S::Error>>
 where
     S: Store + Send + Sync + 'static,
     P: Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
 {
     let ((ops, permits), source, text) = prepared?;
-    let operations = OperationServices::new(ops, supervisor, owner, revoked)
+    let operations = OperationServices::new(ops, supervisor, owner, revoked, retention)
         .map_err(|_| DaemonError::Composition)?;
     let services = HostServices {
         inference: source,
         operations,
+        agents,
     };
     let running = start_extensions(extensions, &services)
         .await
@@ -216,6 +209,7 @@ where
     let HostServices {
         inference,
         operations,
+        agents: _,
     } = services;
     drop(inference);
     let Ok((ops, permits)) = operations.finish(permits) else {

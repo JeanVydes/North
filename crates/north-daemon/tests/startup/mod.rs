@@ -1,4 +1,10 @@
 //! Bounded child-process diagnostics for real daemon startup tests.
+#[allow(
+    dead_code,
+    reason = "protocol helpers are used by protocol_startup and compiled in other startup test crates"
+)]
+pub(crate) mod protocol;
+
 use std::{
     error::Error,
     io::{BufRead, BufReader, Read},

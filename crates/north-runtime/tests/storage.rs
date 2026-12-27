@@ -18,7 +18,7 @@ use std::{
 use norte_core as scenario_sdk;
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
-    SessionId, Snapshot, State, Store, StoreError, Stored, Submission,
+    SessionId, SessionKind, Snapshot, State, Store, StoreError, Stored, Submission,
 };
 
 type ResultOf<T> = Stored<T, Infallible>;

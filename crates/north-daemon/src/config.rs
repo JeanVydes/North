@@ -47,6 +47,8 @@ struct Settings {
     supervisor: SupervisorSettings,
     #[serde(default)]
     raep: crate::wire::Limits,
+    #[serde(default)]
+    agents: Option<AgentsSettings>,
     provider: Option<ProviderConfig>,
     #[serde(default)]
     storage: StorageSettings,
@@ -54,6 +56,8 @@ struct Settings {
     extension_grants: std::collections::BTreeMap<String, GrantSettings>,
     #[serde(default)]
     inference: InferenceSettings,
+    #[serde(default)]
+    retention: crate::retention::RetentionLimits,
     #[serde(default)]
     #[allow(
         clippy::zero_sized_map_values,
@@ -71,12 +75,20 @@ struct DaemonSettings {
     scope: String,
 }
 
-/// One explicitly installed stock text operation. Other host behaviors are not inferred.
+/// Standard Agents configuration: one operator-owned TOML directory holding
+/// `config.toml`, `agents/*.toml` and `prompts/`. The format and validation
+/// are owned by `north-agents`; no second agent format exists.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentsSettings {
+    directory: PathBuf,
+}
+
+/// One explicitly installed stock text projection. Other host behaviors are not inferred.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TextService {
     pub(crate) binding: BindingAlias,
-    pub(crate) descriptor: raep_types::AgentDescriptor,
 }
 
 #[derive(Deserialize)]
@@ -139,11 +151,13 @@ pub(crate) struct Instance {
     pub(crate) database: Option<PathBuf>,
     pub(crate) provider: Option<ProviderConfig>,
     pub(crate) text: Option<TextService>,
+    pub(crate) agents_directory: Option<PathBuf>,
     pub(crate) extension_grants: std::collections::BTreeMap<
         north_extension_api::ExtensionId,
         std::collections::BTreeSet<BindingAlias>,
     >,
     pub(crate) inference_default: Option<BindingAlias>,
+    pub(crate) retention: crate::retention::RetentionLimits,
 }
 
 impl Instance {
@@ -152,12 +166,17 @@ impl Instance {
             daemon,
             supervisor,
             raep,
+            agents,
             provider,
             storage,
             extension_grants,
             inference,
+            retention,
             extensions: _extensions,
         } = read_settings(File::open(path).map_err(|_| ConfigError::Io)?)?;
+        if !retention.valid() {
+            return Err(ConfigError::Invalid);
+        }
         let extension_grants = validate_grants(provider.as_ref(), extension_grants)?;
         // The inference default is its own composition choice; it does not
         // depend on whether the stock RAEP text operation is exposed.
@@ -191,9 +210,6 @@ impl Instance {
         };
         runtime.validate()?;
         if let Some(text) = &daemon.text {
-            if !text.descriptor.resources.is_empty() {
-                return Err(ConfigError::Invalid);
-            }
             // The configured default is an installed alias; the host never
             // silently falls back to another binding.
             if let Some(provider) = &provider
@@ -202,6 +218,13 @@ impl Instance {
                 return Err(ConfigError::Invalid);
             }
         }
+        let agents_directory = match agents {
+            Some(agents) => {
+                validate_absolute_path(&agents.directory)?;
+                Some(agents.directory)
+            }
+            None => None,
+        };
         Ok(Self {
             runtime,
             protocol,
@@ -209,8 +232,10 @@ impl Instance {
             database,
             provider,
             text: daemon.text,
+            agents_directory,
             extension_grants,
             inference_default: inference.default_binding,
+            retention,
         })
     }
 }

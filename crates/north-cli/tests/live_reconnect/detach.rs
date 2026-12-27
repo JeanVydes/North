@@ -1,9 +1,9 @@
 //! Detach revokes the binding before the WebSocket writer retires its reader.
 
-use raep_client::Delivery;
-use raep_types::{
+use north_domain::{
     AttachmentId, Control, DeliveryInterrupted, ErrorCode, ProtocolError, StandardErrorCode,
 };
+use raep_client::Delivery;
 
 // A pending read may lose authority before the correlated Detached reply.
 // This notice never completes Detach. RAEP rejects repeated interruptions,

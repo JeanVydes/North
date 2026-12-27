@@ -4,6 +4,7 @@ mod behavior;
 mod binding;
 mod cancellation;
 mod dispatcher;
+mod errors;
 mod execution;
 mod failure;
 mod inference;
@@ -12,6 +13,7 @@ mod retained;
 mod stream;
 pub use behavior::{admit_behavior, admit_settling_behavior};
 pub use binding::BoundModel;
+pub use errors::SupervisionError;
 pub use failure::{FailureCategory, GenerationFailure, GenerationOutcome, StreamOutcome};
 pub use inference::{Inference, ParentScope, generate_supervised};
 pub use observe::ObservationReader;
@@ -19,109 +21,21 @@ pub use retained::{BehaviorRequest, RetainedReader};
 pub use stream::{SupervisedStream, generate_supervised_stream};
 
 use crate::{
-    Admission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, Store, StoreError,
+    Admission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, SessionKind, Store,
     Submission,
 };
+use errors::store_error;
 use norte_core::ModelRequest;
 use std::{
     collections::HashMap,
-    fmt,
     num::NonZeroUsize,
     sync::{Arc, Mutex},
 };
-use thiserror::Error;
 use tokio::{
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot},
-    task::{JoinError, JoinHandle},
+    task::JoinHandle,
 };
 use tokio_util::sync::CancellationToken;
-
-/// Supervisor failures distinguish unavailable state from unknown outcomes.
-/// Formatting redacts sources. Inspect sources only within the trusted host.
-#[derive(Error)]
-pub enum SupervisionError<E> {
-    /// Retention is unsupported by this execution kind or configured store.
-    #[error("unsupported retention")]
-    Unsupported,
-    /// Execution or session is missing or outside the authorized owner.
-    #[error("missing or invisible resource")]
-    Missing,
-    /// The request or transition conflicts with current state.
-    #[error("conflicting precondition")]
-    Conflict,
-    /// The generation names a model other than the configured SDK binding.
-    #[error("inference binding mismatch")]
-    Binding,
-    /// The requested stream or inline result exceeds the supervisor envelope.
-    #[error("stream or inline result exceeds the supported bounds")]
-    Limits,
-    /// Admission or persistence capacity is exhausted.
-    #[error("admission capacity exhausted")]
-    Limit,
-    /// A native observation exceeded storage bounds. The worker reports
-    /// this only after the indeterminate terminal transition commits.
-    #[error("inference observation capacity exhausted")]
-    ObservationLimit,
-    /// Stored state failed integrity checks.
-    #[error("state failed integrity checks")]
-    Corrupt,
-    /// The execution was cancelled.
-    #[error("inference was cancelled")]
-    Cancelled,
-    /// The supervisor no longer accepts queued submissions.
-    #[error("the supervisor is closed")]
-    Closed,
-    /// The cancellation task was not registered because its capacity is exhausted.
-    #[error("cancellation capacity exhausted before registration")]
-    CancellationLimit,
-    /// The cancellation task was not registered because shutdown closed its gate.
-    #[error("cancellation unavailable during shutdown")]
-    CancellationClosed,
-    /// The outcome cannot be confirmed; do not assume no effect.
-    #[error("the outcome is indeterminate")]
-    Unknown,
-    /// The adapter reported an operational failure with a typed cause.
-    #[error("storage unavailable")]
-    Store(#[source] E),
-    /// The SDK reported an inference failure with a typed cause.
-    #[error("inference failed")]
-    Inference(#[source] norte_core::Error),
-    /// The stream ended without its required native Finish event.
-    #[error("inference stream ended without a finish")]
-    IncompleteInference,
-    /// A supervised task failed to complete.
-    #[error("supervised task failed")]
-    Task(#[from] JoinError),
-}
-
-impl<E> fmt::Debug for SupervisionError<E> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, formatter)
-    }
-}
-
-#[test]
-fn debug_redacts_inference_source() {
-    use std::error::Error as _;
-    let native = norte_core::Error::Codec("private SDK diagnostic".into());
-    let error = SupervisionError::<std::io::Error>::Inference(native);
-    assert_eq!(format!("{error:#?}"), "inference failed");
-    let source = error.source();
-    assert!(source.is_some_and(<dyn std::error::Error>::is::<norte_core::Error>));
-}
-
-fn store_error<E: std::error::Error + Send + Sync + 'static>(
-    source: StoreError<E>,
-) -> SupervisionError<E> {
-    match source {
-        StoreError::Unsupported => SupervisionError::Unsupported,
-        StoreError::Missing => SupervisionError::Missing,
-        StoreError::Conflict => SupervisionError::Conflict,
-        StoreError::Limit => SupervisionError::Limit,
-        StoreError::Corrupt => SupervisionError::Corrupt,
-        StoreError::Backend(source) => SupervisionError::Store(source),
-    }
-}
 
 type Supervised<T, E> = Result<T, SupervisionError<E>>;
 
@@ -242,13 +156,25 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         key: &RequestKey,
         fingerprint: &Fingerprint,
         session: &SessionId,
+        agent: Option<&str>,
     ) -> Supervised<SessionId, S::Error> {
         self.shared.authorize(owner)?;
-        self.shared
-            .store
-            .create(owner, key, fingerprint, session)
-            .await
-            .map_err(store_error)
+        let id = match agent {
+            Some(agent) => {
+                self.shared
+                    .store
+                    .create_with_agent(owner, key, fingerprint, session, agent)
+                    .await
+            }
+            None => {
+                self.shared
+                    .store
+                    .create(owner, key, fingerprint, session)
+                    .await
+            }
+        }
+        .map_err(store_error)?;
+        Ok(id)
     }
 
     /// Check whether an owned session is still open.
@@ -260,6 +186,40 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         self.shared
             .store
             .exists(owner, session)
+            .await
+            .map_err(store_error)
+    }
+
+    /// Reads the recorded kind of an open owned session.
+    ///
+    /// # Errors
+    /// Reports a scope, unsupported-kind or persistence failure, not false absence.
+    pub async fn session_kind(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+    ) -> Supervised<Option<SessionKind>, S::Error> {
+        self.shared.authorize(owner)?;
+        self.shared
+            .store
+            .session_kind(owner, session)
+            .await
+            .map_err(store_error)
+    }
+
+    /// Reads the concrete agent id bound to an open owned agent session.
+    ///
+    /// # Errors
+    /// Reports a scope, unsupported-kind or persistence failure, not false absence.
+    pub async fn session_agent(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+    ) -> Supervised<Option<String>, S::Error> {
+        self.shared.authorize(owner)?;
+        self.shared
+            .store
+            .session_agent(owner, session)
             .await
             .map_err(store_error)
     }

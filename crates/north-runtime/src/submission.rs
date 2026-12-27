@@ -1,0 +1,75 @@
+//! Scoped execution submission identity and retention policy.
+
+use crate::{ExecutionId, Fingerprint, InvalidInput, RequestKey, RetentionPolicy, SessionId};
+
+/// Commits to the exact input and validated binding; its prompt stays with the sole dispatcher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Submission {
+    session: Option<SessionId>,
+    key: RequestKey,
+    fingerprint: Fingerprint,
+    execution: ExecutionId,
+    retention: Option<RetentionPolicy>,
+}
+
+impl Submission {
+    /// Associates an unused execution ID with the scoped request key.
+    #[must_use]
+    pub const fn new(
+        session: Option<SessionId>,
+        key: RequestKey,
+        fingerprint: Fingerprint,
+        execution: ExecutionId,
+    ) -> Self {
+        Self {
+            session,
+            key,
+            fingerprint,
+            execution,
+            retention: None,
+        }
+    }
+
+    /// Result policy included in authoritative receipt equality, when present.
+    #[must_use]
+    pub const fn retention(&self) -> Option<&RetentionPolicy> {
+        self.retention.as_ref()
+    }
+
+    /// Request pre-effect reservation for a behavior’s exact retained result.
+    /// A session must opt into release of its body on Close.
+    ///
+    /// # Errors
+    /// Rejects a lifetime that does not match this submission's session scope.
+    pub fn with_retention(mut self, policy: RetentionPolicy) -> Result<Self, InvalidInput> {
+        if policy.lifetime().is_sessioned() != self.session.is_some() {
+            return Err(InvalidInput::ResultScope);
+        }
+        self.retention = Some(policy);
+        Ok(self)
+    }
+
+    /// Optional grouping. Embedded execution does not require a session.
+    #[must_use]
+    pub fn session(&self) -> Option<&SessionId> {
+        self.session.as_ref()
+    }
+
+    /// Stable key scoped to the owner, operation and optional session.
+    #[must_use]
+    pub const fn key(&self) -> &RequestKey {
+        &self.key
+    }
+
+    /// Commitment to the effective request, excluding the proposed execution ID.
+    #[must_use]
+    pub const fn fingerprint(&self) -> &Fingerprint {
+        &self.fingerprint
+    }
+
+    /// Candidate ID, discarded when an identical request already exists.
+    #[must_use]
+    pub const fn execution(&self) -> &ExecutionId {
+        &self.execution
+    }
+}

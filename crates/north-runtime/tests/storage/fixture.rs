@@ -2,7 +2,7 @@
 use super::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Infallible, Memory, NonZeroUsize,
     Observation, Ordering, Owner, Record, RequestKey, ResultOf, Revision, Session, SessionId,
-    Snapshot, State, Store, StoreError, Submission, lock,
+    SessionKind, Snapshot, State, Store, StoreError, Submission, lock,
 };
 fn on_poll<T, F>(operation: F) -> impl std::future::Future<Output = ResultOf<T>> + Send
 where
@@ -61,6 +61,19 @@ impl Store for Memory {
         session: &SessionId,
     ) -> impl std::future::Future<Output = ResultOf<bool>> + Send {
         on_poll(move || Ok(lock(&self.state)?.contains(owner, session)))
+    }
+    fn session_kind(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+    ) -> impl std::future::Future<Output = ResultOf<Option<SessionKind>>> + Send {
+        on_poll(move || {
+            Ok(lock(&self.state)?
+                .sessions
+                .iter()
+                .find(|entry| &entry.owner == owner && &entry.id == session && entry.open)
+                .and_then(|entry| SessionKind::from_bound(&entry.fingerprint)))
+        })
     }
     fn close(
         &self,

@@ -96,8 +96,7 @@ pub(super) fn parse(args: &[OsString]) -> Result<Option<AdminAction>, Box<dyn st
         "graph" => AdminAction::Graph { config },
         _ => {
             let mut options = SyncOptions::new(north_extension_host::canonical_north_source()?);
-            options.reserved_services =
-                crate::inference::reserved_declarations().map_err(|_| usage_err())?;
+            options.reserved_services = super::reserved_host_services().map_err(|_| usage_err())?;
             options.north_revision = north_revision;
             options.features = features;
             options.profile = profile;
@@ -134,7 +133,7 @@ pub(super) fn run(action: AdminAction) -> Result<String, north_extension_host::H
             &north_extension_host::list(&config)?,
         )),
         AdminAction::Graph { config } => {
-            let declarations = crate::inference::reserved_declarations().map_err(|_| {
+            let declarations = super::reserved_host_services().map_err(|_| {
                 north_extension_host::HostError::Composition(
                     north_extension_api::CompositionError::InvalidContractId,
                 )
@@ -145,3 +144,7 @@ pub(super) fn run(action: AdminAction) -> Result<String, north_extension_host::H
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/private/admin.rs"]
+mod tests;

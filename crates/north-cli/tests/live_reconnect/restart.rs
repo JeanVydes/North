@@ -1,12 +1,12 @@
 //! A persisted session does not make its volatile RAEP stream durable.
 
 use super::{TestResult, attach, connect, request};
-use raep_net::Endpoint;
-use raep_types::{
+use north_domain::{
     AttachAccess, AttachMode, AttachRequest, Attachment, ErrorCode, Frame, InvocationId, Request,
     Response, SessionId, SessionTarget, StandardCapability, StandardErrorCode, StreamId,
     StreamPosition,
 };
+use raep_net::Endpoint;
 use std::{env, fs, time::Duration};
 
 pub(super) fn save(binding: &Attachment, cursor: &StreamPosition) -> TestResult<()> {

@@ -1,9 +1,11 @@
-//! Host-owned adapters for bounded read-only and supervised operations.
+//! Host-owned adapters for bounded read-only, supervised and host-retained operations.
+
+mod retained;
 
 use crate::{Behavior, InvocationView, OperationError};
-use raep_ports::{InvocationContext, OperationHandler, OperationSpec, RuntimeFuture};
-use raep_server::OperationRegistry;
-use raep_types::{InvocationOutcome, ResourceRef, SideEffect};
+use crate::{InvocationContext, NorthDomain, OperationRegistry, ResourceRef};
+use raep_ports::{OperationHandler, OperationSpec, RuntimeFuture};
+use raep_types::{InvocationOutcome, SideEffect};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -11,7 +13,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 /// Typed cooperative work whose lifecycle is owned by the host.
-pub trait SupervisedWork: OperationSpec + Send + Sync {
+pub trait SupervisedWork: OperationSpec<NorthDomain> + Send + Sync {
     /// Executes only after admission, with the authorized invocation and stop signal.
     fn execute(
         &self,
@@ -53,7 +55,7 @@ impl<'a> OperationRegistrar<'a> {
     /// Returns an error for a mutating or invalid declaration.
     pub fn register_read_only<H>(&mut self, handler: H) -> Result<(), OperationError>
     where
-        H: OperationHandler + 'static,
+        H: OperationHandler<NorthDomain> + 'static,
         H::Input: DeserializeOwned + Send + JsonSchema,
         H::Output: Serialize + JsonSchema,
     {
@@ -82,9 +84,11 @@ impl<'a> OperationRegistrar<'a> {
         H::Input: DeserializeOwned + Send + JsonSchema + 'static,
         H::Output: Serialize + JsonSchema + Send + 'static,
     {
+        let descriptor = work.descriptor();
         let adapter = SupervisedAdapter {
             work: Arc::new(work),
             behavior: self.behavior.clone(),
+            descriptor,
         };
         let result = self
             .registry
@@ -97,19 +101,19 @@ impl<'a> OperationRegistrar<'a> {
 
 struct ReadOnlyAdapter<H> {
     handler: H,
-    descriptor: raep_types::OperationDescriptor,
+    descriptor: crate::OperationDescriptor,
 }
 
-impl<H: OperationHandler> OperationSpec for ReadOnlyAdapter<H> {
+impl<H: OperationHandler<NorthDomain>> OperationSpec<NorthDomain> for ReadOnlyAdapter<H> {
     type Input = H::Input;
     type Output = H::Output;
 
-    fn descriptor(&self) -> raep_types::OperationDescriptor {
+    fn descriptor(&self) -> crate::OperationDescriptor {
         self.descriptor.clone()
     }
 }
 
-impl<H: OperationHandler> OperationHandler for ReadOnlyAdapter<H> {
+impl<H: OperationHandler<NorthDomain>> OperationHandler<NorthDomain> for ReadOnlyAdapter<H> {
     fn invoke<'a>(
         &'a self,
         context: &'a InvocationContext,
@@ -123,18 +127,19 @@ impl<H: OperationHandler> OperationHandler for ReadOnlyAdapter<H> {
 struct SupervisedAdapter<H> {
     work: Arc<H>,
     behavior: Behavior,
+    descriptor: crate::OperationDescriptor,
 }
 
-impl<H: SupervisedWork> OperationSpec for SupervisedAdapter<H> {
+impl<H: SupervisedWork> OperationSpec<NorthDomain> for SupervisedAdapter<H> {
     type Input = H::Input;
     type Output = H::Output;
 
-    fn descriptor(&self) -> raep_types::OperationDescriptor {
-        self.work.descriptor()
+    fn descriptor(&self) -> crate::OperationDescriptor {
+        self.descriptor.clone()
     }
 }
 
-impl<H> OperationHandler for SupervisedAdapter<H>
+impl<H> OperationHandler<NorthDomain> for SupervisedAdapter<H>
 where
     H: SupervisedWork + 'static,
     H::Input: Send + 'static,

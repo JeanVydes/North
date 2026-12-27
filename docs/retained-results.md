@@ -1,9 +1,42 @@
-# Retained behavior results in embedded Memory
+# Retained behavior results in Memory
 
-This contract is for a trusted Rust host, not an operation on the daemon or
-a promise of process recovery. Memory is volatile. Plain Memory, the stock
-daemon, SQL, and a Store that has not opted in do not accept retained work.
-An inference submission cannot request a retained behavior result.
+Memory is volatile and provides no process recovery. The production daemon
+uses explicit retained-result budgets. Plain Memory, SQL, and stores without
+retention support reject retained work. Inference submissions cannot request
+retained behavior results.
+
+## Production operations
+
+An operation source opts in through `OperationRegistrar::register_retained`
+with a `RetentionSpec`. Other operations may continue to use transient
+admission. The daemon reserves the requested bytes before work, using the
+existing supervisor and store. Its default Memory budgets are 8 MiB and 64
+results per owner, and 32 MiB and 128 results globally. Individual requests
+are limited to 1 MiB and five minutes. These budgets cover retained payloads,
+not the process heap.
+
+The operator may choose these values in the daemon configuration:
+```toml
+[retention]
+max_result_bytes = 1048576
+max_ttl_millis = 300000
+owner_bytes = 8388608
+total_bytes = 33554432
+owner_results = 64
+total_results = 128
+```
+These are defaults, not hidden constants: all values must be nonzero,
+`owner_bytes <= total_bytes`, `owner_results <= total_results`, and
+`max_result_bytes <= owner_bytes`. Changing them applies only to future
+admissions; already admitted results keep their original reservation and
+policy. The transport/frame payload bound remains a separate protocol limit.
+
+The host binds the versioned JSON codec and the retention policy to the
+result contract. RAEP records a reconciliation marker for opted-in operations
+and reauthorizes each replay before reading the host result. It does not
+store a second result body. The transport checks authority again at handoff.
+A replay with missing or expired host evidence never executes the operation.
+This mode requires volatile RAEP admission and is rejected with a journal.
 
 ## Producer and receipt
 
@@ -46,6 +79,12 @@ distinguishes pending, ready, expired, and the known terminal reason for
 unavailability. Ready copies only the initialized prefix. Memory orders the
 copy against Close, rechecks elapsed time after copying and checks monotonic
 revocation before handoff. A previously lawful disclosure cannot be undone.
+
+For Memory, expiry linearizes at the locked read that copies the initialized
+body. An authorized copy already in transit may arrive after its TTL. RAEP
+still checks current authority at transport handoff. A new read at or after
+expiry cannot obtain the body. Production readers also bind the complete
+submission key, fingerprint and retention policy to the stored receipt.
 Revoking this capability is not execution cancellation.
 
 Time is measured from successful settlement using the store's monotonic
@@ -60,5 +99,5 @@ This slice replaces the local reservation and result-settlement behavior
 studied in [#59](https://github.com/JeanVydes/North/pull/59) and
 [#54](https://github.com/JeanVydes/North/pull/54). Pre-reserving terminal
 observation capacity removes Memory's late quota rejection after effects.
-No SQL parity, generic post-effect rollback, remote result delivery, durable
-recovery, or reclamation of accumulated execution records is established.
+No SQL retention parity, generic post-effect rollback, durable recovery, or
+reclamation of all accumulated execution records is established.

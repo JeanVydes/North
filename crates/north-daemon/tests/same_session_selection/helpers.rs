@@ -1,11 +1,12 @@
 use super::support::R;
+use norte_core::{Message, Part, Role, TextPart};
+use north_domain::{
+    AdvertisedCapability, Attachment, ClientId, Domain, Event, ExecutionAccepted,
+    ExecutionLifecycle, ExecutionOutcome, ExtensionName, Frame, FrameId, InvocationId, Negotiate,
+    NorthDomain, Request, Response, SubmitRequest,
+};
 use raep_client::Client;
 use raep_net::{Endpoint, NetworkCarrier};
-use raep_types::{
-    AdvertisedCapability, ClientId, Content, ContentPart, Event, ExecutionAccepted,
-    ExecutionLifecycle, ExecutionOutcome, ExtensionName, Frame, FrameId, InvocationId, Message,
-    MessageId, Negotiate, Request, Response, SubmitRequest,
-};
 use std::{fs, net::SocketAddr, os::unix::fs::PermissionsExt, process::Command};
 pub(super) fn private_dir() -> R<(tempfile::TempDir, std::path::PathBuf)> {
     let temp = tempfile::Builder::new()
@@ -69,17 +70,23 @@ pub(super) fn locked_registry() -> R<(String, String)> {
     ))
 }
 
-pub(super) async fn connect(endpoint: &Endpoint) -> R<Client<NetworkCarrier>> {
+pub(super) async fn connect(
+    endpoint: &Endpoint,
+) -> R<Client<NorthDomain, NetworkCarrier<NorthDomain>>> {
     let offer = Negotiate {
         client: ClientId::generate(),
+        domain: NorthDomain::identity()?,
         capabilities: vec![AdvertisedCapability::Extension(ExtensionName::new(
             north_selection::EXTENSION,
         )?)],
     };
-    Ok(Client::connect(endpoint.websocket().await?, offer, 16).await?)
+    Ok(Client::connect(endpoint.websocket::<NorthDomain>().await?, offer, 16).await?)
 }
 
-pub(super) async fn exchange(client: &mut Client<NetworkCarrier>, request: Request) -> R<Response> {
+pub(super) async fn exchange(
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
+    request: Request,
+) -> R<Response> {
     let id = client
         .send(raep_types::Envelope::new(
             FrameId::generate(),
@@ -97,24 +104,25 @@ pub(super) async fn exchange(client: &mut Client<NetworkCarrier>, request: Reque
 }
 
 pub(super) async fn submit_and_collect(
-    client: &mut Client<NetworkCarrier>,
-    attachment: &raep_types::Attachment,
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
+    attachment: &Attachment,
     binding: Option<&str>,
     text: &str,
 ) -> R<ExecutionOutcome> {
-    let mut parts = vec![ContentPart::Text(text.into())];
+    let mut parts = vec![Part::Text(TextPart::new(text))];
     if let Some(alias) = binding {
         let alias: north_selection::BindingAlias = alias.parse()?;
         let selection = north_selection::Selection { binding: alias };
-        parts.push(ContentPart::Extension(selection.extension_content()?));
+        let content = selection.extension_content()?;
+        parts.push(Part::Extension(norte_core::ExtensionPart {
+            namespace: content.name.to_string(),
+            data: content.payload,
+        }));
     }
     let req = SubmitRequest {
         attachment: attachment.attachment.clone(),
         invocation: InvocationId::generate(),
-        message: Message {
-            id: MessageId::generate(),
-            content: Content::new(parts)?,
-        },
+        message: Message::new(Role::User, parts),
     };
     let corr = client
         .send(raep_types::Envelope::new(
@@ -127,7 +135,10 @@ pub(super) async fn submit_and_collect(
     // read admission
     let execution;
     loop {
-        let frame = client.receive().await?.ok_or("eof")?.frame;
+        let processed = client.receive().await?.ok_or("eof")?;
+        let frame = processed.frame.clone();
+        let delivered_event = matches!(processed.delivery, raep_client::Delivery::Deliver { .. })
+            && matches!(&frame, Frame::Event(_));
         if let Frame::Response(r) = frame {
             assert_eq!(corr, r.header.metadata.request);
             match r.message {
@@ -139,17 +150,34 @@ pub(super) async fn submit_and_collect(
                 other => return Err(format!("unexpected: {other:?}").into()),
             }
         }
+        // Confirm delivered events after inspection; this consumes progress
+        // observations that are irrelevant to this witness without falsifying
+        // delivery semantics.
+        if delivered_event {
+            client.confirm_processed(&processed)?;
+        }
     }
     let execution = execution.ok_or("no execution")?;
     loop {
-        let frame = client.receive().await?.ok_or("eof")?.frame;
-        if let Frame::Event(ev) = frame
-            && let Event::Execution(payload) = ev.message
+        let processed = client.receive().await?.ok_or("eof")?;
+        let frame = processed.frame.clone();
+        let delivered_event = matches!(processed.delivery, raep_client::Delivery::Deliver { .. })
+            && matches!(&frame, Frame::Event(_));
+        let settled = if let Frame::Event(ev) = &frame
+            && let Event::Execution(payload) = &ev.message
             && payload.execution_id == execution
             && let raep_types::ExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
                 outcome,
-            }) = payload.observation
+            }) = &payload.observation
         {
+            Some(outcome.clone())
+        } else {
+            None
+        };
+        if delivered_event {
+            client.confirm_processed(&processed)?;
+        }
+        if let Some(outcome) = settled {
             return match outcome {
                 ExecutionOutcome::Completed { .. } => Ok(outcome),
                 other => Err(format!("unexpected outcome: {other:?}").into()),
@@ -165,6 +193,17 @@ pub(super) fn write_config(
     provider_addr: SocketAddr,
     expiry: &str,
 ) -> R<std::path::PathBuf> {
+    let agents_directory = dir.join("agents-tree");
+    fs::create_dir_all(agents_directory.join("agents"))?;
+    fs::write(
+        agents_directory.join("config.toml"),
+        "default = \"north\"\n",
+    )?;
+    fs::write(
+        agents_directory.join("agents/north.toml"),
+        "id = \"north\"\nname = \"North\"\n[instructions]\ntext = \"fixture\"\n",
+    )?;
+    let agents = serde_json::to_string(&agents_directory)?;
     let config = dir.join("config.toml");
     fs::write(
         &config,
@@ -176,11 +215,8 @@ principal = "test-owner"
 scope = "test"
 [daemon.text]
 binding = "a"
-[daemon.text.descriptor]
-id = "north"
-name = "North"
-description = "Single text inference"
-resources = []
+[agents]
+directory = {agents}
 [supervisor]
 parallelism = 1
 recovery_bound = 8

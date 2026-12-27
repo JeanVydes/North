@@ -3,6 +3,13 @@
 
 #[allow(
     dead_code,
+    reason = "shared retention module; this composition only constructs its typed defaults"
+)]
+#[path = "../src/retention.rs"]
+mod retention;
+
+#[allow(
+    dead_code,
     reason = "the operation module also defines the daemon's combined host services"
 )]
 #[path = "../src/service/operations.rs"]

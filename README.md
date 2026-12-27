@@ -2,7 +2,7 @@
 
 North supervises inference, commits execution state, and enforces host
 authority. It uses Norte SDK for model bindings and inference, ICR for
-reviewed facts, and RAEP 2 as its only protocol. It is not a coding agent
+reviewed facts, and RAEP 3.0 as its only protocol. It is not a coding agent
 or a migration of Norte Code.
 
 The embeddable generation supervisor lives in `north-runtime`. It accepts
@@ -46,11 +46,9 @@ scope = "local"
 
 [daemon.text]
 binding = "text"
-[daemon.text.descriptor]
-id = "north"
-name = "North"
-description = "Single text inference"
-resources = []
+
+[agents]
+directory = "/absolute/agents"
 
 [supervisor]
 parallelism = 2
@@ -114,13 +112,20 @@ may also list `cache = ["explicit"]` to authorize host-marked prompt-cache
 boundaries for that deployment; the resolved capabilities must also declare
 the explicit mechanism, and neither fact alone grants it.
 `activation_limit` bounds how many deployments and bindings one host activates.
-`[daemon.text]` names the default binding and supplies its agent descriptor;
-without it the daemon exposes no inference. Any installed binding may be
-selected per execution (`north prompt --binding <alias>`); the selection
-grants nothing and the effective binding is authorized before admission. It
-chooses a binding for one execution and is not conversational continuity. A
-binding that does not resolve, an unknown deployment reference, a mismatched
-service or an unavailable credential stops startup before Ready.
+`[daemon.text]` names the optional stock text inference binding; it no longer
+carries an agent descriptor. Stock `Submit` and `north prompt` are the direct
+text-inference primitive and run only on service sessions. `[agents]
+directory` points to the standard Agents TOML tree (`config.toml`,
+`agents/*.toml`, `prompts/`); without it the daemon discovers no agents.
+Agents can be discovered and used for sessions without inference. A session
+created for an agent records that kind and is never silently routed through
+the stock text service: agent behavior is executed by the Agent Loop
+extension's explicit operation. Any installed binding may be selected per
+execution (`north prompt --binding <alias>`); the selection grants nothing
+and the effective binding is authorized before admission. It chooses a
+binding for one execution and is not conversational continuity. A binding
+that does not resolve, an unknown deployment reference, a mismatched service
+or an unavailable credential stops startup before Ready.
 
 Native extensions may consume the host inference services
 `north.inference.catalog` and `north.inference.execute` when their manifests
@@ -153,11 +158,61 @@ MySQL are not stock daemon options.
 Run `north discover --endpoint <origin> --token-env NORTH_DAEMON_TOKEN`
 to print the authenticated RAEP discovery result as one JSON line without
 creating a session or starting inference. The environment variable holds
-the bearer token. The standard daemon exposes one agent and no operations.
+the bearer token. The daemon discovers the agents configured through
+`[agents] directory` and exposes no operations unless a host composes them.
 A trusted Linux host can instead compose the experimental
 `north_daemon::run` with its own model, store, RAEP registry and scoped
 grants. See the [embedding boundary](docs/extensibility-signatures.md).
 A visible contract is not permission to invoke it.
+
+The CLI is extension-agnostic: it knows only RAEP agents, resources,
+attachments and operation contracts returned by discovery. It never names a
+particular extension or operation. The generic commands are:
+
+```text
+north invoke   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
+                 [--resource session|server|agent:<id>|execution:<id>|message:<id>|extension:<kind>:<id>]
+                 [--follow] <name> <version> <json>
+north submit   --endpoint <origin> --token-env <NAME> [--session <id>] [--service]
+                 [--binding <alias>] <text>
+north events   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
+                 [--after <stream>:<sequence>] [--count <n>] [--execution <id>]
+north cancel   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
+                 --execution <id>
+north prompt   --endpoint <origin> --token-env <NAME> [--session <id>] [--service]
+                 [--binding <alias>] <text>
+```
+
+`invoke` accepts any discovered `Immediate` or `Asynchronous` operation and a JSON
+input matching its discovered schema. A returned value is printed as one JSON
+line; an asynchronous operation prints `{"started":"<execution>"}`. With
+`--follow`, the CLI keeps consuming the RAEP event stream for that execution
+and prints every event envelope as JSON until a terminal event. `events`
+prints delivered RAEP event envelopes as JSON lines and stops on `--count`, on
+the terminal event of `--execution`, or at transport end. `cancel` sends the
+protocol `Cancel` request for a RAEP execution and prints the protocol
+response. `submit` admits a message and prints `{"execution":"<id>"}` without
+consuming events; `events --session <id>` can then observe them.
+
+All remote commands accept `--session <id>` to reattach to an existing RAEP
+session instead of creating one. Commands that create sessions accept
+`--agent <id>` to select one discovered agent; `prompt` and `submit` use a
+service session by default and reject `--agent`, because direct text inference
+does not execute an agent definition. `--access controller|observe|replace:<attachment-id>` selects the
+reattach access mode; `--offer <extension-name>` negotiates an arbitrary RAEP
+extension mechanism. `--print-session` writes
+`north: session <id> attachment <id> stream <id>` to stderr; `--keep-session`
+leaves a newly created session open instead of closing it at exit.
+`events --session <id> --after <stream>:<sequence>` requests replay strictly
+after an explicit stream position and attaches as an observer when reattaching.
+Resource selection uses the protocol `ResourceRef` kinds, never
+extension-specific names.
+
+The CLI exits `0` on success, `2` for invalid arguments, prompt or credential,
+`124` when the overall deadline expires, and `1` for communication, rejection or
+indeterminate execution failures. All operation-specific meaning, including
+which operation to invoke and which JSON fields it accepts, comes from the
+`DiscoveryResult` printed by `north discover`.
 
 ### API key references
 

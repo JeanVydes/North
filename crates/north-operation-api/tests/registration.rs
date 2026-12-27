@@ -2,12 +2,12 @@
 
 use north_operation_api::{
     Admission, Behavior, CapabilitySet, ContractVersion, ExtensionName, Idempotency,
-    InvocationContext, InvocationMode, InvocationOutcome, InvocationView, OperationContractId,
-    OperationDescriptor, OperationHandler, OperationRegistrar, OperationSpec, ResourceKind,
-    ResourceRef, RuntimeError, RuntimeFuture, Scope, SideEffect, StandardScope,
+    InvocationContext, InvocationMode, InvocationOutcome, InvocationView, NorthDomain,
+    OperationContractId, OperationDescriptor, OperationHandler, OperationRegistrar,
+    OperationRegistry, OperationSpec, ResourceKind, ResourceRef, RuntimeError, RuntimeFuture,
+    Scope, SideEffect, StandardScope,
 };
 use raep_ports::BoxFuture;
-use raep_server::OperationRegistry;
 use schemars::generate::SchemaSettings;
 use std::any::Any;
 use std::sync::Arc;
@@ -41,7 +41,7 @@ fn query(effect: SideEffect) -> Result<Query, Box<dyn std::error::Error>> {
     })
 }
 
-impl OperationSpec for Query {
+impl OperationSpec<NorthDomain> for Query {
     type Input = String;
     type Output = String;
 
@@ -65,7 +65,7 @@ impl OperationSpec for Query {
     }
 }
 
-impl OperationHandler for Query {
+impl OperationHandler<NorthDomain> for Query {
     fn invoke<'a>(
         &'a self,
         _: &'a InvocationContext,

@@ -12,17 +12,30 @@ mod behavior;
 mod contribution;
 mod error;
 mod registrar;
+pub mod session_binding;
 
-pub use behavior::{Admission, Behavior, InvocationView};
+pub use behavior::{Admission, Behavior, InvocationView, RetainedCodec, RetentionSpec};
 pub use contribution::{OperationContract, OperationContributor, OperationSource};
 pub use error::OperationError;
+pub use north_domain::NorthDomain;
 pub use registrar::{OperationRegistrar, SupervisedWork};
+pub use session_binding::{SessionBinding, SessionBindingContract};
 
-pub use raep_ports::{
-    InvocationContext, OperationHandler, OperationSpec, RuntimeError, RuntimeFuture, ScopeCheck,
-};
+pub use raep_ports::{OperationHandler, OperationSpec, RuntimeError, RuntimeFuture};
 pub use raep_types::{
     CapabilitySet, ContractVersion, ExtensionName, Idempotency, InvocationMode, InvocationOutcome,
-    OperationContractId, OperationDescriptor, ResourceKind, ResourceRef, Scope, SideEffect,
-    StandardScope,
+    OperationContractId, Scope, SideEffect, StandardScope,
 };
+
+/// Resource reference specialized to `NorthDomain`.
+pub type ResourceRef = raep_types::ResourceRef<north_domain::NorthResource>;
+/// Resource kind specialized to `NorthDomain`.
+pub type ResourceKind = raep_types::ResourceKind<north_domain::NorthResourceKind>;
+/// Operation descriptor specialized to `NorthDomain`.
+pub type OperationDescriptor = raep_types::OperationDescriptor<north_domain::NorthResourceKind>;
+/// RAEP invocation context specialized to `NorthDomain`.
+pub type InvocationContext = raep_ports::InvocationContext<north_domain::NorthResource>;
+/// RAEP scope check specialized to `NorthDomain`.
+pub type ScopeCheck = raep_ports::ScopeCheck<north_domain::NorthResource>;
+/// RAEP operation registry specialized to `NorthDomain`.
+pub type OperationRegistry = raep_server::OperationRegistry<NorthDomain>;

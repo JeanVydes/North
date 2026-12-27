@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
-    SessionId, Snapshot, Store, Submission,
+    SessionId, SessionKind, Snapshot, Store, Submission,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
@@ -38,6 +38,14 @@ impl Store for RelationalStore {
         let open = session::session_open(&tx, owner, id, session::SessionCheck::Read).await?;
         tx.commit().await.map_err(database)?;
         Ok(open == Some(true))
+    }
+
+    async fn session_kind(&self, owner: &Owner, id: &SessionId) -> ResultOf<Option<SessionKind>> {
+        session::session_kind(&self.db, owner, id).await
+    }
+
+    async fn session_agent(&self, owner: &Owner, id: &SessionId) -> ResultOf<Option<String>> {
+        session::session_agent(&self.db, owner, id).await
     }
 
     async fn close(&self, owner: &Owner, id: &SessionId) -> ResultOf<()> {

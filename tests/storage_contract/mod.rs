@@ -12,7 +12,8 @@ type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Outcome, Owner, PrincipalId,
-    RequestKey, ScopeId, SessionId, Snapshot, State, Store, StoreError, Submission, recover,
+    RequestKey, ScopeId, SessionId, SessionKind, Snapshot, State, Store, StoreError, Submission,
+    recover,
 };
 
 fn owner(scope: &str) -> Check<Owner> {
@@ -44,6 +45,18 @@ pub async fn assert_store_contract<S: Store>(store: &S) -> Check {
     let key = RequestKey::new("create")?;
     let fp = Fingerprint::new("session-identity")?;
     assert_eq!(store.create(&alice, &key, &fp, &session).await?, session);
+    let typed_key = RequestKey::new("create-agent")?;
+    let typed_fp = SessionKind::Agent.bind(&Fingerprint::new("typed-session")?)?;
+    let typed = SessionId::new("typed-session")?;
+    assert_eq!(
+        store.create(&alice, &typed_key, &typed_fp, &typed).await?,
+        typed
+    );
+    assert_eq!(
+        store.session_kind(&alice, &typed).await?,
+        Some(SessionKind::Agent)
+    );
+    assert_eq!(store.session_kind(&bob, &typed).await?, None);
     let req = request(Some(session.clone()), "ask", "exact", "work")?;
     let id = req.execution();
     assert_eq!(store.receipt(&alice, &req).await?, None);
