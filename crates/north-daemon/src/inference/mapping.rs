@@ -28,6 +28,9 @@ where
         SupervisionError::Conflict => InferenceError::ExecutionFailed {
             source: Box::new(ConflictCause),
         },
+        SupervisionError::Retired => InferenceError::ExecutionFailed {
+            source: Box::new(RetiredCause),
+        },
         SupervisionError::Corrupt => InferenceError::ExecutionFailed {
             source: Box::new(CorruptCause),
         },
@@ -48,6 +51,9 @@ where
 #[derive(Debug, thiserror::Error)]
 #[error("conflicting precondition")]
 pub(super) struct ConflictCause;
+#[derive(Debug, thiserror::Error)]
+#[error("admission generation retired")]
+pub(super) struct RetiredCause;
 #[derive(Debug, thiserror::Error)]
 #[error("state failed integrity checks")]
 pub(super) struct CorruptCause;
@@ -154,6 +160,9 @@ pub(super) fn map_failure(failure: north_runtime::supervisor::GenerationFailure)
         GenerationFailure::Conflict => InferenceError::ExecutionFailed {
             source: Box::new(ConflictCause),
         },
+        GenerationFailure::Retired => InferenceError::ExecutionFailed {
+            source: Box::new(RetiredCause),
+        },
         GenerationFailure::Corrupt => InferenceError::ExecutionFailed {
             source: Box::new(CorruptCause),
         },
@@ -183,6 +192,11 @@ pub(super) fn map_failure(failure: north_runtime::supervisor::GenerationFailure)
             north_runtime::supervisor::FailureCategory::Conflict => {
                 InferenceError::ExecutionFailed {
                     source: Box::new(ConflictCause),
+                }
+            }
+            north_runtime::supervisor::FailureCategory::Retired => {
+                InferenceError::ExecutionFailed {
+                    source: Box::new(RetiredCause),
                 }
             }
             north_runtime::supervisor::FailureCategory::Provider

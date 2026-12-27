@@ -1,18 +1,22 @@
 //! Bounded supervision over host-owned persistence and Norte SDK inference.
 
+mod active;
 mod behavior;
 mod binding;
 mod cancellation;
 mod dispatcher;
+mod epoch;
 mod errors;
 mod execution;
 mod failure;
 mod inference;
 mod observe;
+mod reclaim;
 mod retained;
 mod stream;
 pub use behavior::{admit_behavior, admit_settling_behavior};
 pub use binding::BoundModel;
+pub use epoch::GenerationPolicy;
 pub use errors::SupervisionError;
 pub use failure::{FailureCategory, GenerationFailure, GenerationOutcome, StreamOutcome};
 pub use inference::{Inference, ParentScope, generate_supervised};
@@ -51,6 +55,7 @@ struct Shared<S> {
     capacity: Arc<Semaphore>,
     behaviors: Arc<Semaphore>,
     cancellations: cancellation::CancellationTasks,
+    epoch: Option<Arc<epoch::GenerationCoordinator>>,
 }
 
 impl<S: Store + Send + Sync + 'static> Shared<S> {
@@ -111,15 +116,8 @@ impl<S: Store> Clone for Supervisor<S> {
 impl<S: Store + Send + Sync + 'static> Supervisor<S> {
     /// Reconcile bounded unfinished work, then start one dispatch owner.
     ///
-    /// Call from a Tokio runtime with exclusive ownership of this store scope.
-    /// Capacity bounds each of generation work, behavior work and cancellations independently,
-    /// not the number of observers.
-    /// Cancel `stop` and await the worker to shut down. Dropping the join
-    /// handle alone does not stop the worker.
-    ///
     /// # Errors
-    /// Reports inadmissible capacity or failure to reconcile the scope. After
-    /// shutdown and drain, the worker reports its first supervision failure.
+    /// Reports inadmissible capacity or failure to reconcile the scope.
     pub async fn start(
         store: S,
         owner: &Owner,
@@ -127,9 +125,40 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         recovery_bound: NonZeroUsize,
         stop: CancellationToken,
     ) -> Supervised<(Self, JoinHandle<Supervised<(), S::Error>>), S::Error> {
+        Self::start_with_policy(store, owner, capacity, recovery_bound, None, stop).await
+    }
+
+    /// Reconcile bounded work and start a dispatch owner with optional generation policy.
+    ///
+    /// # Errors
+    /// Reports unsupported generation policy, inadmissible capacity, or recovery failures.
+    pub async fn start_with_policy(
+        store: S,
+        owner: &Owner,
+        capacity: NonZeroUsize,
+        recovery_bound: NonZeroUsize,
+        policy: Option<GenerationPolicy>,
+        stop: CancellationToken,
+    ) -> Supervised<(Self, JoinHandle<Supervised<(), S::Error>>), S::Error> {
         if capacity.get() > Semaphore::MAX_PERMITS {
             return Err(SupervisionError::Limit);
         }
+        if policy.is_some() && !store.supports_generations() {
+            return Err(SupervisionError::Unsupported);
+        }
+        crate::recover(&store, owner, recovery_bound)
+            .await
+            .map_err(store_error)?;
+        let epoch = match policy {
+            Some(policy) => {
+                let watermarks = store
+                    .generation_watermarks(owner)
+                    .await
+                    .map_err(store_error)?;
+                Some(epoch::GenerationCoordinator::new(policy, watermarks))
+            }
+            None => None,
+        };
         let shared = Arc::new(Shared {
             owner: owner.clone(),
             store,
@@ -137,10 +166,8 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             capacity: Arc::new(Semaphore::new(capacity.get())),
             behaviors: Arc::new(Semaphore::new(capacity.get())),
             cancellations: cancellation::CancellationTasks::new(capacity, stop.clone()),
+            epoch,
         });
-        crate::recover(&shared.store, owner, recovery_bound)
-            .await
-            .map_err(store_error)?;
         let (inbox, reader) = mpsc::channel(capacity.get());
         let worker = tokio::spawn(dispatcher::drive(Arc::clone(&shared), reader, stop));
         Ok((Self { shared, inbox }, worker))
@@ -159,6 +186,11 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         agent: Option<&str>,
     ) -> Supervised<SessionId, S::Error> {
         self.shared.authorize(owner)?;
+        if let Some(coordinator) = &self.shared.epoch {
+            return coordinator
+                .create_session(&self.shared.store, owner, key, fingerprint, session, agent)
+                .await;
+        }
         let id = match agent {
             Some(agent) => {
                 self.shared
@@ -234,7 +266,14 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             .store
             .close(owner, session)
             .await
-            .map_err(store_error)
+            .map_err(store_error)?;
+        if let Some(coordinator) = &self.shared.epoch {
+            coordinator.on_session_closed(session);
+            let _ = coordinator
+                .reclaim_eligible(&self.shared.store, owner, Some(session))
+                .await;
+        }
+        Ok(())
     }
 
     /// Verify membership in an open owned session without granting access.

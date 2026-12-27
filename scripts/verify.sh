@@ -32,7 +32,7 @@ for path in (*Path("crates").rglob("*.rs"), *Path("tests").rglob("*.rs")):
     if count > 300:
         errors.append(f"{path}: {count} physical lines (max 300)")
 domain = Path("crates/north-runtime/src")
-for path in (domain / "identity.rs", domain / "lifecycle.rs", domain / "store.rs"):
+for path in (domain / "identity.rs", domain / "lifecycle.rs", domain / "store/mod.rs", domain / "store/types.rs"):
     if re.search(r"\b(?:tokio(?:_util)?|rusqlite|serde(?:_json)?|raep_[a-z_]+)\b", path.read_text()):
         errors.append(f"{path}: concrete orchestration or adapter dependency in pure domain")
 if errors:

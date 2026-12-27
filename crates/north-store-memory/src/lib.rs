@@ -1,8 +1,13 @@
 //! A bounded, volatile North storage adapter.
 mod codec;
+mod ops;
+mod persist;
+mod reclaim;
 mod result;
+mod result_slot;
 mod session;
 mod store;
+pub use persist::{Durability, PersistenceError, PersistentMemory};
 pub use result::ResultLimits;
 
 pub(crate) const MAX_SESSIONS: usize = 128;
@@ -10,8 +15,8 @@ const MAX_EXECUTIONS: usize = 128;
 const MAX_TOMBSTONES: usize = 1024;
 
 use north_runtime::{
-    Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, SessionId, Snapshot,
-    State, StoreError, Stored, Submission,
+    AdmissionGeneration, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey,
+    SessionId, Snapshot, State, StoreError, Stored, Submission,
 };
 use std::{
     convert::Infallible,
@@ -40,6 +45,12 @@ impl Memory {
             state: Mutex::new(Tables::default()),
         }
     }
+
+    /// Declares this adapter's durability guarantee.
+    #[must_use]
+    pub const fn durability(&self) -> Durability {
+        Durability::Volatile
+    }
 }
 
 impl Default for Memory {
@@ -53,9 +64,11 @@ struct Tables {
     sessions: Vec<Session>,
     executions: Vec<Record>,
     tombstones: Vec<Tombstone>,
+    scopes: Vec<reclaim::ScopeWatermark>,
     result_limits: Option<ResultLimits>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Session {
     pub(crate) owner: Owner,
     pub(crate) id: SessionId,
@@ -63,6 +76,8 @@ pub(crate) struct Session {
     pub(crate) fingerprint: Fingerprint,
     pub(crate) open: bool,
     pub(crate) agent: Option<String>,
+    pub(crate) generation: AdmissionGeneration,
+    pub(crate) generation_floor: AdmissionGeneration,
 }
 
 struct Record {
@@ -71,12 +86,15 @@ struct Record {
     session: Option<SessionId>,
     key: RequestKey,
     fingerprint: Fingerprint,
+    generation: AdmissionGeneration,
     value: Snapshot,
     retention: Option<north_runtime::RetentionPolicy>,
     output: result::Slot,
     events: Vec<(Cursor, Observation)>,
     native_bytes: usize,
     native_count: usize,
+    admitted_unix_ms: u64,
+    observation_ack_pending: bool,
 }
 
 #[derive(Clone)]
@@ -86,8 +104,10 @@ struct Tombstone {
     session: Option<SessionId>,
     key: RequestKey,
     fingerprint: Fingerprint,
+    generation: AdmissionGeneration,
     retention: Option<north_runtime::RetentionPolicy>,
     outcome: Option<north_runtime::Outcome>,
+    admitted_unix_ms: u64,
 }
 
 fn lock<T>(value: &Mutex<T>) -> ResultOf<MutexGuard<'_, T>> {
@@ -126,7 +146,7 @@ impl Tables {
                 e.output,
                 result::Slot::Reserved | result::Slot::Ready { .. }
             );
-            terminal && output_reclaimable
+            terminal && output_reclaimable && !e.observation_ack_pending
         }) else {
             return false;
         };
@@ -153,18 +173,16 @@ impl Tables {
             session: e.session,
             key: e.key,
             fingerprint: e.fingerprint,
+            generation: e.generation,
             retention: e.retention,
             outcome,
+            admitted_unix_ms: e.admitted_unix_ms,
         });
         true
     }
 
     fn receipt(&self, owner: &Owner, request: &Submission) -> ResultOf<Option<ExecutionId>> {
-        if let Some(session) = request.session()
-            && !self.contains(owner, session)
-        {
-            return Err(StoreError::Missing);
-        }
+        self.check_submission_floor(owner, request)?;
         if request.retention().is_some() && self.result_limits.is_none() {
             return Err(StoreError::Unsupported);
         }
@@ -173,6 +191,7 @@ impl Tables {
         }) {
             return if &e.fingerprint == request.fingerprint()
                 && e.retention.as_ref() == request.retention()
+                && e.generation == request.generation()
             {
                 Ok(Some(e.id.clone()))
             } else {
@@ -184,6 +203,7 @@ impl Tables {
         }) {
             return if &t.fingerprint == request.fingerprint()
                 && t.retention.as_ref() == request.retention()
+                && t.generation == request.generation()
             {
                 Ok(Some(t.id.clone()))
             } else {
@@ -201,33 +221,8 @@ impl Memory {
         id: &ExecutionId,
         decide: impl FnOnce(&Snapshot) -> ResultOf<Option<Change<'a>>>,
     ) -> ResultOf<Snapshot> {
-        let mut state = lock(&self.state)?;
-        let e = state
-            .executions
-            .iter_mut()
-            .find(|e| &e.owner == owner && &e.id == id)
-            .ok_or(StoreError::Missing)?;
-        let Some(change) = decide(&e.value)? else {
-            return Ok(e.value.clone());
-        };
-        if matches!(
-            change,
-            Change::Observe(_) | Change::Settle(north_runtime::Outcome::Completed)
-        ) && e.retention.is_some()
-        {
-            return Err(StoreError::Conflict);
-        }
-        let (change, bytes, count) = codec::prepare(e, change)?;
-        let (next, event) = e.value.advance(change).map_err(|_| StoreError::Conflict)?;
-        if let Some(event) = event {
-            e.events.push((next.cursor(), event));
-        }
-        if matches!(next.state(), State::Terminal(_)) {
-            e.output = result::Slot::Vacant;
-        }
-        e.value = next.clone();
-        e.native_bytes = bytes;
-        e.native_count = count;
-        Ok(next)
+        lock(&self.state)?
+            .update_record(owner, id, decide)
+            .map(|(snapshot, _)| snapshot)
     }
 }

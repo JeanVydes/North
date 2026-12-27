@@ -103,3 +103,7 @@ studied in [#59](https://github.com/JeanVydes/North/pull/59) and
 observation capacity removes Memory's late quota rejection after effects.
 No SQL retention parity, generic post-effect rollback, durable recovery, or
 reclamation of all accumulated execution records is established.
+
+For explicit, monotonic generation-based reclamation of terminal receipts,
+tombstones, and closed sessions in `Memory`, see
+[longitudinal-reclamation.md](longitudinal-reclamation.md).

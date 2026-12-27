@@ -3,9 +3,8 @@
 use super::input::ComposedInput;
 use super::operations::{HostServices, OperationServices};
 use super::{
-    Arc, CancellationToken, DaemonError, End, ExtensionSetup, Future, Host, Model, Observations,
-    OperationGate, OperationRegistry, RuntimeSettings, ScopeCheck, Store, Supervisor, TcpListener,
-    io, task, wire,
+    Arc, CancellationToken, DaemonError, End, ExtensionSetup, Future, Model, OperationGate,
+    OperationRegistry, RuntimeSettings, ScopeCheck, Store, Supervisor, TcpListener, io, task, wire,
 };
 use north_runtime::Owner;
 /// Run a loopback daemon with operations explicitly supplied by a trusted host.
@@ -70,8 +69,16 @@ pub(super) async fn serve_bound<
     let listener = TcpListener::bind(listen).await?;
     let address = listener.local_addr()?;
     let stop = CancellationToken::new();
-    let (supervisor, mut worker) =
-        Supervisor::start(store, &owner, parallelism, recovery_bound, stop.clone()).await?;
+    let policy = crate::generation::resolve_for_store(&store, input.generation.take())?;
+    let (supervisor, worker) = Supervisor::start_with_policy(
+        store,
+        &owner,
+        parallelism,
+        recovery_bound,
+        policy,
+        stop.clone(),
+    )
+    .await?;
     let gate = Arc::new(OperationGate::default());
     let activation = Arc::new(crate::inference::Activation::new());
     let revoked = CancellationToken::new();
@@ -105,21 +112,17 @@ pub(super) async fn serve_bound<
         }
     };
     activation.activate();
-    let cookie_sessions = input.cookie_sessions.take();
-    let router = (|| {
-        let observations =
-            Observations::new(owner.clone(), supervisor.observations(), gate.clone());
-        let host = Host::new(owner, supervisor, text, agents, gate.clone())?;
-        wire::prepare(
-            (address, bearer),
-            protocol,
-            host,
-            observations,
-            (ops, permits),
-            cookie_sessions,
-        )
-        .map_err(DaemonError::from)
-    })();
+    let host_deps = (text, agents, gate.clone());
+    let router = super::input::build_router(
+        (address, bearer),
+        protocol,
+        owner,
+        supervisor,
+        host_deps,
+        (ops, permits),
+        input.cookie_sessions.take(),
+        input.durable_journal.take(),
+    );
     let router = match router {
         Ok(router) => router,
         Err(error) => {
@@ -133,6 +136,28 @@ pub(super) async fn serve_bound<
             return Err(error);
         }
     };
+    let outcome = run_carrier::<S>(
+        listener, address, router, stop, gate, activation, revoked, worker, shutdown,
+    )
+    .await;
+    finish_extensions(running, outcome).await
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "drains the carrier, supervisor worker, and extension gates together"
+)]
+async fn run_carrier<S: Store + Send + Sync + 'static>(
+    listener: TcpListener,
+    address: std::net::SocketAddr,
+    router: axum::Router,
+    stop: CancellationToken,
+    gate: Arc<OperationGate>,
+    activation: Arc<crate::inference::Activation>,
+    revoked: CancellationToken,
+    mut worker: task::JoinHandle<Result<(), north_runtime::supervisor::SupervisionError<S::Error>>>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), DaemonError<S::Error>> {
     let carrier_stop = stop.clone();
     let mut carrier = task::spawn(async move {
         axum::serve(listener, router)
@@ -147,12 +172,9 @@ pub(super) async fn serve_bound<
     };
     let in_flight = gate.close();
     stop.cancel();
-    // No new inference is admitted; existing supervised work still drains.
     activation.shutdown();
     revoked.cancel();
-    let outcome: Result<(), DaemonError<S::Error>> =
-        super::drain::settle(super::drain::drain::<S>(end, carrier, worker, in_flight)).await;
-    finish_extensions(running, outcome).await
+    super::drain::settle(super::drain::drain::<S>(end, carrier, worker, in_flight)).await
 }
 type PreparedServices<S, P> = (
     (OperationRegistry, P),

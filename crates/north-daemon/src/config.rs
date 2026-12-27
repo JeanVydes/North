@@ -3,8 +3,11 @@
 use north_runtime::Owner;
 
 mod authority;
+mod storage;
 use authority::{GrantSettings, InferenceSettings, validate_grants};
 use std::{net::SocketAddr, num::NonZeroUsize};
+pub(crate) use storage::ResolvedStorage;
+use storage::{StorageSettings, resolve_storage, validate_absolute_path};
 use thiserror::Error;
 
 use {
@@ -53,6 +56,8 @@ struct Settings {
     #[serde(default)]
     storage: StorageSettings,
     #[serde(default)]
+    generation: Option<crate::generation::GenerationSettings>,
+    #[serde(default)]
     extension_grants: std::collections::BTreeMap<String, GrantSettings>,
     #[serde(default)]
     inference: InferenceSettings,
@@ -98,19 +103,6 @@ struct SupervisorSettings {
     recovery_bound: NonZeroUsize,
 }
 
-#[derive(Deserialize)]
-#[serde(tag = "backend", rename_all = "lowercase", deny_unknown_fields)]
-enum StorageSettings {
-    Memory {},
-    Sqlite { path: PathBuf },
-}
-
-impl Default for StorageSettings {
-    fn default() -> Self {
-        Self::Memory {}
-    }
-}
-
 /// Host-owned settings for one loopback daemon and one authenticated owner.
 pub struct RuntimeSettings {
     /// Loopback socket address.
@@ -147,8 +139,8 @@ impl RuntimeSettings {
 pub(crate) struct Instance {
     pub(crate) runtime: RuntimeSettings,
     pub(crate) protocol: raep_server::ServerConfig,
-    #[cfg(feature = "stock-sqlite")]
-    pub(crate) database: Option<PathBuf>,
+    pub(crate) storage: ResolvedStorage,
+    pub(crate) generation: Option<north_runtime::supervisor::GenerationPolicy>,
     pub(crate) provider: Option<ProviderConfig>,
     pub(crate) text: Option<TextService>,
     pub(crate) agents_directory: Option<PathBuf>,
@@ -169,6 +161,7 @@ impl Instance {
             agents,
             provider,
             storage,
+            generation,
             extension_grants,
             inference,
             retention,
@@ -188,16 +181,7 @@ impl Instance {
             return Err(ConfigError::Invalid);
         }
         let protocol = raep.resolve()?;
-        #[cfg(not(feature = "stock-sqlite"))]
-        if let StorageSettings::Sqlite { path } = storage {
-            validate_absolute_path(&path)?;
-            return Err(ConfigError::PersistenceUnavailable);
-        }
-        #[cfg(feature = "stock-sqlite")]
-        let database = match storage {
-            StorageSettings::Memory { .. } => None,
-            StorageSettings::Sqlite { path } => Some(checked_store_path(&path)?),
-        };
+        let storage = resolve_storage(storage)?;
         let principal = PrincipalId::new(daemon.principal).map_err(|_| ConfigError::Invalid)?;
         let scope = ScopeId::new(daemon.scope).map_err(|_| ConfigError::Invalid)?;
         let bearer = std::env::var("NORTH_DAEMON_TOKEN").map_err(|_| ConfigError::Credential)?;
@@ -228,8 +212,8 @@ impl Instance {
         Ok(Self {
             runtime,
             protocol,
-            #[cfg(feature = "stock-sqlite")]
-            database,
+            storage,
+            generation: generation.map(crate::generation::GenerationSettings::to_policy),
             provider,
             text: daemon.text,
             agents_directory,
@@ -251,41 +235,6 @@ fn read_settings(reader: impl Read) -> Result<Settings, ConfigError> {
     }
     let input = std::str::from_utf8(&bytes).map_err(|_| ConfigError::Format)?;
     toml::from_str(input).map_err(|_| ConfigError::Format)
-}
-
-fn validate_absolute_path(path: &Path) -> Result<(), ConfigError> {
-    use std::path::Component;
-    if !path.is_absolute()
-        || path.file_name().is_none()
-        || path
-            .components()
-            .any(|part| matches!(part, Component::ParentDir))
-    {
-        return Err(ConfigError::Directory);
-    }
-    Ok(())
-}
-
-#[cfg(feature = "stock-sqlite")]
-fn checked_store_path(path: &Path) -> Result<PathBuf, ConfigError> {
-    use std::fs;
-    validate_absolute_path(path)?;
-    let parent = path.parent().ok_or(ConfigError::Directory)?;
-    if parent.canonicalize().map_err(|_| ConfigError::Io)? != parent {
-        return Err(ConfigError::Directory);
-    }
-    let metadata = fs::symlink_metadata(parent).map_err(|_| ConfigError::Io)?;
-    if !metadata.is_dir() {
-        return Err(ConfigError::Directory);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err(ConfigError::Directory);
-        }
-    }
-    Ok(parent.join(path.file_name().ok_or(ConfigError::Directory)?))
 }
 
 #[cfg(test)]

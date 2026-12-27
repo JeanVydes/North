@@ -25,6 +25,9 @@ pub enum GenerationFailure {
     /// The request conflicts with committed state.
     #[error("conflicting precondition")]
     Conflict,
+    /// The admission generation has already been retired.
+    #[error("admission generation retired")]
+    Retired,
     /// Stored state failed integrity checks.
     #[error("state failed integrity checks")]
     Corrupt,
@@ -64,6 +67,8 @@ pub enum FailureCategory {
     Unauthorized,
     /// The request conflicts with committed state.
     Conflict,
+    /// The admission generation has already been retired.
+    Retired,
 }
 
 impl GenerationFailure {
@@ -76,6 +81,7 @@ impl GenerationFailure {
             Self::InvalidRequest => SupervisionError::Limits,
             Self::Unauthorized => SupervisionError::Missing,
             Self::Conflict => SupervisionError::Conflict,
+            Self::Retired => SupervisionError::Retired,
             Self::Corrupt => SupervisionError::Corrupt,
             Self::Provider(source) => SupervisionError::Inference(source),
             Self::Unknown => SupervisionError::Unknown,
@@ -86,6 +92,7 @@ impl GenerationFailure {
                 FailureCategory::InvalidRequest => SupervisionError::Limits,
                 FailureCategory::Unauthorized => SupervisionError::Missing,
                 FailureCategory::Conflict => SupervisionError::Conflict,
+                FailureCategory::Retired => SupervisionError::Retired,
                 FailureCategory::Provider
                 | FailureCategory::Indeterminate
                 | FailureCategory::Storage => SupervisionError::Unknown,
@@ -119,6 +126,7 @@ impl GenerationFailure {
             | SupervisionError::Unsupported => FailureCategory::InvalidRequest,
             SupervisionError::Missing => FailureCategory::Unauthorized,
             SupervisionError::Conflict => FailureCategory::Conflict,
+            SupervisionError::Retired => FailureCategory::Retired,
         };
         Self::Reported(category)
     }
@@ -138,6 +146,7 @@ impl<E: Error + Send + Sync + 'static> From<SupervisionError<E>> for GenerationF
             | SupervisionError::CancellationLimit => Self::Capacity,
             SupervisionError::Cancelled => Self::Cancelled,
             SupervisionError::Conflict => Self::Conflict,
+            SupervisionError::Retired => Self::Retired,
             SupervisionError::Corrupt => Self::Corrupt,
             SupervisionError::Unknown
             | SupervisionError::IncompleteInference

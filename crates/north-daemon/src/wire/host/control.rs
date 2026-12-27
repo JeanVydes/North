@@ -49,7 +49,8 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl<NorthDomain> for Host<S>
                 key,
                 fingerprint,
                 execution_id(&ExecutionId::generate())?,
-            );
+            )
+            .with_observation_ack();
             let mut generation = ModelRequest::new(model.reference().clone(), vec![submitted]);
             // Stream bounds are the Norte SDK's canonical defaults, so a
             // multi-part answer (reasoning, text, tool calls, media) is

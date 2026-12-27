@@ -86,6 +86,7 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
         impl Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
     ),
     cookie_sessions: Option<raep_http::CookieSessionPolicy>,
+    durable_journal: Option<Arc<dyn raep_ports::DurableSessionJournal<NorthDomain>>>,
 ) -> Result<Router, WireError> {
     let host = Arc::new(host);
     let access = Access::new(
@@ -114,7 +115,10 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
     } else {
         runtime
     };
-    let server = ProtocolServer::<NorthDomain>::with_runtime(config, runtime)?;
+    let mut server = ProtocolServer::<NorthDomain>::with_runtime(config, runtime)?;
+    if let Some(journal) = durable_journal {
+        server = server.with_durable_journal(journal);
+    }
     let state =
         raep_http::shared_state(server, access.clone(), access, 8).map_err(WireError::Adapter)?;
     match cookie_sessions {

@@ -23,6 +23,18 @@ impl ResultContract {
         identity::identity(&name)?;
         Ok(Self { name, version })
     }
+
+    /// Returns the bounded encoding name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the version of this encoding contract.
+    #[must_use]
+    pub const fn version(&self) -> NonZeroU32 {
+        self.version
+    }
 }
 
 impl fmt::Debug for ResultContract {
@@ -116,6 +128,27 @@ impl EncodedResult {
         })
     }
 
+    /// Rehydrates an owned encoded result keeping its original reserved backing size.
+    #[must_use]
+    pub fn from_persisted(
+        contract: ResultContract,
+        bytes: &[u8],
+        reservation: usize,
+    ) -> Option<Self> {
+        if bytes.len() > reservation {
+            return None;
+        }
+        let mut storage = Vec::new();
+        storage.try_reserve_exact(reservation).ok()?;
+        storage.resize(reservation, 0);
+        storage.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(Self {
+            contract,
+            storage: storage.into_boxed_slice(),
+            used: bytes.len(),
+        })
+    }
+
     /// The codec which produced this value.
     #[must_use]
     pub const fn contract(&self) -> &ResultContract {
@@ -182,6 +215,20 @@ pub struct ResultReadScope {
 }
 
 impl ResultReadScope {
+    /// Produces an owned copy sharing the exact live revocation token for
+    /// adapters that execute storage reads on a dedicated worker thread.
+    #[must_use]
+    pub fn owned_copy(&self) -> Self {
+        Self {
+            owner: self.owner.clone(),
+            session: self.session.clone(),
+            execution: self.execution.clone(),
+            contract: self.contract.clone(),
+            revoked: self.revoked.clone(),
+            submission: self.submission.clone(),
+        }
+    }
+
     /// Verify the complete admission receipt when the grant binds a submission.
     #[must_use]
     pub fn matches_receipt(

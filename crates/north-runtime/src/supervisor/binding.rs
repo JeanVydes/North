@@ -71,12 +71,9 @@ impl BoundModel {
             bytes.extend_from_slice(&len.to_be_bytes());
             bytes.extend_from_slice(field.as_bytes());
         }
-        Ok(Submission::new(
-            proposal.session().cloned(),
-            proposal.key().clone(),
-            Fingerprint::new(Digest::of(&bytes).to_hex())?,
-            proposal.execution().clone(),
-        ))
+        Ok(proposal
+            .clone()
+            .with_bound_fingerprint(Fingerprint::new(Digest::of(&bytes).to_hex())?))
     }
 
     /// Non-secret commitment supplied by the host for this effective deployment.

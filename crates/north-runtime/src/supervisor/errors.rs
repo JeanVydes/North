@@ -18,6 +18,9 @@ pub enum SupervisionError<E> {
     /// The request or transition conflicts with current state.
     #[error("conflicting precondition")]
     Conflict,
+    /// The requested admission generation has already been retired.
+    #[error("admission generation retired")]
+    Retired,
     /// The generation names a model other than the configured SDK binding.
     #[error("inference binding mismatch")]
     Binding,
@@ -76,6 +79,7 @@ pub(super) fn store_error<E: std::error::Error + Send + Sync + 'static>(
         StoreError::Unsupported => SupervisionError::Unsupported,
         StoreError::Missing => SupervisionError::Missing,
         StoreError::Conflict => SupervisionError::Conflict,
+        StoreError::Retired => SupervisionError::Retired,
         StoreError::Limit => SupervisionError::Limit,
         StoreError::Corrupt => SupervisionError::Corrupt,
         StoreError::Backend(source) => SupervisionError::Store(source),

@@ -52,6 +52,8 @@ where
             retention: crate::retention::RetentionLimits::default(),
             extensions: None,
             cookie_sessions,
+            generation: None,
+            durable_journal: None,
         },
         shutdown,
         compose,

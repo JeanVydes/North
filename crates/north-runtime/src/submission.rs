@@ -1,16 +1,35 @@
 //! Scoped execution submission identity and retention policy.
 
-use crate::{ExecutionId, Fingerprint, InvalidInput, RequestKey, RetentionPolicy, SessionId};
+use crate::{
+    AdmissionGeneration, ExecutionId, Fingerprint, InvalidInput, RequestKey, RetentionPolicy,
+    SessionId,
+};
 
 /// Commits to the exact input and validated binding; its prompt stays with the sole dispatcher.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Submission {
     session: Option<SessionId>,
     key: RequestKey,
     fingerprint: Fingerprint,
     execution: ExecutionId,
     retention: Option<RetentionPolicy>,
+    generation: AdmissionGeneration,
+    explicit_generation: bool,
+    require_observation_ack: bool,
 }
+
+impl PartialEq for Submission {
+    fn eq(&self, other: &Self) -> bool {
+        self.session == other.session
+            && self.key == other.key
+            && self.fingerprint == other.fingerprint
+            && self.execution == other.execution
+            && self.retention == other.retention
+            && self.generation == other.generation
+    }
+}
+
+impl Eq for Submission {}
 
 impl Submission {
     /// Associates an unused execution ID with the scoped request key.
@@ -27,7 +46,53 @@ impl Submission {
             fingerprint,
             execution,
             retention: None,
+            generation: AdmissionGeneration::INITIAL,
+            explicit_generation: false,
+            require_observation_ack: false,
         }
+    }
+
+    /// Requires durable consumer acknowledgment of observations before reclamation.
+    #[must_use]
+    pub const fn with_observation_ack(mut self) -> Self {
+        self.require_observation_ack = true;
+        self
+    }
+
+    /// Returns whether this execution's observations are pinned until acknowledged.
+    #[must_use]
+    pub const fn requires_observation_ack(&self) -> bool {
+        self.require_observation_ack
+    }
+
+    /// Monotonic admission generation bound to this submission.
+    #[must_use]
+    pub const fn generation(&self) -> AdmissionGeneration {
+        self.generation
+    }
+
+    /// Returns whether the caller explicitly pinned an admission generation.
+    #[must_use]
+    pub const fn has_explicit_generation(&self) -> bool {
+        self.explicit_generation
+    }
+
+    /// Assigns the admission generation epoch for this submission.
+    #[must_use]
+    pub const fn with_generation(mut self, generation: AdmissionGeneration) -> Self {
+        self.generation = generation;
+        self.explicit_generation = true;
+        self
+    }
+
+    pub(crate) const fn assign_generation(mut self, generation: AdmissionGeneration) -> Self {
+        self.generation = generation;
+        self
+    }
+
+    pub(crate) fn with_bound_fingerprint(mut self, fingerprint: Fingerprint) -> Self {
+        self.fingerprint = fingerprint;
+        self
     }
 
     /// Result policy included in authoritative receipt equality, when present.

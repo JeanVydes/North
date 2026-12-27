@@ -5,10 +5,11 @@ use norte_core::ModelRequest;
 use std::sync::Arc;
 use tokio::{
     sync::{mpsc, oneshot},
-    task::{JoinError, JoinSet},
+    task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
 
+use super::active::{ActiveRun, record_failure};
 use super::{
     BoundModel, Shared, Submit, Supervised, SupervisionError, Supervisor, Work, execution,
     store_error, stream::stream_within_bounds,
@@ -122,32 +123,20 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         owner: &Owner,
         request: &Submission,
     ) -> Supervised<Admission, S::Error> {
-        self.shared
-            .store
-            .receipt(owner, request)
-            .await
-            .map_err(store_error)?
-            .map(Admission::Replay)
-            .ok_or(SupervisionError::Limit)
-    }
-}
-
-struct ActiveRun<S> {
-    owner: Arc<Shared<S>>,
-    id: ExecutionId,
-    run: Arc<super::Active>,
-}
-
-impl<S> Drop for ActiveRun<S> {
-    fn drop(&mut self) {
-        if let Ok(mut active) = self.owner.active.lock()
-            && active
-                .get(&self.id)
-                .is_some_and(|run| Arc::ptr_eq(run, &self.run))
-        {
-            active.remove(&self.id);
-        }
-        self.run.changed.notify_waiters();
+        let found = match &self.shared.epoch {
+            Some(coordinator) => {
+                coordinator
+                    .probe_replay(&self.shared.store, owner, request)
+                    .await?
+            }
+            None => self
+                .shared
+                .store
+                .receipt(owner, request)
+                .await
+                .map_err(store_error)?,
+        };
+        found.map(Admission::Replay).ok_or(SupervisionError::Limit)
     }
 }
 
@@ -194,22 +183,6 @@ impl<E> SupervisionError<E> {
     }
 }
 
-fn record_failure<E>(
-    first: &mut Option<SupervisionError<E>>,
-    done: Result<Supervised<(), E>, JoinError>,
-) {
-    let result = done
-        .map_err(SupervisionError::from)
-        .and_then(std::convert::identity);
-    if let Err(error) = result
-        && first.as_ref().is_none_or(|prior| {
-            prior.is_settled_inference_failure() && !error.is_settled_inference_failure()
-        })
-    {
-        *first = Some(error);
-    }
-}
-
 async fn dispatch<S: Store + Send + Sync + 'static>(
     shared: &Arc<Shared<S>>,
     stop: &CancellationToken,
@@ -234,6 +207,15 @@ async fn dispatch<S: Store + Send + Sync + 'static>(
         if link.as_ref().is_some_and(super::inference::Link::closed) {
             return Err(SupervisionError::Missing);
         }
+        let (request, epoch_lease) = match &shared.epoch {
+            Some(coordinator) => {
+                let (prepared, gen_lease) = coordinator
+                    .prepare_submission(&shared.store, &owner, request)
+                    .await?;
+                (prepared, Some((Arc::clone(coordinator), gen_lease)))
+            }
+            None => (request, None),
+        };
         let admission = shared
             .store
             .admit(&owner, &request)
@@ -243,6 +225,14 @@ async fn dispatch<S: Store + Send + Sync + 'static>(
             Admission::Fresh(id) => id,
             replay @ Admission::Replay(_) => return Ok(replay),
         };
+        let session = request.session().cloned();
+        if let Some((coordinator, gen_lease)) = &epoch_lease {
+            let bytes = request.retention().map_or(0, |p| p.max_bytes().get());
+            coordinator.record_fresh(session.as_ref(), gen_lease.generation(), bytes);
+            if request.requires_observation_ack() {
+                coordinator.pin_observation(session.as_ref(), id.clone(), gen_lease.generation());
+            }
+        }
         let token = link
             .as_ref()
             .map_or_else(|| stop.child_token(), |child| child.stop.clone());
@@ -283,8 +273,15 @@ async fn dispatch<S: Store + Send + Sync + 'static>(
                 &mut partial,
             )
             .await;
-            drop((events, guard, lease));
-            super::inference::deliver(link, result, partial)
+            let owner_shared = Arc::clone(&guard.owner);
+            drop((events, guard, lease, epoch_lease));
+            let delivered = super::inference::deliver(link, result, partial);
+            if let Some(coordinator) = &owner_shared.epoch {
+                let _ = coordinator
+                    .reclaim_eligible(&owner_shared.store, &owner, session.as_ref())
+                    .await;
+            }
+            delivered
         });
         Ok(Admission::Fresh(id))
     }
