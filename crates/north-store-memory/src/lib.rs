@@ -1,5 +1,6 @@
 //! A bounded, volatile North storage adapter.
 mod codec;
+mod reclaim;
 mod result;
 mod session;
 mod store;
@@ -10,8 +11,8 @@ const MAX_EXECUTIONS: usize = 128;
 const MAX_TOMBSTONES: usize = 1024;
 
 use north_runtime::{
-    Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, SessionId, Snapshot,
-    State, StoreError, Stored, Submission,
+    AdmissionGeneration, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey,
+    SessionId, Snapshot, State, StoreError, Stored, Submission,
 };
 use std::{
     convert::Infallible,
@@ -53,6 +54,7 @@ struct Tables {
     sessions: Vec<Session>,
     executions: Vec<Record>,
     tombstones: Vec<Tombstone>,
+    scopes: Vec<reclaim::ScopeWatermark>,
     result_limits: Option<ResultLimits>,
 }
 
@@ -63,6 +65,8 @@ pub(crate) struct Session {
     pub(crate) fingerprint: Fingerprint,
     pub(crate) open: bool,
     pub(crate) agent: Option<String>,
+    pub(crate) generation: AdmissionGeneration,
+    pub(crate) generation_floor: AdmissionGeneration,
 }
 
 struct Record {
@@ -71,6 +75,7 @@ struct Record {
     session: Option<SessionId>,
     key: RequestKey,
     fingerprint: Fingerprint,
+    generation: AdmissionGeneration,
     value: Snapshot,
     retention: Option<north_runtime::RetentionPolicy>,
     output: result::Slot,
@@ -86,6 +91,7 @@ struct Tombstone {
     session: Option<SessionId>,
     key: RequestKey,
     fingerprint: Fingerprint,
+    generation: AdmissionGeneration,
     retention: Option<north_runtime::RetentionPolicy>,
     outcome: Option<north_runtime::Outcome>,
 }
@@ -153,6 +159,7 @@ impl Tables {
             session: e.session,
             key: e.key,
             fingerprint: e.fingerprint,
+            generation: e.generation,
             retention: e.retention,
             outcome,
         });
@@ -160,11 +167,7 @@ impl Tables {
     }
 
     fn receipt(&self, owner: &Owner, request: &Submission) -> ResultOf<Option<ExecutionId>> {
-        if let Some(session) = request.session()
-            && !self.contains(owner, session)
-        {
-            return Err(StoreError::Missing);
-        }
+        self.check_submission_floor(owner, request)?;
         if request.retention().is_some() && self.result_limits.is_none() {
             return Err(StoreError::Unsupported);
         }
@@ -173,6 +176,7 @@ impl Tables {
         }) {
             return if &e.fingerprint == request.fingerprint()
                 && e.retention.as_ref() == request.retention()
+                && e.generation == request.generation()
             {
                 Ok(Some(e.id.clone()))
             } else {
@@ -184,6 +188,7 @@ impl Tables {
         }) {
             return if &t.fingerprint == request.fingerprint()
                 && t.retention.as_ref() == request.retention()
+                && t.generation == request.generation()
             {
                 Ok(Some(t.id.clone()))
             } else {

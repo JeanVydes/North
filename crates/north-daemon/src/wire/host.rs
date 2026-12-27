@@ -69,6 +69,9 @@ pub(super) fn failure<E>(error: &SupervisionError<E>) -> RuntimeError {
         E::Conflict => RuntimeError::Conflict {
             reason: "request conflicts with current state".into(),
         },
+        E::Retired => RuntimeError::Conflict {
+            reason: "admission generation retired".into(),
+        },
         E::Closed | E::Limit => RuntimeError::Failed {
             message: "admission unavailable".into(),
             retryable: false,

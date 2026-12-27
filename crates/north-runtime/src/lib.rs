@@ -23,8 +23,8 @@ mod submission;
 pub mod supervisor;
 
 pub use identity::{
-    ExecutionId, Fingerprint, InvalidInput, Owner, PrincipalId, RequestKey, ScopeId, SessionId,
-    SessionKind,
+    AdmissionGeneration, ExecutionId, Fingerprint, InvalidInput, Owner, PrincipalId, RequestKey,
+    ScopeId, SessionId, SessionKind,
 };
 pub use lifecycle::{
     Change, Cursor, InvalidTransition, Observation, Outcome, Revision, Snapshot, State,

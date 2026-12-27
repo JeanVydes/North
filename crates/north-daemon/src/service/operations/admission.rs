@@ -163,6 +163,7 @@ fn admission_error<E>(error: &SupervisionError<E>) -> RuntimeError {
         SupervisionError::Closed | SupervisionError::CancellationClosed => "shutdown",
         SupervisionError::Cancelled => "cancelled",
         SupervisionError::Conflict => "conflict",
+        SupervisionError::Retired => "generation-retired",
         SupervisionError::Binding => "binding-mismatch",
         SupervisionError::Limits => "limits-exceeded",
         SupervisionError::Unsupported => return RuntimeError::Unsupported,

@@ -9,6 +9,7 @@ mod execution;
 mod failure;
 mod inference;
 mod observe;
+mod reclaim;
 mod retained;
 mod stream;
 pub use behavior::{admit_behavior, admit_settling_behavior};

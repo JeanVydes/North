@@ -186,3 +186,37 @@ impl Owner {
         &self.scope
     }
 }
+
+/// Monotonic generation epoch bounding admission identity retention within a scope.
+///
+/// Generation `INITIAL` (`0`) is the default. Hosts advance the generation floor
+/// explicitly when retiring terminal records and tombstones; retired generations
+/// are rejected before receipt lookup so evicted identities never become fresh work.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AdmissionGeneration(u64);
+
+impl AdmissionGeneration {
+    /// Default generation for submissions and unretired scopes.
+    pub const INITIAL: Self = Self(0);
+
+    /// Wraps an explicit generation value.
+    #[must_use]
+    pub const fn new(value: u64) -> Self {
+        Self(value)
+    }
+
+    /// Returns the underlying monotonic epoch.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0
+    }
+
+    /// Returns the next generation, or `None` when [`u64::MAX`] is reached.
+    #[must_use]
+    pub const fn next(self) -> Option<Self> {
+        match self.0.checked_add(1) {
+            Some(value) => Some(Self(value)),
+            None => None,
+        }
+    }
+}

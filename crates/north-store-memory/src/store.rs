@@ -2,11 +2,11 @@
 use std::{convert::Infallible, num::NonZeroUsize};
 
 use north_runtime::{
-    Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
-    SessionId, SessionKind, Snapshot, State, Store, StoreError, Submission,
+    Admission, AdmissionGeneration, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner,
+    RequestKey, Revision, SessionId, SessionKind, Snapshot, State, Store, StoreError, Submission,
 };
 
-use super::{MAX_EXECUTIONS, MAX_SESSIONS, Memory, Record, ResultOf, Session, lock};
+use super::{MAX_EXECUTIONS, Memory, Record, ResultOf, lock};
 
 fn on_poll<T, F>(operation: F) -> impl std::future::Future<Output = ResultOf<T>> + Send
 where
@@ -43,23 +43,23 @@ impl Store for Memory {
 
     #[rustfmt::skip]
     fn create(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId) -> impl std::future::Future<Output = ResultOf<SessionId>> + Send {
-        on_poll(move || {
-            let mut state = lock(&self.state)?;
-            let sessions = &mut state.sessions;
-            if let Some(s) = sessions.iter().find(|s| &s.owner == owner && &s.key == key) {
-                return if s.open && &s.fingerprint == fingerprint { Ok(s.id.clone()) } else { Err(StoreError::Conflict) };
-            }
-            if sessions.iter().any(|s| &s.owner == owner && &s.id == session) { return Err(StoreError::Conflict); }
-            if sessions.len() >= MAX_SESSIONS { return Err(StoreError::Limit); }
-            sessions.push(Session { owner: owner.clone(), key: key.clone(), fingerprint: fingerprint.clone(), id: session.clone(), open: true, agent: None });
-            Ok(session.clone())
-        })
+        self.create_in_generation(owner, key, fingerprint, session, AdmissionGeneration::INITIAL)
+    }
+
+    #[rustfmt::skip]
+    fn create_in_generation(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId, generation: AdmissionGeneration) -> impl std::future::Future<Output = ResultOf<SessionId>> + Send {
+        on_poll(move || lock(&self.state)?.create_in_generation_record(owner, key, fingerprint, session, generation))
     }
 
     #[rustfmt::skip]
     fn create_with_agent(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId, agent: &str) -> impl std::future::Future<Output = ResultOf<SessionId>> + Send {
+        self.create_with_agent_in_generation(owner, key, fingerprint, session, agent, AdmissionGeneration::INITIAL)
+    }
+
+    #[rustfmt::skip]
+    fn create_with_agent_in_generation(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId, agent: &str, generation: AdmissionGeneration) -> impl std::future::Future<Output = ResultOf<SessionId>> + Send {
         let agent = agent.to_owned();
-        on_poll(move || lock(&self.state)?.create_with_agent_record(owner, key, fingerprint, session, agent))
+        on_poll(move || lock(&self.state)?.create_with_agent_record(owner, key, fingerprint, session, agent, generation))
     }
     fn exists(
         &self,
@@ -126,6 +126,22 @@ impl Store for Memory {
             Ok(())
         })
     }
+    #[rustfmt::skip]
+    fn retire_session_generation(&self, owner: &Owner, session: &SessionId, new_floor: AdmissionGeneration) -> impl std::future::Future<Output = ResultOf<usize>> + Send {
+        on_poll(move || lock(&self.state)?.retire_session_generation(owner, session, new_floor))
+    }
+    #[rustfmt::skip]
+    fn retire_sessionless_generation(&self, owner: &Owner, new_floor: AdmissionGeneration) -> impl std::future::Future<Output = ResultOf<usize>> + Send {
+        on_poll(move || lock(&self.state)?.retire_sessionless_generation(owner, new_floor))
+    }
+    #[rustfmt::skip]
+    fn retire_closed_sessions(&self, owner: &Owner, new_floor: AdmissionGeneration) -> impl std::future::Future<Output = ResultOf<usize>> + Send {
+        on_poll(move || lock(&self.state)?.retire_closed_sessions(owner, new_floor))
+    }
+    #[rustfmt::skip]
+    fn retire_scope(&self, owner: &Owner, new_floor: AdmissionGeneration) -> impl std::future::Future<Output = ResultOf<usize>> + Send {
+        on_poll(move || lock(&self.state)?.retire_scope(owner, new_floor))
+    }
     fn belongs_to_session(
         &self,
         owner: &Owner,
@@ -187,6 +203,7 @@ impl Store for Memory {
                 session: request.session().cloned(),
                 key: request.key().clone(),
                 fingerprint: request.fingerprint().clone(),
+                generation: request.generation(),
                 value: Snapshot::admitted(),
                 retention: request.retention().cloned(),
                 output,

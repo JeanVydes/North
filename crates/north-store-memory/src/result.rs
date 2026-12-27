@@ -199,7 +199,11 @@ impl Tables {
 }
 
 impl Slot {
-    fn reclaim_elapsed(&mut self, policy: &RetentionPolicy, now: Instant) -> ResultOf<()> {
+    pub(super) fn reclaim_elapsed(
+        &mut self,
+        policy: &RetentionPolicy,
+        now: Instant,
+    ) -> ResultOf<()> {
         if let Self::Ready { settled, .. } = self {
             let elapsed = now
                 .checked_duration_since(*settled)

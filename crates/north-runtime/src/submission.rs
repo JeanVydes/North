@@ -1,6 +1,9 @@
 //! Scoped execution submission identity and retention policy.
 
-use crate::{ExecutionId, Fingerprint, InvalidInput, RequestKey, RetentionPolicy, SessionId};
+use crate::{
+    AdmissionGeneration, ExecutionId, Fingerprint, InvalidInput, RequestKey, RetentionPolicy,
+    SessionId,
+};
 
 /// Commits to the exact input and validated binding; its prompt stays with the sole dispatcher.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -10,6 +13,7 @@ pub struct Submission {
     fingerprint: Fingerprint,
     execution: ExecutionId,
     retention: Option<RetentionPolicy>,
+    generation: AdmissionGeneration,
 }
 
 impl Submission {
@@ -27,7 +31,21 @@ impl Submission {
             fingerprint,
             execution,
             retention: None,
+            generation: AdmissionGeneration::INITIAL,
         }
+    }
+
+    /// Monotonic admission generation bound to this submission.
+    #[must_use]
+    pub const fn generation(&self) -> AdmissionGeneration {
+        self.generation
+    }
+
+    /// Assigns the admission generation epoch for this submission.
+    #[must_use]
+    pub const fn with_generation(mut self, generation: AdmissionGeneration) -> Self {
+        self.generation = generation;
+        self
     }
 
     /// Result policy included in authoritative receipt equality, when present.

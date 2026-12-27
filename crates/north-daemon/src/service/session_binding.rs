@@ -32,6 +32,9 @@ impl<S: Store + Send + Sync + 'static> SessionBinding for SessionBindingService<
                 north_runtime::supervisor::SupervisionError::Unsupported => {
                     RuntimeError::Unsupported
                 }
+                north_runtime::supervisor::SupervisionError::Retired => RuntimeError::Conflict {
+                    reason: "admission generation retired".to_owned(),
+                },
                 _ => RuntimeError::Failed {
                     message: "session lookup failed".to_owned(),
                     retryable: false,
