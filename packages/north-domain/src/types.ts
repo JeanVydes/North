@@ -21,7 +21,7 @@ export type NorthResource =
 export type NorthResourceKind = "agent" | "message";
 
 export interface ExtensionResourceRef {
-  readonly name: string;
+  readonly kind: string;
   readonly id: string;
 }
 
@@ -63,12 +63,24 @@ export type NorthWasmErrorKind =
   | "domain_mismatch"
   | "negotiation";
 
+const VALID_ERROR_KINDS: ReadonlySet<string> = new Set<NorthWasmErrorKind>([
+  "configuration",
+  "transport",
+  "deadline",
+  "capacity",
+  "protocol",
+  "interrupted",
+  "closed",
+  "domain_mismatch",
+  "negotiation",
+]);
+
 export class NorthWasmError extends Error {
   readonly kind: NorthWasmErrorKind;
 
   constructor(kind: NorthWasmErrorKind, message: string, cause?: unknown) {
     super(message, cause === undefined ? undefined : { cause });
-    this.name = "RaepClientError";
+    this.name = "NorthWasmError";
     this.kind = kind;
   }
 }
@@ -80,7 +92,11 @@ export function parseWasmError(error: unknown): NorthWasmError {
   const raw = typeof error === "string" ? error : error instanceof Error ? error.message : "";
   try {
     const parsed = JSON.parse(raw) as { kind?: unknown; message?: unknown };
-    if (typeof parsed.kind === "string" && typeof parsed.message === "string") {
+    if (
+      typeof parsed.kind === "string" &&
+      VALID_ERROR_KINDS.has(parsed.kind) &&
+      typeof parsed.message === "string"
+    ) {
       return new NorthWasmError(parsed.kind as NorthWasmErrorKind, parsed.message, error);
     }
   } catch {
