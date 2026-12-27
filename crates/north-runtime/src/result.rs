@@ -23,6 +23,18 @@ impl ResultContract {
         identity::identity(&name)?;
         Ok(Self { name, version })
     }
+
+    /// Returns the bounded encoding name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the version of this encoding contract.
+    #[must_use]
+    pub const fn version(&self) -> NonZeroU32 {
+        self.version
+    }
 }
 
 impl fmt::Debug for ResultContract {
@@ -113,6 +125,27 @@ impl EncodedResult {
             contract: policy.contract,
             storage,
             used,
+        })
+    }
+
+    /// Rehydrates an owned encoded result keeping its original reserved backing size.
+    #[must_use]
+    pub fn from_persisted(
+        contract: ResultContract,
+        bytes: &[u8],
+        reservation: usize,
+    ) -> Option<Self> {
+        if bytes.len() > reservation {
+            return None;
+        }
+        let mut storage = Vec::new();
+        storage.try_reserve_exact(reservation).ok()?;
+        storage.resize(reservation, 0);
+        storage.get_mut(..bytes.len())?.copy_from_slice(bytes);
+        Some(Self {
+            contract,
+            storage: storage.into_boxed_slice(),
+            used: bytes.len(),
         })
     }
 

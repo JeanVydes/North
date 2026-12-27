@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{config::Instance, provider::ProviderError};
 use crate::{
     config::RuntimeSettings,
-    wire::{self, Host, Observations, OperationGate},
+    wire::{self, OperationGate},
 };
 use norte::Model;
 use north_operation_api::{OperationRegistry, ScopeCheck};
@@ -122,16 +122,16 @@ struct LoadedInstance {
         std::collections::BTreeSet<north_selection::BindingAlias>,
     >,
     retention: crate::retention::RetentionLimits,
-    #[cfg(feature = "stock-sqlite")]
-    database: Option<PathBuf>,
+    storage: crate::config::ResolvedStorage,
+    generation: Option<north_runtime::supervisor::GenerationPolicy>,
 }
 
 async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::error::Error>> {
     let Instance {
         runtime,
         protocol,
-        #[cfg(feature = "stock-sqlite")]
-        database,
+        storage,
+        generation,
         provider,
         text,
         agents_directory,
@@ -173,8 +173,8 @@ async fn load_instance(path: PathBuf) -> Result<LoadedInstance, Box<dyn std::err
         default: inference_default,
         grants: extension_grants,
         retention,
-        #[cfg(feature = "stock-sqlite")]
-        database,
+        storage,
+        generation,
     })
 }
 
@@ -195,51 +195,51 @@ where
         default,
         grants,
         retention,
-        #[cfg(feature = "stock-sqlite")]
-        database,
+        storage,
+        generation,
     } = loaded;
-    #[cfg(feature = "stock-sqlite")]
-    if let Some(database) = database {
-        north_store_sql::sqlite_open::run(database, move |store| {
+    let input = ComposedInput {
+        text,
+        agents,
+        bindings,
+        default,
+        grants,
+        retention,
+        extensions,
+        cookie_sessions: None,
+        generation,
+        durable_journal: None,
+    };
+    match storage {
+        #[cfg(feature = "stock-sqlite")]
+        crate::config::ResolvedStorage::Sqlite(database) => {
+            north_store_sql::sqlite_open::run(database, move |store| {
+                serve_bound(runtime, protocol, store, input, shutdown, |_| {
+                    Ok(stock_operations())
+                })
+            })
+            .await??;
+        }
+        crate::config::ResolvedStorage::PersistentMemory(dir) => {
+            let limits = retention.result_limits()?;
+            let store = north_store_memory::PersistentMemory::open(&dir, Some(limits))?;
+            serve_bound(runtime, protocol, store, input, shutdown, |_| {
+                Ok(stock_operations())
+            })
+            .await?;
+        }
+        crate::config::ResolvedStorage::Memory => {
             serve_bound(
                 runtime,
                 protocol,
-                store,
-                ComposedInput {
-                    text,
-                    agents,
-                    bindings,
-                    default,
-                    grants,
-                    retention,
-                    extensions,
-                    cookie_sessions: None,
-                },
+                retention.memory()?,
+                input,
                 shutdown,
                 |_| Ok(stock_operations()),
             )
-        })
-        .await??;
-        return Ok(());
+            .await?;
+        }
     }
-    serve_bound(
-        runtime,
-        protocol,
-        retention.memory()?,
-        ComposedInput {
-            text,
-            agents,
-            bindings,
-            default,
-            grants,
-            retention,
-            extensions,
-            cookie_sessions: None,
-        },
-        shutdown,
-        |_| Ok(stock_operations()),
-    )
-    .await?;
     Ok(())
 }
 

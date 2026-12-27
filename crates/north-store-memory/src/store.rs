@@ -6,7 +6,7 @@ use north_runtime::{
     RequestKey, Revision, SessionId, SessionKind, Snapshot, State, Store, StoreError, Submission,
 };
 
-use super::{MAX_EXECUTIONS, Memory, Record, ResultOf, lock};
+use super::{Memory, ResultOf, lock};
 
 fn on_poll<T, F>(operation: F) -> impl std::future::Future<Output = ResultOf<T>> + Send
 where
@@ -25,6 +25,18 @@ where
 
 impl Store for Memory {
     type Error = Infallible;
+
+    fn supports_generations(&self) -> bool {
+        true
+    }
+
+    fn generation_watermarks(
+        &self,
+        owner: &Owner,
+    ) -> impl std::future::Future<Output = ResultOf<Option<north_runtime::GenerationWatermarks>>> + Send
+    {
+        on_poll(move || Ok(Some(lock(&self.state)?.generation_watermarks(owner))))
+    }
 
     fn check_result_support(&self) -> ResultOf<()> {
         lock(&self.state)?
@@ -99,32 +111,7 @@ impl Store for Memory {
         owner: &Owner,
         session: &SessionId,
     ) -> impl std::future::Future<Output = ResultOf<()>> + Send {
-        on_poll(move || {
-            let mut state = lock(&self.state)?;
-            if state.executions.iter().any(|e| {
-                &e.owner == owner
-                    && e.session.as_ref() == Some(session)
-                    && !matches!(e.value.state(), State::Terminal(_))
-            }) {
-                return Err(StoreError::Conflict);
-            }
-            let s = state
-                .sessions
-                .iter_mut()
-                .find(|s| &s.owner == owner && &s.id == session)
-                .ok_or(StoreError::Missing)?;
-            s.open = false;
-            for record in &mut state.executions {
-                if &record.owner == owner && record.session.as_ref() == Some(session) {
-                    record.output = super::result::Slot::Vacant;
-                }
-            }
-            // Session-scoped tombstones become unreachable after close (receipt gates on open session).
-            state
-                .tombstones
-                .retain(|t| !(&t.owner == owner && t.session.as_ref() == Some(session)));
-            Ok(())
-        })
+        on_poll(move || lock(&self.state)?.close_session(owner, session))
     }
     #[rustfmt::skip]
     fn retire_session_generation(&self, owner: &Owner, session: &SessionId, new_floor: AdmissionGeneration) -> impl std::future::Future<Output = ResultOf<usize>> + Send {
@@ -148,14 +135,7 @@ impl Store for Memory {
         id: &ExecutionId,
         session: &SessionId,
     ) -> impl std::future::Future<Output = ResultOf<bool>> + Send {
-        on_poll(move || {
-            let state = lock(&self.state)?;
-            Ok(state.contains(owner, session)
-                && state.executions.iter().any(|record| {
-                    (&record.owner, &record.id, record.session.as_ref())
-                        == (owner, id, Some(session))
-                }))
-        })
+        on_poll(move || Ok(lock(&self.state)?.belongs_to_session_of(owner, id, session)))
     }
     fn receipt(
         &self,
@@ -169,50 +149,7 @@ impl Store for Memory {
         owner: &Owner,
         request: &Submission,
     ) -> impl std::future::Future<Output = ResultOf<Admission>> + Send {
-        on_poll(move || {
-            let mut state = lock(&self.state)?;
-            if let Some(id) = state.receipt(owner, request)? {
-                return Ok(Admission::Replay(id));
-            }
-            if state
-                .executions
-                .iter()
-                .any(|e| &e.owner == owner && &e.id == request.execution())
-            {
-                return Err(StoreError::Conflict);
-            }
-            // Reclaim eligible payloads even when the independent receipt table
-            // is full. An unsuccessful admission never inserts a reservation.
-            let output = state.reserve_result(owner, request.retention())?;
-            if state.executions.len() >= MAX_EXECUTIONS && !state.reclaim_closed_terminal() {
-                return Err(StoreError::Limit);
-            }
-            let mut events = Vec::new();
-            if request.retention().is_some() {
-                // A retained behavior emits at most Start and Terminal. A late
-                // allocation failure must not lose a known result after its effect.
-                events.try_reserve_exact(2).map_err(|_| StoreError::Limit)?;
-            }
-            state
-                .executions
-                .try_reserve(1)
-                .map_err(|_| StoreError::Limit)?;
-            state.executions.push(Record {
-                owner: owner.clone(),
-                id: request.execution().clone(),
-                session: request.session().cloned(),
-                key: request.key().clone(),
-                fingerprint: request.fingerprint().clone(),
-                generation: request.generation(),
-                value: Snapshot::admitted(),
-                retention: request.retention().cloned(),
-                output,
-                events,
-                native_bytes: 0,
-                native_count: 0,
-            });
-            Ok(Admission::Fresh(request.execution().clone()))
-        })
+        on_poll(move || lock(&self.state)?.admit_record(owner, request))
     }
     fn snapshot(
         &self,
@@ -258,42 +195,13 @@ impl Store for Memory {
         id: &ExecutionId,
         after: Cursor,
     ) -> impl std::future::Future<Output = ResultOf<Option<(Cursor, Observation)>>> + Send {
-        on_poll(move || {
-            self.read(owner, id, |e| {
-                if after > e.value.cursor() {
-                    return Err(StoreError::Conflict);
-                }
-                if after == e.value.cursor() {
-                    return Ok(None);
-                }
-                // Memory retains every observation, starting at cursor one.
-                let index = usize::try_from(after.get()).map_err(|_| StoreError::Corrupt)?;
-                let event = e.events.get(index).ok_or(StoreError::Corrupt)?;
-                if event.0.get().checked_sub(1) != Some(after.get()) {
-                    return Err(StoreError::Corrupt);
-                }
-                Ok(Some(event.clone()))
-            })
-        })
+        on_poll(move || lock(&self.state)?.next_observation(owner, id, after))
     }
     fn pending(
         &self,
         owner: &Owner,
         bound: NonZeroUsize,
     ) -> impl std::future::Future<Output = ResultOf<Vec<(ExecutionId, Snapshot)>>> + Send {
-        on_poll(move || {
-            let mut pending = Vec::new();
-            for e in lock(&self.state)?
-                .executions
-                .iter()
-                .filter(|e| &e.owner == owner && !matches!(e.value.state(), State::Terminal(_)))
-            {
-                if pending.len() >= bound.get() {
-                    return Err(StoreError::Limit);
-                }
-                pending.push((e.id.clone(), e.value.clone()));
-            }
-            Ok(pending)
-        })
+        on_poll(move || lock(&self.state)?.pending_records(owner, bound))
     }
 }

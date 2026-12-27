@@ -33,6 +33,18 @@ fn storage_is_optional_and_has_strict_variants() -> Result<(), ConfigError> {
         StorageSettings::Sqlite { path }
             if path == Path::new("/example/db") && validate_absolute_path(&path).is_ok()
     ));
+    let persistent = format!(
+        "{MINIMAL}\n[storage]\nbackend = \"persistent-memory\"\npath = \"/example/mem\"\n[generation]\nmax_admissions_per_session_generation = 4\nmax_closed_sessions_per_generation = 2\n"
+    );
+    let parsed = read_settings(persistent.as_bytes())?;
+    assert!(matches!(
+        parsed.storage,
+        StorageSettings::PersistentMemory { path }
+            if path == Path::new("/example/mem") && validate_absolute_path(&path).is_ok()
+    ));
+    let policy = parsed.generation.ok_or(ConfigError::Format)?.to_policy();
+    assert_eq!(policy.max_admissions_per_session_generation.get(), 4);
+    assert_eq!(policy.max_closed_sessions_per_generation.get(), 2);
     Ok(())
 }
 

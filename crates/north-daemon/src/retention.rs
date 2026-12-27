@@ -70,20 +70,27 @@ impl RetentionLimits {
         self.max_ttl_millis.get()
     }
 
+    /// Converts these retention settings into store-level [`ResultLimits`].
+    ///
+    /// # Errors
+    /// Returns [`StoreError::Limit`] for an invalid budget relationship.
+    pub(crate) fn result_limits(&self) -> Result<ResultLimits, StoreError<Infallible>> {
+        if !self.valid() {
+            return Err(StoreError::Limit);
+        }
+        ResultLimits::new(
+            self.owner_bytes,
+            self.total_bytes,
+            self.owner_results,
+            self.total_results,
+        )
+    }
+
     /// Builds the Memory store with these explicit retained-result budgets.
     ///
     /// # Errors
     /// Returns [`StoreError::Limit`] for an invalid budget relationship.
     pub(crate) fn memory(&self) -> Result<Memory, StoreError<Infallible>> {
-        if !self.valid() {
-            return Err(StoreError::Limit);
-        }
-        let limits = ResultLimits::new(
-            self.owner_bytes,
-            self.total_bytes,
-            self.owner_results,
-            self.total_results,
-        )?;
-        Ok(Memory::with_result_budgets(limits))
+        Ok(Memory::with_result_budgets(self.result_limits()?))
     }
 }

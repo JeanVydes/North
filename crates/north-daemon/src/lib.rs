@@ -2,6 +2,7 @@
 #![cfg(target_os = "linux")]
 
 mod config;
+mod generation;
 mod inference;
 mod provider;
 mod retention;

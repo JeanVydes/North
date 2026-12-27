@@ -2,7 +2,24 @@
 
 use std::num::NonZeroUsize;
 
-use crate::{Change, ExecutionId, Owner, Store};
+use crate::{AdmissionGeneration, Change, ExecutionId, Owner, SessionId, Store};
+
+/// Persisted monotonic generation watermarks hydrated by the host coordinator.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GenerationWatermarks {
+    /// Lowest unretired generation accepted across the entire owner scope.
+    pub scope_floor: AdmissionGeneration,
+    /// Lowest unretired generation accepted for closed or newly created sessions.
+    pub closed_floor: AdmissionGeneration,
+    /// Lowest unretired generation accepted for sessionless admissions.
+    pub sessionless_floor: AdmissionGeneration,
+    /// Highest recorded creation generation among sessions of this owner.
+    pub highest_session_generation: AdmissionGeneration,
+    /// Highest recorded generation among sessionless records of this owner.
+    pub highest_sessionless_generation: AdmissionGeneration,
+    /// Open sessions with their `(id, generation_floor, highest_generation)`.
+    pub sessions: Vec<(SessionId, AdmissionGeneration, AdmissionGeneration)>,
+}
 
 /// Atomic receipt. Neither case alone permits external I/O.
 #[must_use]

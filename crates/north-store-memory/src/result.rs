@@ -1,10 +1,14 @@
 //! Byte reservations and local result ownership, under the authoritative tables lock.
+pub(super) use super::result_slot::{Slot, unix_now_ms};
 use super::{Memory, ResultOf, Tables, lock};
 use north_runtime::{
     Change, EncodedResult, ExecutionId, Outcome, Owner, RetentionPolicy, Revision, Snapshot, State,
     StoreError,
 };
-use std::{num::NonZeroUsize, time::Instant};
+use std::{
+    num::NonZeroUsize,
+    time::{Duration, Instant},
+};
 
 #[cfg(test)]
 #[path = "../tests/private/result.rs"]
@@ -44,16 +48,6 @@ impl ResultLimits {
             total_results,
         })
     }
-}
-
-pub(super) enum Slot {
-    Vacant,
-    Reserved,
-    Ready {
-        settled: Instant,
-        body: EncodedResult,
-    },
-    Expired,
 }
 
 impl Memory {
@@ -99,10 +93,22 @@ impl Memory {
         body: &mut Option<EncodedResult>,
     ) -> ResultOf<Snapshot> {
         let mut state = lock(&self.state)?;
-        if state.result_limits.is_none() {
+        state.complete_result_record(owner, id, expected, body)
+    }
+}
+
+impl Tables {
+    pub(super) fn complete_result_record(
+        &mut self,
+        owner: &Owner,
+        id: &ExecutionId,
+        expected: Revision,
+        body: &mut Option<EncodedResult>,
+    ) -> ResultOf<Snapshot> {
+        if self.result_limits.is_none() {
             return Err(StoreError::Unsupported);
         }
-        let record = state
+        let record = self
             .executions
             .iter_mut()
             .find(|r| &r.owner == owner && &r.id == id)
@@ -125,24 +131,21 @@ impl Memory {
             .advance(Change::Settle(Outcome::Completed))
             .map_err(|_| StoreError::Conflict)?;
         let event = event.ok_or(StoreError::Corrupt)?;
-        // Fresh reserved Start and Terminal; native observations are not accepted
-        // on a retained behavior. No allocation or quota decision after its effect.
         if record.events.len() >= record.events.capacity() {
             return Err(StoreError::Corrupt);
         }
-        // No fallible operation after transfer; terminal, cursor and body share the CAS.
         let body = body.take().ok_or(StoreError::Conflict)?;
         record.output = Slot::Ready {
             settled: Instant::now(),
+            elapsed_offset: Duration::ZERO,
+            settled_unix_ms: unix_now_ms(),
             body,
         };
         record.events.push((next.cursor(), event));
         record.value = next.clone();
         Ok(next)
     }
-}
 
-impl Tables {
     pub(super) fn reserve_result(
         &mut self,
         owner: &Owner,
@@ -195,24 +198,6 @@ impl Tables {
             return Err(StoreError::Limit);
         }
         Ok(Slot::Reserved)
-    }
-}
-
-impl Slot {
-    pub(super) fn reclaim_elapsed(
-        &mut self,
-        policy: &RetentionPolicy,
-        now: Instant,
-    ) -> ResultOf<()> {
-        if let Self::Ready { settled, .. } = self {
-            let elapsed = now
-                .checked_duration_since(*settled)
-                .ok_or(StoreError::Corrupt)?;
-            if elapsed >= policy.lifetime().duration() {
-                *self = Self::Expired;
-            }
-        }
-        Ok(())
     }
 }
 

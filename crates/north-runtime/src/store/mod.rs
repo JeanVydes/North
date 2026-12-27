@@ -2,7 +2,7 @@
 
 mod types;
 
-pub use types::{Admission, StoreError, Stored, recover};
+pub use types::{Admission, GenerationWatermarks, StoreError, Stored, recover};
 
 use std::{error::Error, future::Future, num::NonZeroUsize};
 
@@ -23,16 +23,31 @@ pub trait Store {
     /// Typed operational cause, never a formatted substitute.
     type Error: Error + Send + Sync + 'static;
 
-    /// Check support for replay, reservation before Fresh and atomic settlement, not read authority.
+    /// Returns whether this store enforces monotonic admission generations.
+    fn supports_generations(&self) -> bool {
+        false
+    }
+
+    /// Reads persisted generation watermarks for `owner` during coordinator startup.
     ///
     /// # Errors
-    /// Defaults to [`StoreError::Unsupported`]; an override must propagate failures checking support.
+    /// Defaults to `Ok(None)` for stores without generation support.
+    fn generation_watermarks(
+        &self,
+        _owner: &Owner,
+    ) -> impl Future<Output = Stored<Option<GenerationWatermarks>, Self::Error>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Check support for replay, reservation before Fresh and atomic settlement.
+    ///
+    /// # Errors
+    /// Defaults to [`StoreError::Unsupported`].
     fn check_result_support(&self) -> Stored<(), Self::Error> {
         Err(StoreError::Unsupported)
     }
 
-    /// Read only under a live grant for the exact scope, checking expiry at disclosure.
-    /// This cannot authorize admission/cancellation or recall an already delivered copy.
+    /// Read under a live grant for the exact scope, checking expiry at disclosure.
     fn read_retained(
         &self,
         _scope: &crate::ResultReadScope,
@@ -52,12 +67,10 @@ pub trait Store {
         session: &SessionId,
     ) -> impl Future<Output = Stored<SessionId, Self::Error>> + Send;
 
-    /// Create a session bound to an explicit admission generation or replay its exact receipt.
+    /// Create a session bound to an explicit admission generation or replay its receipt.
     ///
     /// # Errors
-    /// Defaults to [`StoreError::Unsupported`]. Overrides reject retired generations
-    /// with [`StoreError::Retired`] and conflicting receipts or duplicate IDs with
-    /// [`StoreError::Conflict`].
+    /// Defaults to [`StoreError::Unsupported`].
     fn create_in_generation(
         &self,
         _owner: &Owner,
@@ -72,8 +85,7 @@ pub trait Store {
     /// Create a session and record agent metadata as one coherent transition.
     ///
     /// # Errors
-    /// Returns [`StoreError::Unsupported`] by default. Implementations that
-    /// support agent sessions must override this method atomically.
+    /// Defaults to [`StoreError::Unsupported`].
     fn create_with_agent(
         &self,
         _owner: &Owner,
@@ -85,7 +97,7 @@ pub trait Store {
         std::future::ready(Err(StoreError::Unsupported))
     }
 
-    /// Create a session with agent metadata bound to an explicit admission generation.
+    /// Create a session with agent metadata bound to an explicit generation.
     ///
     /// # Errors
     /// Defaults to [`StoreError::Unsupported`].
@@ -112,9 +124,6 @@ pub trait Store {
     ) -> impl Future<Output = Stored<bool, Self::Error>> + Send;
 
     /// Returns the recorded kind of an open owned session.
-    ///
-    /// # Errors
-    /// Reports storage unavailability or corruption, not false absence.
     fn session_kind(
         &self,
         _owner: &Owner,
@@ -124,9 +133,6 @@ pub trait Store {
     }
 
     /// Returns the concrete agent id bound to an open owned agent session.
-    ///
-    /// # Errors
-    /// Reports storage unavailability or corruption, not false absence.
     fn session_agent(
         &self,
         _owner: &Owner,
@@ -136,9 +142,6 @@ pub trait Store {
     }
 
     /// Records concrete agent metadata for an open owned agent session.
-    ///
-    /// # Errors
-    /// Returns [`StoreError::Unsupported`] by default.
     fn record_session_agent(
         &self,
         _owner: &Owner,
@@ -159,10 +162,6 @@ pub trait Store {
     ) -> impl Future<Output = Stored<(), Self::Error>> + Send;
 
     /// Retire terminal records and tombstones below `new_floor` for one session.
-    ///
-    /// # Errors
-    /// Defaults to [`StoreError::Unsupported`]. Fails with [`StoreError::Conflict`]
-    /// on floor regression or while non-terminal/live retained work remains below `new_floor`.
     fn retire_session_generation(
         &self,
         _owner: &Owner,
@@ -172,10 +171,7 @@ pub trait Store {
         std::future::ready(Err(StoreError::Unsupported))
     }
 
-    /// Retire sessionless terminal records and tombstones below `new_floor` for `owner`.
-    ///
-    /// # Errors
-    /// Defaults to [`StoreError::Unsupported`].
+    /// Retire sessionless terminal records and tombstones below `new_floor`.
     fn retire_sessionless_generation(
         &self,
         _owner: &Owner,
@@ -185,9 +181,6 @@ pub trait Store {
     }
 
     /// Retire closed sessions and their terminal evidence strictly below `new_floor`.
-    ///
-    /// # Errors
-    /// Defaults to [`StoreError::Unsupported`].
     fn retire_closed_sessions(
         &self,
         _owner: &Owner,
@@ -197,9 +190,6 @@ pub trait Store {
     }
 
     /// Retire all sessions, terminal records, and tombstones of `owner` below `new_floor`.
-    ///
-    /// # Errors
-    /// Defaults to [`StoreError::Unsupported`].
     fn retire_scope(
         &self,
         _owner: &Owner,
@@ -209,9 +199,6 @@ pub trait Store {
     }
 
     /// Verify the exact owner, open session and execution association.
-    ///
-    /// # Errors
-    /// Reports any inability to verify the relationship.
     fn belongs_to_session(
         &self,
         owner: &Owner,
@@ -220,10 +207,6 @@ pub trait Store {
     ) -> impl Future<Output = Stored<bool, Self::Error>> + Send;
 
     /// Look up a prior admission without reserving an ID or consuming capacity.
-    ///
-    /// # Errors
-    /// Missing for foreign or closed sessions, retired for retired generations,
-    /// conflict if the scoped key already commits to another fingerprint.
     fn receipt(
         &self,
         owner: &Owner,
@@ -231,10 +214,6 @@ pub trait Store {
     ) -> impl Future<Output = Stored<Option<ExecutionId>, Self::Error>> + Send;
 
     /// Establish exactly one initial state and receipt for this request.
-    ///
-    /// # Errors
-    /// Invisible or closed sessions yield missing. Retired generations yield retired.
-    /// A changed fingerprint or reused candidate execution ID yields conflict.
     fn admit(
         &self,
         owner: &Owner,
@@ -242,20 +221,13 @@ pub trait Store {
     ) -> impl Future<Output = Stored<Admission, Self::Error>> + Send;
 
     /// Read a single coherent snapshot.
-    ///
-    /// # Errors
-    /// Missing for unknown or foreign work; corruption for invalid states.
     fn snapshot(
         &self,
         owner: &Owner,
         execution: &ExecutionId,
     ) -> impl Future<Output = Stored<Snapshot, Self::Error>> + Send;
 
-    /// Check scope and expected revision, apply [`Snapshot::advance`], and
-    /// commit state and observation atomically before returning success.
-    ///
-    /// # Errors
-    /// Reject stale or illegal changes; never dispatch on backend error.
+    /// Check scope and expected revision, apply [`Snapshot::advance`], and commit atomically.
     fn change(
         &self,
         owner: &Owner,
@@ -265,10 +237,6 @@ pub trait Store {
     ) -> impl Future<Output = Stored<Snapshot, Self::Error>> + Send;
 
     /// Atomically request cancellation against the current scoped state.
-    ///
-    /// # Errors
-    /// Missing for unknown or foreign work; propagate storage, ownership,
-    /// counter exhaustion, and ambiguous commitment failures.
     fn request_cancel(
         &self,
         owner: &Owner,
@@ -276,9 +244,6 @@ pub trait Store {
     ) -> impl Future<Output = Stored<Snapshot, Self::Error>> + Send;
 
     /// Read one consecutive committed observation after a host cursor.
-    ///
-    /// # Errors
-    /// Conflict for a cursor ahead of the snapshot; reject gaps as corruption.
     fn next(
         &self,
         owner: &Owner,
@@ -287,10 +252,6 @@ pub trait Store {
     ) -> impl Future<Output = Stored<Option<(Cursor, Observation)>, Self::Error>> + Send;
 
     /// Obtain the bounded non-terminal set at exclusive startup.
-    ///
-    /// # Errors
-    /// Fail with limit rather than returning a partial set; reject incoherent
-    /// records without mutating them or records of other owners.
     fn pending(
         &self,
         owner: &Owner,

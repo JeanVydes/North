@@ -6,7 +6,7 @@ use crate::{
 };
 
 /// Commits to the exact input and validated binding; its prompt stays with the sole dispatcher.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Submission {
     session: Option<SessionId>,
     key: RequestKey,
@@ -14,7 +14,21 @@ pub struct Submission {
     execution: ExecutionId,
     retention: Option<RetentionPolicy>,
     generation: AdmissionGeneration,
+    explicit_generation: bool,
 }
+
+impl PartialEq for Submission {
+    fn eq(&self, other: &Self) -> bool {
+        self.session == other.session
+            && self.key == other.key
+            && self.fingerprint == other.fingerprint
+            && self.execution == other.execution
+            && self.retention == other.retention
+            && self.generation == other.generation
+    }
+}
+
+impl Eq for Submission {}
 
 impl Submission {
     /// Associates an unused execution ID with the scoped request key.
@@ -32,6 +46,7 @@ impl Submission {
             execution,
             retention: None,
             generation: AdmissionGeneration::INITIAL,
+            explicit_generation: false,
         }
     }
 
@@ -41,10 +56,27 @@ impl Submission {
         self.generation
     }
 
+    /// Returns whether the caller explicitly pinned an admission generation.
+    #[must_use]
+    pub const fn has_explicit_generation(&self) -> bool {
+        self.explicit_generation
+    }
+
     /// Assigns the admission generation epoch for this submission.
     #[must_use]
     pub const fn with_generation(mut self, generation: AdmissionGeneration) -> Self {
         self.generation = generation;
+        self.explicit_generation = true;
+        self
+    }
+
+    pub(crate) const fn assign_generation(mut self, generation: AdmissionGeneration) -> Self {
+        self.generation = generation;
+        self
+    }
+
+    pub(crate) fn with_bound_fingerprint(mut self, fingerprint: Fingerprint) -> Self {
+        self.fingerprint = fingerprint;
         self
     }
 

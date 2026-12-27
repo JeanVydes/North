@@ -9,11 +9,14 @@ publish.workspace = true
 north-record-codec.workspace = true
 north-runtime.workspace = true
 norte-core.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 async-trait = "0.1"
 futures-util.workspace = true
-serde_json = { workspace = true, features = ["float_roundtrip"] }
 tokio.workspace = true
 tokio-util.workspace = true
 

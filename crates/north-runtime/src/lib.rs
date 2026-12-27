@@ -33,5 +33,5 @@ pub use norte_core::Usage;
 pub use result::{
     EncodedResult, ResultContract, ResultLifetime, ResultReadScope, RetainedStatus, RetentionPolicy,
 };
-pub use store::{Admission, Store, StoreError, Stored, recover};
+pub use store::{Admission, GenerationWatermarks, Store, StoreError, Stored, recover};
 pub use submission::Submission;

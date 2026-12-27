@@ -116,4 +116,17 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             .await
             .map_err(store_error)
     }
+
+    /// Reclaim all eligible sealed generations across open sessions, sessionless
+    /// admissions, and closed sessions when generation coordination is enabled.
+    ///
+    /// # Errors
+    /// Reports scope authorization or unexpected store failures.
+    pub async fn reclaim_eligible(&self, owner: &Owner) -> Supervised<(), S::Error> {
+        self.shared.authorize(owner)?;
+        match &self.shared.epoch {
+            Some(coordinator) => coordinator.reclaim_all(&self.shared.store, owner).await,
+            None => Ok(()),
+        }
+    }
 }

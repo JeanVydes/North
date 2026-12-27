@@ -1,9 +1,13 @@
 //! A bounded, volatile North storage adapter.
 mod codec;
+mod ops;
+mod persist;
 mod reclaim;
 mod result;
+mod result_slot;
 mod session;
 mod store;
+pub use persist::{Durability, PersistenceError, PersistentMemory};
 pub use result::ResultLimits;
 
 pub(crate) const MAX_SESSIONS: usize = 128;
@@ -41,6 +45,12 @@ impl Memory {
             state: Mutex::new(Tables::default()),
         }
     }
+
+    /// Declares this adapter's durability guarantee.
+    #[must_use]
+    pub const fn durability(&self) -> Durability {
+        Durability::Volatile
+    }
 }
 
 impl Default for Memory {
@@ -58,6 +68,7 @@ struct Tables {
     result_limits: Option<ResultLimits>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Session {
     pub(crate) owner: Owner,
     pub(crate) id: SessionId,
@@ -206,33 +217,8 @@ impl Memory {
         id: &ExecutionId,
         decide: impl FnOnce(&Snapshot) -> ResultOf<Option<Change<'a>>>,
     ) -> ResultOf<Snapshot> {
-        let mut state = lock(&self.state)?;
-        let e = state
-            .executions
-            .iter_mut()
-            .find(|e| &e.owner == owner && &e.id == id)
-            .ok_or(StoreError::Missing)?;
-        let Some(change) = decide(&e.value)? else {
-            return Ok(e.value.clone());
-        };
-        if matches!(
-            change,
-            Change::Observe(_) | Change::Settle(north_runtime::Outcome::Completed)
-        ) && e.retention.is_some()
-        {
-            return Err(StoreError::Conflict);
-        }
-        let (change, bytes, count) = codec::prepare(e, change)?;
-        let (next, event) = e.value.advance(change).map_err(|_| StoreError::Conflict)?;
-        if let Some(event) = event {
-            e.events.push((next.cursor(), event));
-        }
-        if matches!(next.state(), State::Terminal(_)) {
-            e.output = result::Slot::Vacant;
-        }
-        e.value = next.clone();
-        e.native_bytes = bytes;
-        e.native_count = count;
-        Ok(next)
+        lock(&self.state)?
+            .update_record(owner, id, decide)
+            .map(|(snapshot, _)| snapshot)
     }
 }

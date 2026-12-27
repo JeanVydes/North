@@ -15,4 +15,48 @@ pub(super) struct ComposedInput {
     pub(super) retention: crate::retention::RetentionLimits,
     pub(super) extensions: Option<super::ExtensionSetup>,
     pub(super) cookie_sessions: Option<raep_http::CookieSessionPolicy>,
+    pub(super) generation: Option<north_runtime::supervisor::GenerationPolicy>,
+    pub(super) durable_journal:
+        Option<std::sync::Arc<dyn raep_ports::DurableSessionJournal<north_domain::NorthDomain>>>,
+}
+
+type OperationsBundle = (
+    north_operation_api::OperationRegistry,
+    Box<dyn Fn(&north_operation_api::ScopeCheck) -> bool + Send + Sync>,
+);
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "groups existing wire::prepare arguments without changing visibility"
+)]
+pub(super) fn build_router<S: north_runtime::Store + Send + Sync + 'static>(
+    endpoint: (std::net::SocketAddr, String),
+    protocol: raep_server::ServerConfig,
+    owner: north_runtime::Owner,
+    supervisor: north_runtime::supervisor::Supervisor<S>,
+    host_deps: (
+        Option<crate::wire::TextServices>,
+        std::sync::Arc<dyn north_agents::AgentRegistry>,
+        std::sync::Arc<crate::wire::OperationGate>,
+    ),
+    operations: OperationsBundle,
+    cookie_sessions: Option<raep_http::CookieSessionPolicy>,
+    durable_journal: Option<
+        std::sync::Arc<dyn raep_ports::DurableSessionJournal<north_domain::NorthDomain>>,
+    >,
+) -> Result<axum::Router, super::DaemonError<S::Error>> {
+    let (text, agents, gate) = host_deps;
+    let observations =
+        crate::wire::Observations::new(owner.clone(), supervisor.observations(), gate.clone());
+    let host = crate::wire::Host::new(owner, supervisor, text, agents, gate)?;
+    crate::wire::prepare(
+        endpoint,
+        protocol,
+        host,
+        observations,
+        operations,
+        cookie_sessions,
+        durable_journal,
+    )
+    .map_err(super::DaemonError::from)
 }
