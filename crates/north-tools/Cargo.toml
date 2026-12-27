@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 async-trait.workspace = true
 north-extension-api.workspace = true
-norte-core.workspace = true
+norte-core = { workspace = true, features = ["runtime"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
@@ -20,7 +20,7 @@ uuid.workspace = true
 north-extension-api.workspace = true
 north-extension-host.workspace = true
 tempfile.workspace = true
-norte-core.workspace = true
+norte-core = { workspace = true, features = ["runtime"] }
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
