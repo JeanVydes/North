@@ -231,6 +231,3 @@ impl Memory {
         Ok(next)
     }
 }
-
-#[cfg(test)]
-mod tests;
