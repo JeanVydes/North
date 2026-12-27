@@ -30,7 +30,8 @@ fail-closed safety without adding background timers or changing SQL storage.
 - When `[storage] backend = "persistent-memory"` is configured, `northd` opens
   both `PersistentMemory` and `raep_memory::PersistentJournal<NorthDomain>`
   (defaulting to `<path>/raep-journal`, overridable via `journal_path`), pinned
-  to `JeanVydes/RAEP#22` (`18451e34387c8e4dea817b8c5bc0e2aa04363b6a`). Restarting
+  to `JeanVydes/RAEP#22` (`7cd44fcd61a0c5eef5947d3859ceac7e2beec274`, merged
+  to `RAEP main`). Restarting
   `northd` respects RAEP's default 5-second ownership lease fence before the new
   daemon instance acquires the next monotonic fencing token for previously
   active sessions.
@@ -127,7 +128,10 @@ All four reclamation methods validate before mutating any state:
   Submissions carrying `with_observation_ack()` (used by `Host::submit`) also
   pin their execution in both RAM and persisted storage until RAEP calls
   `ExecutionObservationPort::acknowledge(..., terminal = true)` after durable
-  journal append and delivery publication. On `StoreError::Conflict`,
+  journal append and delivery publication. RAEP persists a durable
+  `PendingObservationAck` outbox atomically alongside terminal journal entries,
+  retries transient failures, and flushes pending ACKs idempotently during
+  `ProtocolServer::resume_session` after restart. On `StoreError::Conflict`,
   reclamation steps down to older eligible floors so live retained results and
   unacknowledged observations remain protected while older terminal evidence
   retires.

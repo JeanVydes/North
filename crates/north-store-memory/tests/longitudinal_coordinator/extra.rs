@@ -180,3 +180,116 @@ async fn unsupported_store_rejects_explicit_generation_policy() -> TestResult {
     assert!(matches!(res, Err(SupervisionError::Unsupported)));
     Ok(())
 }
+
+struct SharedStore(Arc<Memory>);
+macro_rules! fwd {
+    ($($f:ident($($a:ident: $t:ty),*) -> $r:ty);* $(;)?) => {
+        $(async fn $f(&self, $($a: $t),*) -> Stored<$r, Infallible> { self.0.$f($($a),*).await })*
+    }
+}
+impl Store for SharedStore {
+    type Error = Infallible;
+    fn supports_generations(&self) -> bool {
+        true
+    }
+    fwd! {
+        create(o: &Owner, k: &RequestKey, f: &Fingerprint, s: &SessionId) -> SessionId;
+        create_in_generation(o: &Owner, k: &RequestKey, f: &Fingerprint, s: &SessionId, g: AdmissionGeneration) -> SessionId;
+        exists(o: &Owner, s: &SessionId) -> bool;
+        close(o: &Owner, s: &SessionId) -> ();
+        belongs_to_session(o: &Owner, e: &ExecutionId, s: &SessionId) -> bool;
+        receipt(o: &Owner, s: &Submission) -> Option<ExecutionId>;
+        admit(o: &Owner, s: &Submission) -> Admission;
+        snapshot(o: &Owner, e: &ExecutionId) -> Snapshot;
+        change(o: &Owner, e: &ExecutionId, r: Revision, c: Change<'_>) -> Snapshot;
+        request_cancel(o: &Owner, e: &ExecutionId) -> Snapshot;
+        next(o: &Owner, e: &ExecutionId, c: Cursor) -> Option<(Cursor, Observation)>;
+        pending(o: &Owner, b: NonZeroUsize) -> Vec<(ExecutionId, Snapshot)>;
+        retire_closed_sessions(o: &Owner, f: AdmissionGeneration) -> usize;
+        retire_session_generation(o: &Owner, s: &SessionId, f: AdmissionGeneration) -> usize;
+        retire_sessionless_generation(o: &Owner, f: AdmissionGeneration) -> usize;
+        generation_watermarks(o: &Owner) -> Option<north_runtime::GenerationWatermarks>;
+    }
+}
+
+#[tokio::test]
+async fn late_and_duplicate_session_closes_do_not_advance_later_generation() -> TestResult {
+    let owner = owner()?;
+    let store = Arc::new(Memory::new());
+    let probe = Arc::clone(&store);
+    let cap = NonZeroUsize::new(4).ok_or("cap")?;
+    let stop = CancellationToken::new();
+    let (sup, worker) = Supervisor::start_with_policy(
+        SharedStore(store),
+        &owner,
+        cap,
+        cap,
+        Some(fast_policy(4, 2)),
+        stop.clone(),
+    )
+    .await?;
+    let create = |k: &'static str, s: &'static str| {
+        let sup = &sup;
+        let owner = &owner;
+        async move {
+            let sid = SessionId::new(s)?;
+            let created = sup
+                .create(
+                    owner,
+                    &RequestKey::new(k)?,
+                    &Fingerprint::new("fp")?,
+                    &sid,
+                    None,
+                )
+                .await?;
+            Ok::<_, Box<dyn std::error::Error>>(created)
+        }
+    };
+    let gen_of = |sid: SessionId| {
+        let probe = Arc::clone(&probe);
+        let owner = owner.clone();
+        async move {
+            let wm = probe
+                .generation_watermarks(&owner)
+                .await?
+                .ok_or("missing watermarks")?;
+            let g = wm
+                .sessions
+                .iter()
+                .find(|s| s.id == sid)
+                .ok_or("missing session")?
+                .creation_generation
+                .get();
+            Ok::<_, Box<dyn std::error::Error>>((
+                g,
+                wm.closed_in_highest_session_generation,
+                wm.closed_floor.get(),
+            ))
+        }
+    };
+    let sid_a = create("ka", "sess-a").await?;
+    let sid_b = create("kb", "sess-b").await?;
+    let sid_c = create("kc", "sess-c").await?;
+    sup.close(&owner, &sid_a).await?;
+    // Duplicate close of a still-present closed session must not count twice (1/2, not 2/2).
+    sup.close(&owner, &sid_a).await?;
+    let sid_check = create("k0", "sess-0").await?;
+    assert_eq!(gen_of(sid_check.clone()).await?.0, 0);
+
+    // Second distinct close in gen 0 rotates to gen 1; late gen-0 closes must not count in gen 1.
+    sup.close(&owner, &sid_b).await?;
+    sup.close(&owner, &sid_c).await?;
+    sup.close(&owner, &sid_check).await?;
+
+    let sid_d = create("kd", "sess-d").await?;
+    let (gen_d, closed_in_1, _) = gen_of(sid_d.clone()).await?;
+    assert_eq!((gen_d, closed_in_1), (1, 0));
+    sup.close(&owner, &sid_d).await?;
+    let sid_e = create("ke", "sess-e").await?;
+    let (gen_e, _, floor) = gen_of(sid_e).await?;
+    assert_eq!(gen_e, 1);
+    assert!(floor >= 1);
+    stop.cancel();
+    worker.await??;
+    Ok(())
+}

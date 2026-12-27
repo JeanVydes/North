@@ -261,9 +261,18 @@ impl GenerationCoordinator {
 
     pub(crate) fn on_session_closed(&self, session: &SessionId) {
         if let Ok(mut state) = self.state.lock() {
+            let Some(closed_gen) = state.open_session_gens.remove(session) else {
+                return;
+            };
             state.open_session_keys.retain(|_, (id, _)| id != session);
-            state.open_session_gens.remove(session);
             state.sessions.remove(session);
+            if closed_gen != state.session_gen {
+                if closed_gen < state.session_gen && !state.sealed_closed.contains(&closed_gen) {
+                    state.sealed_closed.push(closed_gen);
+                    state.sealed_closed.sort();
+                }
+                return;
+            }
             state.closed_in_gen = state.closed_in_gen.saturating_add(1);
             if state.closed_in_gen >= self.policy.max_closed_sessions_per_generation.get()
                 && let Some(next) = state.session_gen.next()

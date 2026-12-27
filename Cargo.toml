@@ -27,14 +27,14 @@ semver = { version = "1", features = ["serde"] }
 norte = { git = "https://github.com/JeanVydes/Norte", rev = "95bfe9b5372b59f4d1dd6dadec898fbe987f56bd", version = "=0.1.0", default-features = false, features = ["openai"] }
 norte-core = { git = "https://github.com/JeanVydes/Norte", rev = "95bfe9b5372b59f4d1dd6dadec898fbe987f56bd", version = "=0.1.0", default-features = false }
 icr = { git = "https://github.com/JeanVydes/ICR", rev = "76ddc5d3b00b5104485d37567eaef8adf52c8ae5", version = "=0.1.0" }
-raep-client = { git = "https://github.com/JeanVydes/RAEP", rev = "18451e34387c8e4dea817b8c5bc0e2aa04363b6a", version = "=0.2.0" }
-raep-core = { git = "https://github.com/JeanVydes/RAEP", rev = "18451e34387c8e4dea817b8c5bc0e2aa04363b6a", version = "=0.2.0" }
-raep-http = { git = "https://github.com/JeanVydes/RAEP", rev = "18451e34387c8e4dea817b8c5bc0e2aa04363b6a", version = "=0.2.0" }
-raep-memory = { git = "https://github.com/JeanVydes/RAEP", rev = "18451e34387c8e4dea817b8c5bc0e2aa04363b6a", version = "=0.2.0" }
-raep-net = { git = "https://github.com/JeanVydes/RAEP", rev = "18451e34387c8e4dea817b8c5bc0e2aa04363b6a", version = "=0.2.0" }
-raep-ports = { git = "https://github.com/JeanVydes/RAEP", rev = "18451e34387c8e4dea817b8c5bc0e2aa04363b6a", version = "=0.2.0" }
-raep-server = { git = "https://github.com/JeanVydes/RAEP", rev = "18451e34387c8e4dea817b8c5bc0e2aa04363b6a", version = "=0.2.0" }
-raep-types = { git = "https://github.com/JeanVydes/RAEP", rev = "18451e34387c8e4dea817b8c5bc0e2aa04363b6a", version = "=0.2.0" }
+raep-client = { git = "https://github.com/JeanVydes/RAEP", rev = "7cd44fcd61a0c5eef5947d3859ceac7e2beec274", version = "=0.2.0" }
+raep-core = { git = "https://github.com/JeanVydes/RAEP", rev = "7cd44fcd61a0c5eef5947d3859ceac7e2beec274", version = "=0.2.0" }
+raep-http = { git = "https://github.com/JeanVydes/RAEP", rev = "7cd44fcd61a0c5eef5947d3859ceac7e2beec274", version = "=0.2.0" }
+raep-memory = { git = "https://github.com/JeanVydes/RAEP", rev = "7cd44fcd61a0c5eef5947d3859ceac7e2beec274", version = "=0.2.0" }
+raep-net = { git = "https://github.com/JeanVydes/RAEP", rev = "7cd44fcd61a0c5eef5947d3859ceac7e2beec274", version = "=0.2.0" }
+raep-ports = { git = "https://github.com/JeanVydes/RAEP", rev = "7cd44fcd61a0c5eef5947d3859ceac7e2beec274", version = "=0.2.0" }
+raep-server = { git = "https://github.com/JeanVydes/RAEP", rev = "7cd44fcd61a0c5eef5947d3859ceac7e2beec274", version = "=0.2.0" }
+raep-types = { git = "https://github.com/JeanVydes/RAEP", rev = "7cd44fcd61a0c5eef5947d3859ceac7e2beec274", version = "=0.2.0" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
