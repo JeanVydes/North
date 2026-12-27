@@ -111,9 +111,9 @@ dependencies = [
 
 [[package]]
 name = "async-trait"
-version = "0.1.92"
+version = "0.1.95"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+checksum = "1e479a42d1e9018dfd6bc42c7c719078ec5a9f697a53520cbdf076569af6fcf9"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -276,9 +276,9 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cc"
-version = "1.15.0"
+version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bcc41d6ea6a5a81790848dd0b869637a838ca83a3947105d9d9e415cb25f915"
+checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
 dependencies = [
  "find-msvc-tools",
  "shlex",
@@ -1036,7 +1036,7 @@ dependencies = [
 [[package]]
 name = "icr"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/ICR?rev=8813766b0c58c1afaf3d3a2aa8f2fb24be5538ad#8813766b0c58c1afaf3d3a2aa8f2fb24be5538ad"
+source = "git+https://github.com/JeanVydes/ICR?rev=76ddc5d3b00b5104485d37567eaef8adf52c8ae5#76ddc5d3b00b5104485d37567eaef8adf52c8ae5"
 dependencies = [
  "jiff",
  "norte",
@@ -1183,9 +1183,9 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 
 [[package]]
 name = "iso8601"
-version = "0.6.6"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ffd3254cf2b0fc53e38414bdba99719f3e269db8a6519731b68a3a90040c41b"
+checksum = "b82e63cb1bc0738a03ca786f308e60f9b98c5792a0451a4a68635535917aa621"
 dependencies = [
  "nom",
 ]
@@ -1261,12 +1261,13 @@ dependencies = [
 
 [[package]]
 name = "js-sys"
-version = "0.3.107"
+version = "0.3.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
+checksum = "33915f1f0a132c7128a9498205a2a52446ad796544e3e3b95dda059c48b7a849"
 dependencies = [
  "cfg-if",
  "futures-util",
+ "tokio",
  "wasm-bindgen",
 ]
 
@@ -1424,7 +1425,7 @@ dependencies = [
 [[package]]
 name = "norte"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=20b032abee7b0e3379cb7bf15791fa6028b439b4#20b032abee7b0e3379cb7bf15791fa6028b439b4"
+source = "git+https://github.com/JeanVydes/Norte?rev=95bfe9b5372b59f4d1dd6dadec898fbe987f56bd#95bfe9b5372b59f4d1dd6dadec898fbe987f56bd"
 dependencies = [
  "norte-core",
  "norte-http",
@@ -1436,7 +1437,7 @@ dependencies = [
 [[package]]
 name = "norte-core"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=20b032abee7b0e3379cb7bf15791fa6028b439b4#20b032abee7b0e3379cb7bf15791fa6028b439b4"
+source = "git+https://github.com/JeanVydes/Norte?rev=95bfe9b5372b59f4d1dd6dadec898fbe987f56bd#95bfe9b5372b59f4d1dd6dadec898fbe987f56bd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1460,7 +1461,7 @@ dependencies = [
 [[package]]
 name = "norte-http"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=20b032abee7b0e3379cb7bf15791fa6028b439b4#20b032abee7b0e3379cb7bf15791fa6028b439b4"
+source = "git+https://github.com/JeanVydes/Norte?rev=95bfe9b5372b59f4d1dd6dadec898fbe987f56bd#95bfe9b5372b59f4d1dd6dadec898fbe987f56bd"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1489,7 +1490,7 @@ dependencies = [
 [[package]]
 name = "norte-macros"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=20b032abee7b0e3379cb7bf15791fa6028b439b4#20b032abee7b0e3379cb7bf15791fa6028b439b4"
+source = "git+https://github.com/JeanVydes/Norte?rev=95bfe9b5372b59f4d1dd6dadec898fbe987f56bd#95bfe9b5372b59f4d1dd6dadec898fbe987f56bd"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -1498,7 +1499,7 @@ dependencies = [
 [[package]]
 name = "norte-openai"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=20b032abee7b0e3379cb7bf15791fa6028b439b4#20b032abee7b0e3379cb7bf15791fa6028b439b4"
+source = "git+https://github.com/JeanVydes/Norte?rev=95bfe9b5372b59f4d1dd6dadec898fbe987f56bd#95bfe9b5372b59f4d1dd6dadec898fbe987f56bd"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1513,7 +1514,7 @@ dependencies = [
 [[package]]
 name = "norte-otel"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=20b032abee7b0e3379cb7bf15791fa6028b439b4#20b032abee7b0e3379cb7bf15791fa6028b439b4"
+source = "git+https://github.com/JeanVydes/Norte?rev=95bfe9b5372b59f4d1dd6dadec898fbe987f56bd#95bfe9b5372b59f4d1dd6dadec898fbe987f56bd"
 dependencies = [
  "async-trait",
  "bytes",
@@ -1529,7 +1530,7 @@ dependencies = [
 [[package]]
 name = "norte-types"
 version = "0.1.0"
-source = "git+https://github.com/JeanVydes/Norte?rev=20b032abee7b0e3379cb7bf15791fa6028b439b4#20b032abee7b0e3379cb7bf15791fa6028b439b4"
+source = "git+https://github.com/JeanVydes/Norte?rev=95bfe9b5372b59f4d1dd6dadec898fbe987f56bd#95bfe9b5372b59f4d1dd6dadec898fbe987f56bd"
 dependencies = [
  "bytes",
  "futures-core",
@@ -1673,6 +1674,22 @@ dependencies = [
  "serde_json",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "north-domain-wasm"
+version = "0.1.0"
+dependencies = [
+ "futures-channel",
+ "futures-util",
+ "north-domain",
+ "raep-client",
+ "raep-types",
+ "raep-web",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -2072,9 +2089,9 @@ dependencies = [
 
 [[package]]
 name = "proc-macro2"
-version = "1.0.107"
+version = "1.0.112"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+checksum = "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263"
 dependencies = [
  "unicode-ident",
 ]
@@ -2159,17 +2176,18 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 [[package]]
 name = "raep-client"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=5586bf4738481c574746544c4ad02507ee0794dc#5586bf4738481c574746544c4ad02507ee0794dc"
+source = "git+https://github.com/JeanVydes/RAEP?rev=e465f121023047a83b54970cef5dfe6a4d163579#e465f121023047a83b54970cef5dfe6a4d163579"
 dependencies = [
  "raep-types",
  "serde_json",
  "thiserror",
+ "web-time",
 ]
 
 [[package]]
 name = "raep-core"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=5586bf4738481c574746544c4ad02507ee0794dc#5586bf4738481c574746544c4ad02507ee0794dc"
+source = "git+https://github.com/JeanVydes/RAEP?rev=e465f121023047a83b54970cef5dfe6a4d163579#e465f121023047a83b54970cef5dfe6a4d163579"
 dependencies = [
  "raep-types",
  "serde",
@@ -2179,7 +2197,7 @@ dependencies = [
 [[package]]
 name = "raep-http"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=5586bf4738481c574746544c4ad02507ee0794dc#5586bf4738481c574746544c4ad02507ee0794dc"
+source = "git+https://github.com/JeanVydes/RAEP?rev=e465f121023047a83b54970cef5dfe6a4d163579#e465f121023047a83b54970cef5dfe6a4d163579"
 dependencies = [
  "axum",
  "futures-util",
@@ -2188,13 +2206,15 @@ dependencies = [
  "raep-transport",
  "raep-types",
  "serde_json",
+ "sha2 0.10.9",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
 name = "raep-net"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=5586bf4738481c574746544c4ad02507ee0794dc#5586bf4738481c574746544c4ad02507ee0794dc"
+source = "git+https://github.com/JeanVydes/RAEP?rev=e465f121023047a83b54970cef5dfe6a4d163579#e465f121023047a83b54970cef5dfe6a4d163579"
 dependencies = [
  "bytes",
  "futures-util",
@@ -2211,7 +2231,7 @@ dependencies = [
 [[package]]
 name = "raep-ports"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=5586bf4738481c574746544c4ad02507ee0794dc#5586bf4738481c574746544c4ad02507ee0794dc"
+source = "git+https://github.com/JeanVydes/RAEP?rev=e465f121023047a83b54970cef5dfe6a4d163579#e465f121023047a83b54970cef5dfe6a4d163579"
 dependencies = [
  "raep-core",
  "raep-types",
@@ -2223,7 +2243,7 @@ dependencies = [
 [[package]]
 name = "raep-server"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=5586bf4738481c574746544c4ad02507ee0794dc#5586bf4738481c574746544c4ad02507ee0794dc"
+source = "git+https://github.com/JeanVydes/RAEP?rev=e465f121023047a83b54970cef5dfe6a4d163579#e465f121023047a83b54970cef5dfe6a4d163579"
 dependencies = [
  "jsonschema",
  "raep-core",
@@ -2242,7 +2262,7 @@ dependencies = [
 [[package]]
 name = "raep-transport"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=5586bf4738481c574746544c4ad02507ee0794dc#5586bf4738481c574746544c4ad02507ee0794dc"
+source = "git+https://github.com/JeanVydes/RAEP?rev=e465f121023047a83b54970cef5dfe6a4d163579#e465f121023047a83b54970cef5dfe6a4d163579"
 dependencies = [
  "raep-types",
  "serde_json",
@@ -2252,13 +2272,30 @@ dependencies = [
 [[package]]
 name = "raep-types"
 version = "0.2.0"
-source = "git+https://github.com/JeanVydes/RAEP?rev=5586bf4738481c574746544c4ad02507ee0794dc#5586bf4738481c574746544c4ad02507ee0794dc"
+source = "git+https://github.com/JeanVydes/RAEP?rev=e465f121023047a83b54970cef5dfe6a4d163579#e465f121023047a83b54970cef5dfe6a4d163579"
 dependencies = [
  "schemars",
  "serde",
  "serde_json",
  "thiserror",
  "uuid",
+]
+
+[[package]]
+name = "raep-web"
+version = "0.2.0"
+source = "git+https://github.com/JeanVydes/RAEP?rev=e465f121023047a83b54970cef5dfe6a4d163579#e465f121023047a83b54970cef5dfe6a4d163579"
+dependencies = [
+ "futures-channel",
+ "futures-util",
+ "js-sys",
+ "raep-client",
+ "raep-transport",
+ "raep-types",
+ "thiserror",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -3144,18 +3181,18 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.22"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b7327c14fbbaded77b23f1429185cf047428534ba6ca9f748e5cc2dcafc32ba"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
 dependencies = [
  "thiserror-impl",
 ]
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.22"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b986a5e7f7af45e778b1dfb9aa98546d812c3bb6b7250d58fefc5014e90b8e7b"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3571,9 +3608,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c"
+checksum = "18e5f814917065b8ddd19846d13f505774b4a5467eecb0bbe8d4b09212855868"
 dependencies = [
  "cfg-if",
  "rustversion",
@@ -3583,20 +3620,19 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-futures"
-version = "0.4.80"
+version = "0.4.81"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e14e0327cb5368ad60ccb22d04a9827a693c95a926d8d125e9fa39e0baec501"
+checksum = "251b574f4957d9436b8af2536b4a26570593b4d752187881b07d9e231d5e608c"
 dependencies = [
  "js-sys",
- "tokio",
  "wasm-bindgen",
 ]
 
 [[package]]
 name = "wasm-bindgen-macro"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9"
+checksum = "d872aa2e0562d356030319721e531a8ed7d9a5993665fdbec34164f39b91b1a8"
 dependencies = [
  "quote",
  "wasm-bindgen-macro-support",
@@ -3604,9 +3640,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro-support"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a"
+checksum = "7ee02243e690d838d8614750216a99a50c90d06273916bfe0fc863c708b95fe1"
 dependencies = [
  "bumpalo",
  "proc-macro2",
@@ -3617,9 +3653,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-shared"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
+checksum = "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4"
 dependencies = [
  "unicode-ident",
 ]
@@ -3639,9 +3675,9 @@ dependencies = [
 
 [[package]]
 name = "web-sys"
-version = "0.3.107"
+version = "0.3.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88"
+checksum = "9c9d4be7b2cd23cc3846041f92aad9858065ac34a8c384770c82e5f6a5a2f937"
 dependencies = [
  "js-sys",
  "wasm-bindgen",

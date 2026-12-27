@@ -102,7 +102,7 @@ publish = false
 [workspace.dependencies]
 north-extension-api = {{ git = "https://github.com/JeanVydes/North", rev = "{revision}", version = "=0.1.0" }}
 north-tools = {{ git = "https://github.com/JeanVydes/North", rev = "{revision}", version = "=0.1.0" }}
-norte-core = {{ git = "https://github.com/JeanVydes/Norte", rev = "20b032abee7b0e3379cb7bf15791fa6028b439b4", version = "=0.1.0", default-features = false }}
+norte-core = {{ git = "https://github.com/JeanVydes/Norte", rev = "95bfe9b5372b59f4d1dd6dadec898fbe987f56bd", version = "=0.1.0", default-features = false }}
 async-trait = "0.1"
 serde_json = "1"
 "#

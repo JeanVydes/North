@@ -1,0 +1,27 @@
+[package]
+name = "north-domain-wasm"
+description = "Thin wasm-bindgen instantiation of RAEP Client<NorthDomain, BrowserCarrier<NorthDomain>>"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+futures-channel = { version = "0.3", default-features = false, features = ["std", "sink"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+north-domain.workspace = true
+raep-client.workspace = true
+raep-types.workspace = true
+raep-web = { git = "https://github.com/JeanVydes/RAEP", rev = "e465f121023047a83b54970cef5dfe6a4d163579", version = "=0.2.0" }
+serde.workspace = true
+serde_json.workspace = true
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+[lints]
+workspace = true
