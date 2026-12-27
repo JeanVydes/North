@@ -11,6 +11,7 @@
 //! contracts stay independent of the backend that happens to serve them.
 
 pub mod commit;
+pub mod contract;
 pub mod error;
 pub mod evidence;
 pub mod history;

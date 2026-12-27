@@ -5,17 +5,17 @@ use super::support::{
     Check, OPS, attach_service, contract, exchange, invoke, invoke_raw, invoke_raw_with,
     invoke_with,
 };
-use north_conversations::{
-    ConversationId, ConversationStore, ConversationWriter, ItemId, MessageEvidence,
-    MessageProvenance, NewMessage, OperationId, Wait,
-};
-use north_conversations_contract::{
+use north_conversations::contract::{
     CreateConversationInput, DeleteConversationInput, DeleteConversationOutput,
     ForkConversationInput, ForkConversationOutput, GetConversationInput, GetConversationOutput,
     ListConversationsInput, ListConversationsOutput, MessageBoundaryWire, ReadConversationInput,
     ReadConversationOutput, RenameConversationInput, RenameConversationOutput,
     ResolveConversationInput, ResolveConversationOutput, RevertConversationInput,
     RevertConversationOutput,
+};
+use north_conversations::{
+    ConversationId, ConversationStore, ConversationWriter, ItemId, MessageEvidence,
+    MessageProvenance, NewMessage, OperationId, Wait,
 };
 use north_domain::{
     DiscoverRequest, Domain, InvocationId, Negotiate, NorthDomain, OperationDescriptor, Request,
@@ -55,7 +55,7 @@ pub(super) async fn exercise(
         "{names:?}"
     );
     let binding = attach_service(&mut client).await?;
-    let created: north_conversations_contract::CreateConversationOutput = invoke(
+    let created: north_conversations::contract::CreateConversationOutput = invoke(
         &mut client,
         &binding,
         &contract("north.conversations.create")?,
@@ -81,7 +81,7 @@ pub(super) async fn exercise(
     // conversation instead of creating another one; conflicting content under
     // the same invocation is rejected.
     let retry_invocation = InvocationId::generate();
-    let first_retry: north_conversations_contract::CreateConversationOutput = invoke_with(
+    let first_retry: north_conversations::contract::CreateConversationOutput = invoke_with(
         &mut client,
         &binding,
         &contract("north.conversations.create")?,
@@ -91,7 +91,7 @@ pub(super) async fn exercise(
         },
     )
     .await?;
-    let replayed: north_conversations_contract::CreateConversationOutput = invoke_with(
+    let replayed: north_conversations::contract::CreateConversationOutput = invoke_with(
         &mut client,
         &binding,
         &contract("north.conversations.create")?,

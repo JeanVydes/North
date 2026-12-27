@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ConversationReceiptWire, MessageBoundaryWire};
+use super::{ConversationReceiptWire, MessageBoundaryWire};
 
 /// Wire request for `north.conversations.rename`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -42,7 +42,7 @@ pub(super) fn bounded(request: &ModelRequest) -> Result<(), InferenceError> {
     }
     let mut schema_budget = MAX_TOOL_SCHEMA_BYTES;
     for tool in &request.tools {
-        if !json_within(&tool.parameters, &mut schema_budget, 0) {
+        if !json_within(&tool.parameters, &mut schema_budget) {
             return Err(InferenceError::InvalidRequest);
         }
     }
@@ -90,23 +90,67 @@ fn count_parts(
     Ok(())
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
 #[allow(
     clippy::disallowed_types,
     reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
 )]
-fn depth_exceeded_json(value: &serde_json::Value, depth: u8) -> bool {
-    if depth > 64 {
+enum JsonFrame<'a> {
+    Array(std::slice::Iter<'a, serde_json::Value>),
+    Object(serde_json::map::Values<'a>),
+}
+
+/// Iteratively checks JSON container nesting depth in `O(MAX_JSON_DEPTH)` memory.
+#[allow(
+    clippy::disallowed_types,
+    reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
+)]
+fn depth_exceeded_json(root: &serde_json::Value) -> bool {
+    let mut stack: Vec<JsonFrame<'_>> = Vec::new();
+    if !push_json_frame(root, &mut stack) {
         return true;
     }
-    match value {
-        serde_json::Value::Array(items) => items
-            .iter()
-            .any(|i| depth_exceeded_json(i, depth.saturating_add(1))),
-        serde_json::Value::Object(fields) => fields
-            .values()
-            .any(|i| depth_exceeded_json(i, depth.saturating_add(1))),
-        _ => false,
+    while let Some(frame) = stack.last_mut() {
+        let next = match frame {
+            JsonFrame::Array(iter) => iter.next(),
+            JsonFrame::Object(iter) => iter.next(),
+        };
+        match next {
+            Some(child) => {
+                if !push_json_frame(child, &mut stack) {
+                    return true;
+                }
+            }
+            None => {
+                let _ = stack.pop();
+            }
+        }
     }
+    false
+}
+
+#[allow(
+    clippy::disallowed_types,
+    reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
+)]
+fn push_json_frame<'a>(value: &'a serde_json::Value, stack: &mut Vec<JsonFrame<'a>>) -> bool {
+    match value {
+        serde_json::Value::Array(items) => {
+            if stack.len() >= MAX_JSON_DEPTH {
+                return false;
+            }
+            stack.push(JsonFrame::Array(items.iter()));
+        }
+        serde_json::Value::Object(fields) => {
+            if stack.len() >= MAX_JSON_DEPTH {
+                return false;
+            }
+            stack.push(JsonFrame::Object(fields.values()));
+        }
+        _ => {}
+    }
+    true
 }
 
 struct LimitedBudget<'a> {
@@ -136,8 +180,8 @@ impl std::io::Write for LimitedBudget<'_> {
     clippy::disallowed_types,
     reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
 )]
-fn json_within(value: &serde_json::Value, budget: &mut usize, depth: u8) -> bool {
-    if depth_exceeded_json(value, depth) {
+fn json_within(value: &serde_json::Value, budget: &mut usize) -> bool {
+    if depth_exceeded_json(value) {
         return false;
     }
     let mut out = LimitedBudget { remaining: budget };

@@ -2,11 +2,11 @@
 
 use super::convert::{entry_to_wire, item_from_wire, segment_from_wire};
 use super::{Store, blocking_failure, check_context, store_error, wait};
-use crate::{ConversationId, MessageRef};
-use north_conversations_contract::{
+use crate::contract::{
     RESOLVE_NAME, RESOLVE_VERSION, ResolveConversationInput, ResolveConversationOutput,
     resolve_input_schema, resolve_output_schema,
 };
+use crate::{ConversationId, MessageRef};
 use north_operation_api::{
     Idempotency, InvocationContext, InvocationOutcome, NorthDomain, OperationContractId,
     OperationDescriptor, OperationHandler, OperationSpec, ResourceRef, RuntimeFuture, SideEffect,

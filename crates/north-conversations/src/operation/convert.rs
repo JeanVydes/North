@@ -2,15 +2,15 @@
 //! stable remote contract. The canonical remote read returns full native
 //! Norte messages; only continuity tokens are withheld.
 
+use crate::contract::{
+    ConversationReceiptWire, ConversationSnapshotWire, EntryEvidenceWire, EntryWire,
+    MessageBoundaryWire, MessageProvenanceWire, ToolDisclosureWire, ToolReferenceWire,
+};
 use crate::{
     CommitReceipt, ContentRevision, ConversationId, ConversationSnapshot, ConversationVersion,
     ItemId, MessageEntry, MessageProvenance, Revision, SegmentId, Sequence,
 };
 use norte_core::Digest;
-use north_conversations_contract::{
-    ConversationReceiptWire, ConversationSnapshotWire, EntryEvidenceWire, EntryWire,
-    MessageBoundaryWire, MessageProvenanceWire, ToolDisclosureWire, ToolReferenceWire,
-};
 use north_operation_api::RuntimeError;
 use std::str::FromStr;
 

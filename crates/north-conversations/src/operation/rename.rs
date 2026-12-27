@@ -2,11 +2,11 @@
 
 use super::convert::receipt_to_wire;
 use super::{Store, blocking_failure, cancelled_failure, check_invocation, store_error, wait};
-use crate::{ConversationId, ConversationName, OperationId, RenameConversation};
-use north_conversations_contract::{
+use crate::contract::{
     RENAME_NAME, RENAME_VERSION, RenameConversationInput, RenameConversationOutput,
     rename_input_schema, rename_output_schema,
 };
+use crate::{ConversationId, ConversationName, OperationId, RenameConversation};
 use north_operation_api::{
     Idempotency, InvocationOutcome, InvocationView, NorthDomain, OperationContractId,
     OperationDescriptor, OperationSpec, RuntimeFuture, SideEffect, SupervisedWork,

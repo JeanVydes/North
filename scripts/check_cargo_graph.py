@@ -19,7 +19,7 @@ REQUIRED_MEMBERS = {
     "north-runtime", "north-domain", "north-record-codec", "north-cli",
     "north-daemon", "north-store-memory", "north-store-sql", "north-selection",
     "north-extension-api", "north-extension-host", "north-inference-api",
-    "north-operation-api", "north-conversations", "north-conversations-contract",
+    "north-operation-api", "north-conversations",
     "north-agents", "north-tools",
 }
 LINUX = 'cfg(target_os = "linux")'

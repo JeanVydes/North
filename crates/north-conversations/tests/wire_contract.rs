@@ -4,7 +4,7 @@
     clippy::disallowed_types,
     reason = "schema test inspects the generated JSON schema through untyped values"
 )]
-use north_conversations_contract::{
+use north_conversations::contract::{
     CREATE_NAME, CREATE_VERSION, CreateConversationInput, CreateConversationOutput, DELETE_NAME,
     DELETE_VERSION, FORK_NAME, FORK_VERSION, GET_NAME, GET_VERSION, LIST_NAME, LIST_VERSION,
     READ_NAME, READ_VERSION, RENAME_NAME, RENAME_VERSION, RESOLVE_NAME, RESOLVE_VERSION,

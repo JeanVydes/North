@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ConversationSnapshotWire, EntryWire};
+use super::{ConversationSnapshotWire, EntryWire};
 
 /// Wire request for `north.conversations.get`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

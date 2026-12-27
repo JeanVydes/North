@@ -143,7 +143,7 @@ pub(super) fn declaration_bytes(spec: &ToolSpec, limit: usize) -> usize {
         return usize::MAX;
     }
     remaining = remaining.saturating_sub(total);
-    let parameters = json_cost(&spec.parameters, 0, remaining);
+    let parameters = json_cost(&spec.parameters, remaining);
     if parameters == usize::MAX {
         return usize::MAX;
     }
@@ -152,30 +152,74 @@ pub(super) fn declaration_bytes(spec: &ToolSpec, limit: usize) -> usize {
     let declaration = spec
         .declaration
         .as_ref()
-        .map_or(0_usize, |value| json_cost(value, 0, remaining));
+        .map_or(0_usize, |value| json_cost(value, remaining));
     if declaration == usize::MAX {
         return usize::MAX;
     }
     total.saturating_add(declaration)
 }
 
+const MAX_JSON_DEPTH: usize = 64;
+
 #[allow(
     clippy::disallowed_types,
     reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
 )]
-fn depth_exceeded(value: &serde_json::Value, depth: u8) -> bool {
-    if depth > 64 {
+enum JsonFrame<'a> {
+    Array(std::slice::Iter<'a, serde_json::Value>),
+    Object(serde_json::map::Values<'a>),
+}
+
+/// Iteratively checks JSON container nesting depth in `O(MAX_JSON_DEPTH)` memory.
+#[allow(
+    clippy::disallowed_types,
+    reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
+)]
+fn depth_exceeded(root: &serde_json::Value) -> bool {
+    let mut stack: Vec<JsonFrame<'_>> = Vec::new();
+    if !push_json_frame(root, &mut stack) {
         return true;
     }
-    match value {
-        serde_json::Value::Array(items) => items
-            .iter()
-            .any(|i| depth_exceeded(i, depth.saturating_add(1))),
-        serde_json::Value::Object(fields) => fields
-            .values()
-            .any(|i| depth_exceeded(i, depth.saturating_add(1))),
-        _ => false,
+    while let Some(frame) = stack.last_mut() {
+        let next = match frame {
+            JsonFrame::Array(iter) => iter.next(),
+            JsonFrame::Object(iter) => iter.next(),
+        };
+        match next {
+            Some(child) => {
+                if !push_json_frame(child, &mut stack) {
+                    return true;
+                }
+            }
+            None => {
+                let _ = stack.pop();
+            }
+        }
     }
+    false
+}
+
+#[allow(
+    clippy::disallowed_types,
+    reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
+)]
+fn push_json_frame<'a>(value: &'a serde_json::Value, stack: &mut Vec<JsonFrame<'a>>) -> bool {
+    match value {
+        serde_json::Value::Array(items) => {
+            if stack.len() >= MAX_JSON_DEPTH {
+                return false;
+            }
+            stack.push(JsonFrame::Array(items.iter()));
+        }
+        serde_json::Value::Object(fields) => {
+            if stack.len() >= MAX_JSON_DEPTH {
+                return false;
+            }
+            stack.push(JsonFrame::Object(fields.values()));
+        }
+        _ => {}
+    }
+    true
 }
 
 struct LimitedCounter {
@@ -210,8 +254,8 @@ impl std::io::Write for LimitedCounter {
     clippy::disallowed_types,
     reason = "ToolSpec parameters are the SDK-owned JSON schema representation"
 )]
-fn json_cost(value: &serde_json::Value, depth: u8, limit: usize) -> usize {
-    if depth_exceeded(value, depth) {
+fn json_cost(value: &serde_json::Value, limit: usize) -> usize {
+    if depth_exceeded(value) {
         return usize::MAX;
     }
     let mut out = LimitedCounter {

@@ -5,11 +5,11 @@ use super::support::{
 };
 use crate::common::FakeStore;
 use norte_core::{GenerationCapabilities, ModelId, ModelRef, ProviderId};
-use north_conversations::{ConversationStore, ConversationWriter, service::adapter::StoreAdapter};
-use north_conversations_contract::{
+use north_conversations::contract::{
     DeleteConversationInput, MessageBoundaryWire, ReadConversationInput, ReadConversationOutput,
     RevertConversationInput, RevertConversationOutput,
 };
+use north_conversations::{ConversationStore, ConversationWriter, service::adapter::StoreAdapter};
 use north_daemon::{RuntimeSettings, run};
 use north_domain::{Domain, ErrorCode, Negotiate, NorthDomain, Response, StandardErrorCode};
 use north_runtime::{Owner, PrincipalId, ScopeId};

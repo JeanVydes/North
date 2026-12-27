@@ -2,7 +2,7 @@
 
 use super::{Store, blocking_failure, check_context, store_error, wait};
 use crate::ConversationId;
-use north_conversations_contract::{
+use crate::contract::{
     GET_NAME, GET_VERSION, GetConversationInput, GetConversationOutput, get_input_schema,
     get_output_schema,
 };

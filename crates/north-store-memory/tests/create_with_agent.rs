@@ -1,7 +1,8 @@
-use super::Memory;
+//! Integration tests for atomic, replay-safe session/agent binding in `Memory`.
 use north_runtime::{
     Fingerprint, Owner, PrincipalId, RequestKey, ScopeId, SessionId, Store, StoreError,
 };
+use north_store_memory::Memory;
 
 #[tokio::test]
 async fn create_with_agent_is_atomic_and_replay_safe() {

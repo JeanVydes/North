@@ -3,12 +3,12 @@
 
 use super::convert::{boundary_from_wire, item_from_wire, receipt_to_wire, segment_from_wire};
 use super::{Store, blocking_failure, cancelled_failure, check_invocation, store_error, wait};
-use crate::{
-    ContentRevision, ConversationId, MessageRef, OperationId, RevertConversation, SegmentId,
-};
-use north_conversations_contract::{
+use crate::contract::{
     REVERT_NAME, REVERT_VERSION, RevertConversationInput, RevertConversationOutput,
     revert_input_schema, revert_output_schema,
+};
+use crate::{
+    ContentRevision, ConversationId, MessageRef, OperationId, RevertConversation, SegmentId,
 };
 use north_operation_api::{
     Idempotency, InvocationOutcome, InvocationView, NorthDomain, OperationContractId,

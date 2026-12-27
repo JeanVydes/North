@@ -1,7 +1,7 @@
 //! Rich native-message assertion shared by the standard operation walk.
 
 use super::support::Check;
-use north_conversations_contract::EntryWire;
+use north_conversations::contract::EntryWire;
 
 pub(super) fn assert_rich_entry(entry: &EntryWire) -> Check {
     let expected_args: serde_json::Value = serde_json::from_str("{\"n\":2}")?;

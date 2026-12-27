@@ -354,9 +354,10 @@ no trust. There is no marketplace, hot reload or ABI stability promise.
 2. Define the service contract in the capability crate that owns the
    contract, implement the service (any internal architecture), and expose
    `pub fn extension() -> Box<dyn Extension>`.
-3. In a consumer package, depend on the contract crate — not on a provider
-   implementation — declare the requirement with its cardinality, and call
-   the injected typed service directly.
+3. In a consumer package, depend on the owning capability contract (or its
+   `contract`/`wire_contract` module; do not create redundant `*-contract`
+   crates) — not on a provider implementation — declare the requirement with
+   its cardinality, and call the injected typed service directly.
 4. Declare both packages by Git URL and exact revision in `north.toml`,
    run `northd extensions sync`, then start the daemon normally.
 
