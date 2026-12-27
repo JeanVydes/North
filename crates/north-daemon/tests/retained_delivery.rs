@@ -183,6 +183,28 @@ async fn retained_result_survives_connection_loss_with_fresh_authority() -> Chec
     run_retained_test(north_operation_api::SideEffect::ReadOnly, exercise).await
 }
 
+async fn expect_rejected(
+    client: &mut Client<NorthDomain, NetworkCarrier<NorthDomain>>,
+    expected_request: &FrameId,
+) -> Check<north_domain::ProtocolError> {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let msg = client
+                .receive()
+                .await?
+                .ok_or("connection closed before correlated rejection")?;
+            if let Frame::Response(response) = msg.frame {
+                assert_eq!(response.header.metadata.request, *expected_request);
+                return match response.message {
+                    Response::Rejected(error) => Ok(error),
+                    other => Err(format!("expected rejection, got {other:?}").into()),
+                };
+            }
+        }
+    })
+    .await?
+}
+
 async fn exercise_displaced_controller(
     endpoint: Endpoint,
     _allowed: Arc<AtomicBool>,
@@ -237,37 +259,29 @@ async fn exercise_displaced_controller(
 
     release.notify_one();
 
-    // Displaced Controller A must NOT receive the retained payload for its in-flight call.
-    if let Ok(Some(msg)) = tokio::time::timeout(Duration::from_secs(5), first.receive()).await?
-        && let Frame::Response(response) = msg.frame
-    {
-        assert_eq!(response.header.metadata.request, req_frame_id);
-        assert!(
-            matches!(response.message, Response::Rejected(_)),
-            "displaced controller received retained payload: {:?}",
-            response.message
-        );
-    }
+    // Displaced Controller A must receive a correlated rejection, never the retained payload.
+    let in_flight_error = expect_rejected(&mut first, &req_frame_id).await?;
+    assert_eq!(
+        in_flight_error.code,
+        ErrorCode::Standard(StandardErrorCode::Forbidden),
+        "unexpected rejection code for in-flight call: {in_flight_error:?}"
+    );
 
     // Displaced Controller A cannot subsequently read the retained result either.
-    let retry_frame = first
+    let retry_frame_id = first
         .send(Envelope::new(
             FrameId::generate(),
             0,
             (),
             request(&binding, &operation.id, &invocation)?,
         ))
-        .await;
-    if retry_frame.is_ok()
-        && let Ok(Some(msg)) = tokio::time::timeout(Duration::from_secs(5), first.receive()).await?
-        && let Frame::Response(response) = msg.frame
-    {
-        assert!(
-            matches!(response.message, Response::Rejected(_)),
-            "displaced controller read retained result: {:?}",
-            response.message
-        );
-    }
+        .await?;
+    let retry_error = expect_rejected(&mut first, &retry_frame_id).await?;
+    assert_eq!(
+        retry_error.code,
+        ErrorCode::Standard(StandardErrorCode::Forbidden),
+        "unexpected rejection code for retained read: {retry_error:?}"
+    );
 
     // Replacement Controller B reads the exact retained result without re-executing.
     let reply = exchange(
