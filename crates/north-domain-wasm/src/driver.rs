@@ -59,7 +59,13 @@ impl OwnerState {
                             self.pending_confirms.push_back((token.clone(), processed));
                             Some(token)
                         }
-                        _ => None,
+                        Delivery::Duplicate { .. }
+                        | Delivery::Expired { .. }
+                        | Delivery::StaleGeneration { .. }
+                        | Delivery::Unsequenced
+                        | Delivery::Gap { .. }
+                        | Delivery::Interrupted
+                        | Delivery::ReplayExpired { .. } => None,
                     };
                     let _ = waiter.send(Ok(Some((frame_json, ack_token))));
                     true
@@ -81,7 +87,7 @@ impl OwnerState {
     }
 
     fn confirm(&mut self, token: &str) -> WireResult<()> {
-        let Some((expected, _)) = self.pending_confirms.front() else {
+        let Some((expected, processed)) = self.pending_confirms.front() else {
             return Err(encode_error("protocol", "no pending event to confirm"));
         };
         if expected != token {
@@ -90,9 +96,6 @@ impl OwnerState {
                 "confirmation must match oldest unconfirmed delivery token",
             ));
         }
-        let Some((_, processed)) = self.pending_confirms.front() else {
-            return Err(encode_error("protocol", "no pending event to confirm"));
-        };
         self.client
             .confirm_processed(processed)
             .map_err(|err| encode_error("protocol", &err.to_string()))?;

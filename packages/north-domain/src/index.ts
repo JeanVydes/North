@@ -147,7 +147,16 @@ export function createNorthDomainAdapter(
         },
         async nextEvent(): Promise<Record<string, unknown> | null> {
           const delivery = await client.nextDelivery();
-          return delivery === null ? null : delivery.event;
+          if (delivery === null) {
+            return null;
+          }
+          if (delivery.ackToken !== undefined) {
+            throw new NorthWasmError(
+              "protocol",
+              "sequenced delivery requires nextDelivery() and confirmProcessed(ackToken)",
+            );
+          }
+          return delivery.event;
         },
         events(): AsyncIterable<Record<string, unknown>> {
           return {

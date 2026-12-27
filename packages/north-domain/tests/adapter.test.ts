@@ -142,6 +142,44 @@ test("explicit post-application confirmation and single-reader guard are enforce
   assert.deepEqual(confirmed, ["1", "2"]);
 });
 
+test("nextEvent rejects sequenced deliveries instead of discarding ackToken", async () => {
+  let calls = 0;
+  const fakeModule: NorthWasmModule = {
+    async default() {},
+    NorthWasmClient: {
+      async connect() {
+        return {
+          domain_name: "north.domain",
+          domain_version: "2",
+          async send_request() {
+            return "req-1";
+          },
+          async next_frame() {
+            calls += 1;
+            if (calls === 1) {
+              return { frame_json: '{"unseq":true}', ack_token: undefined };
+            }
+            return { frame_json: '{"seq":1}', ack_token: "1" };
+          },
+          async confirm_processed() {},
+          async close() {},
+        };
+      },
+    },
+  };
+  const adapter = createNorthDomainAdapter(async () => fakeModule);
+  const client = await adapter.connect({
+    httpBaseUrl: "http://127.0.0.1:8080",
+    wsUrl: "ws://127.0.0.1:8080/raep/v3/ws",
+  });
+  assert.deepEqual(await client.nextEvent(), { unseq: true });
+  await assert.rejects(
+    () => client.nextEvent(),
+    (err: unknown) => err instanceof NorthWasmError && err.kind === "protocol",
+  );
+  await client.close();
+});
+
 test("pre-aborted AbortSignal rejects before opening WebSocket", async () => {
   let loaded = false;
   const adapter = createNorthDomainAdapter(async () => {

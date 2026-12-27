@@ -16,7 +16,7 @@ mod errors;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod wasm {
-    use super::abort::race_abort;
+    use super::abort::{AbortRaceError, race_abort};
     use super::driver::{CONFIRM_WINDOW, Command, drive_client};
     use super::errors::{connect_error, js_error, web_error_kind};
     use futures_channel::{mpsc, oneshot};
@@ -106,10 +106,13 @@ mod wasm {
                     .await
                     .map_err(|err| connect_error(&err))
             };
-            let Some(result) = race_abort(signal, connect_fut).await else {
-                return Err(js_error("interrupted", "connection aborted"));
+            let client = match race_abort(signal, connect_fut).await {
+                Ok(result) => result?,
+                Err(AbortRaceError::Aborted) => {
+                    return Err(js_error("interrupted", "connection aborted"));
+                }
+                Err(AbortRaceError::Listener(msg)) => return Err(js_error("protocol", &msg)),
             };
-            let client = result?;
             let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE_CAPACITY);
             wasm_bindgen_futures::spawn_local(drive_client(client, cmd_rx));
             Ok(Self {
