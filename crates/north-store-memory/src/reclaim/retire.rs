@@ -30,7 +30,10 @@ fn guard_reclaimable(
         if let Some(policy) = record.retention.as_ref() {
             record.output.reclaim_elapsed(policy, now)?;
         }
-        if !matches!(record.value.state(), State::Terminal(_)) || is_live_output(&record.output) {
+        if !matches!(record.value.state(), State::Terminal(_))
+            || is_live_output(&record.output)
+            || record.observation_ack_pending
+        {
             return Err(StoreError::Conflict);
         }
     }

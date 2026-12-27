@@ -38,6 +38,17 @@ impl Store for Memory {
         on_poll(move || Ok(Some(lock(&self.state)?.generation_watermarks(owner))))
     }
 
+    fn acknowledge_observations(
+        &self,
+        owner: &Owner,
+        id: &ExecutionId,
+    ) -> impl std::future::Future<Output = ResultOf<()>> + Send {
+        on_poll(move || {
+            let _ = lock(&self.state)?.acknowledge_observations_record(owner, id);
+            Ok(())
+        })
+    }
+
     fn check_result_support(&self) -> ResultOf<()> {
         lock(&self.state)?
             .result_limits

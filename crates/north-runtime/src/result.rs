@@ -215,6 +215,20 @@ pub struct ResultReadScope {
 }
 
 impl ResultReadScope {
+    /// Produces an owned copy sharing the exact live revocation token for
+    /// adapters that execute storage reads on a dedicated worker thread.
+    #[must_use]
+    pub fn owned_copy(&self) -> Self {
+        Self {
+            owner: self.owner.clone(),
+            session: self.session.clone(),
+            execution: self.execution.clone(),
+            contract: self.contract.clone(),
+            revoked: self.revoked.clone(),
+            submission: self.submission.clone(),
+        }
+    }
+
     /// Verify the complete admission receipt when the grant binds a submission.
     #[must_use]
     pub fn matches_receipt(

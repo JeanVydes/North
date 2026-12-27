@@ -1,8 +1,12 @@
 //! In-memory state and RAII leases for [`super::GenerationCoordinator`].
 
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use crate::{AdmissionGeneration, GenerationWatermarks, RequestKey, SessionId};
+use crate::{AdmissionGeneration, ExecutionId, GenerationWatermarks, RequestKey, SessionId};
 
 use super::{GenerationCoordinator, GenerationPolicy};
 
@@ -13,6 +17,7 @@ pub(super) struct ScopeEpoch {
     pub(super) admissions_in_gen: usize,
     pub(super) retained_bytes_in_gen: usize,
     pub(super) opened_at: Instant,
+    pub(super) age_offset: Duration,
     pub(super) sealed_unretired: Vec<AdmissionGeneration>,
     pub(super) in_flight: HashMap<AdmissionGeneration, usize>,
 }
@@ -27,6 +32,25 @@ impl ScopeEpoch {
             admissions_in_gen: 0,
             retained_bytes_in_gen: 0,
             opened_at: Instant::now(),
+            age_offset: Duration::ZERO,
+            sealed_unretired,
+            in_flight: HashMap::new(),
+        }
+    }
+
+    pub(super) fn hydrated(
+        current: AdmissionGeneration,
+        sealed_unretired: Vec<AdmissionGeneration>,
+        admissions_in_gen: usize,
+        retained_bytes_in_gen: usize,
+        opened_age_ms: u64,
+    ) -> Self {
+        Self {
+            current,
+            admissions_in_gen,
+            retained_bytes_in_gen,
+            opened_at: Instant::now(),
+            age_offset: Duration::from_millis(opened_age_ms),
             sealed_unretired,
             in_flight: HashMap::new(),
         }
@@ -61,12 +85,14 @@ impl ScopeEpoch {
         {
             return true;
         }
-        if let Some(max_age) = policy.max_generation_age
-            && now
-                .checked_duration_since(self.opened_at)
-                .is_some_and(|age| age >= max_age)
-        {
-            return true;
+        if let Some(max_age) = policy.max_generation_age {
+            let elapsed = self.age_offset.saturating_add(
+                now.checked_duration_since(self.opened_at)
+                    .unwrap_or_default(),
+            );
+            if elapsed >= max_age {
+                return true;
+            }
         }
         false
     }
@@ -78,6 +104,7 @@ impl ScopeEpoch {
         self.admissions_in_gen = 0;
         self.retained_bytes_in_gen = 0;
         self.opened_at = Instant::now();
+        self.age_offset = Duration::ZERO;
         Ok(next)
     }
 
@@ -104,6 +131,7 @@ pub(super) struct EpochState {
     pub(super) open_session_gens: HashMap<SessionId, AdmissionGeneration>,
     pub(super) sessionless: ScopeEpoch,
     pub(super) sessions: HashMap<SessionId, ScopeEpoch>,
+    pub(super) observation_pins: HashMap<ExecutionId, (Option<SessionId>, AdmissionGeneration)>,
 }
 
 impl EpochState {
@@ -114,22 +142,62 @@ impl EpochState {
         let sealed_closed = sealed_range(sess_floor, session_gen);
         let sl_floor = wm.scope_floor.max(wm.sessionless_floor);
         let sl_current = sl_floor.max(wm.highest_sessionless_generation);
-        let sessionless = ScopeEpoch::new(sl_current, sealed_range(sl_floor, sl_current));
+        let sl_is_highest = sl_current == wm.highest_sessionless_generation;
+        let sessionless = if sl_is_highest {
+            ScopeEpoch::hydrated(
+                sl_current,
+                sealed_range(sl_floor, sl_current),
+                wm.sessionless_admissions_in_highest,
+                wm.sessionless_retained_bytes_in_highest,
+                wm.sessionless_opened_age_ms,
+            )
+        } else {
+            ScopeEpoch::new(sl_current, sealed_range(sl_floor, sl_current))
+        };
         let mut sessions = HashMap::new();
-        for (id, floor, highest) in wm.sessions {
-            let start = wm.scope_floor.max(floor);
-            let current = start.max(highest);
-            sessions.insert(id, ScopeEpoch::new(current, sealed_range(start, current)));
+        let mut open_session_keys = HashMap::new();
+        let mut open_session_gens = HashMap::new();
+        for sw in wm.sessions {
+            open_session_keys.insert(sw.key, (sw.id.clone(), sw.creation_generation));
+            open_session_gens.insert(sw.id.clone(), sw.creation_generation);
+            let start = wm.scope_floor.max(sw.generation_floor);
+            let current = start.max(sw.highest_generation);
+            let is_highest = current == sw.highest_generation;
+            let epoch = if is_highest {
+                ScopeEpoch::hydrated(
+                    current,
+                    sealed_range(start, current),
+                    sw.admissions_in_highest,
+                    sw.retained_bytes_in_highest,
+                    sw.opened_age_ms,
+                )
+            } else {
+                ScopeEpoch::new(current, sealed_range(start, current))
+            };
+            sessions.insert(sw.id, epoch);
         }
-        Self {
+        let closed_in_gen = if session_gen == wm.highest_session_generation {
+            wm.closed_in_highest_session_generation
+        } else {
+            0
+        };
+        let mut state = Self {
             session_gen,
-            closed_in_gen: 0,
+            closed_in_gen,
             sealed_closed,
-            open_session_keys: HashMap::new(),
-            open_session_gens: HashMap::new(),
+            open_session_keys,
+            open_session_gens,
             sessionless,
             sessions,
+            observation_pins: HashMap::new(),
+        };
+        for (session, exec_id, generation) in wm.unacknowledged_observations {
+            state.scope_mut(session.as_ref()).pin(generation);
+            state
+                .observation_pins
+                .insert(exec_id, (session, generation));
         }
+        state
     }
 
     pub(super) fn scope_mut(&mut self, session: Option<&SessionId>) -> &mut ScopeEpoch {

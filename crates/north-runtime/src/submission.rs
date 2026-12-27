@@ -15,6 +15,7 @@ pub struct Submission {
     retention: Option<RetentionPolicy>,
     generation: AdmissionGeneration,
     explicit_generation: bool,
+    require_observation_ack: bool,
 }
 
 impl PartialEq for Submission {
@@ -47,7 +48,21 @@ impl Submission {
             retention: None,
             generation: AdmissionGeneration::INITIAL,
             explicit_generation: false,
+            require_observation_ack: false,
         }
+    }
+
+    /// Requires durable consumer acknowledgment of observations before reclamation.
+    #[must_use]
+    pub const fn with_observation_ack(mut self) -> Self {
+        self.require_observation_ack = true;
+        self
+    }
+
+    /// Returns whether this execution's observations are pinned until acknowledged.
+    #[must_use]
+    pub const fn requires_observation_ack(&self) -> bool {
+        self.require_observation_ack
     }
 
     /// Monotonic admission generation bound to this submission.

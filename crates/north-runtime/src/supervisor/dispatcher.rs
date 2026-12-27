@@ -229,6 +229,9 @@ async fn dispatch<S: Store + Send + Sync + 'static>(
         if let Some((coordinator, gen_lease)) = &epoch_lease {
             let bytes = request.retention().map_or(0, |p| p.max_bytes().get());
             coordinator.record_fresh(session.as_ref(), gen_lease.generation(), bytes);
+            if request.requires_observation_ack() {
+                coordinator.pin_observation(session.as_ref(), id.clone(), gen_lease.generation());
+            }
         }
         let token = link
             .as_ref()

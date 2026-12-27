@@ -13,8 +13,14 @@ use super::ConfigError;
 #[serde(tag = "backend", rename_all = "kebab-case", deny_unknown_fields)]
 pub(super) enum StorageSettings {
     Memory {},
-    PersistentMemory { path: PathBuf },
-    Sqlite { path: PathBuf },
+    PersistentMemory {
+        path: PathBuf,
+        #[serde(default)]
+        journal_path: Option<PathBuf>,
+    },
+    Sqlite {
+        path: PathBuf,
+    },
 }
 
 impl Default for StorageSettings {
@@ -25,7 +31,11 @@ impl Default for StorageSettings {
 
 pub(crate) enum ResolvedStorage {
     Memory,
-    PersistentMemory(PathBuf),
+    PersistentMemory {
+        dir: PathBuf,
+        journal_dir: PathBuf,
+        explicit_journal: bool,
+    },
     #[cfg(feature = "stock-sqlite")]
     Sqlite(PathBuf),
 }
@@ -33,9 +43,18 @@ pub(crate) enum ResolvedStorage {
 pub(super) fn resolve_storage(storage: StorageSettings) -> Result<ResolvedStorage, ConfigError> {
     match storage {
         StorageSettings::Memory {} => Ok(ResolvedStorage::Memory),
-        StorageSettings::PersistentMemory { path } => Ok(ResolvedStorage::PersistentMemory(
-            checked_private_dir(&path)?,
-        )),
+        StorageSettings::PersistentMemory { path, journal_path } => {
+            let dir = checked_private_dir(&path)?;
+            let (journal_dir, explicit_journal) = match journal_path {
+                Some(custom) => (checked_private_dir(&custom)?, true),
+                None => (dir.join("raep-journal"), false),
+            };
+            Ok(ResolvedStorage::PersistentMemory {
+                dir,
+                journal_dir,
+                explicit_journal,
+            })
+        }
         StorageSettings::Sqlite { path } => {
             #[cfg(not(feature = "stock-sqlite"))]
             {

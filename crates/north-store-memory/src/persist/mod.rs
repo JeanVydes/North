@@ -6,18 +6,20 @@ mod mutate;
 mod replay;
 mod store;
 mod wal;
+mod worker;
 
 use std::{
     convert::Infallible,
     fs::{File, OpenOptions, TryLockError},
     path::Path,
-    sync::{Mutex, MutexGuard},
+    sync::Arc,
 };
 
 use north_runtime::{StoreError, Stored};
 
 use super::{ResultLimits, Tables};
 use wal::WalStorage;
+use worker::{DispatchFuture, Worker};
 
 const LOCK_FILE: &str = "memory.lock";
 
@@ -48,6 +50,12 @@ pub enum PersistenceError {
     /// Invalid retained-result budget configuration.
     #[error("invalid retained-result limits")]
     InvalidLimits,
+    /// Writer was poisoned by an ambiguous WAL write, sync, or truncation failure.
+    #[error("persistent memory writer poisoned after ambiguous I/O; reopen to reconcile")]
+    Poisoned,
+    /// Dedicated background I/O worker is no longer running.
+    #[error("persistent memory I/O worker stopped")]
+    WorkerStopped,
 }
 
 struct PersistentState {
@@ -58,11 +66,20 @@ struct PersistentState {
 
 /// Optional local persistent WAL+checkpoint implementation reusing `Tables`.
 ///
-/// Acquires an exclusive advisory lock on `memory.lock`, validates SHA-256
-/// checksums and format version on open, syncs every committed mutation to
-/// `wal.log` before updating RAM, and compacts atomically into `checkpoint.json`.
+/// Acquires an exclusive advisory lock on `memory.lock`, isolates all blocking
+/// filesystem I/O onto a dedicated OS worker thread, validates SHA-256 checksums
+/// and format version on open, syncs every committed mutation to `wal.log`
+/// before updating RAM, poisons the writer on ambiguous I/O failures, and
+/// compacts atomically into `checkpoint.json`.
 pub struct PersistentMemory {
-    state: Mutex<PersistentState>,
+    worker: Arc<Worker>,
+    has_result_limits: bool,
+}
+
+impl Drop for PersistentMemory {
+    fn drop(&mut self) {
+        self.worker.shutdown();
+    }
 }
 
 impl PersistentMemory {
@@ -93,13 +110,16 @@ impl PersistentMemory {
             Err(TryLockError::Error(error)) => return Err(PersistenceError::Io(error)),
         }
         let (wal, mut tables) = WalStorage::open(dir.to_path_buf())?;
+        let has_result_limits = limits.is_some();
         tables.result_limits = limits;
+        let worker = Worker::spawn(PersistentState {
+            _lock: lock_file,
+            wal,
+            tables,
+        })?;
         Ok(Self {
-            state: Mutex::new(PersistentState {
-                _lock: lock_file,
-                wal,
-                tables,
-            }),
+            worker,
+            has_result_limits,
         })
     }
 
@@ -109,8 +129,21 @@ impl PersistentMemory {
         Durability::Persistent
     }
 
-    fn lock(&self) -> Stored<MutexGuard<'_, PersistentState>, PersistenceError> {
-        self.state.lock().map_err(|_| StoreError::Corrupt)
+    fn dispatch<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut PersistentState) -> Stored<T, PersistenceError> + Send + 'static,
+    ) -> DispatchFuture<T> {
+        DispatchFuture::new(Arc::clone(&self.worker), op)
+    }
+
+    fn read_state<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut Tables) -> Stored<T, PersistenceError> + Send + 'static,
+    ) -> DispatchFuture<T> {
+        self.dispatch(move |state| {
+            state.wal.ensure_healthy().map_err(StoreError::Backend)?;
+            op(&mut state.tables)
+        })
     }
 }
 
@@ -125,3 +158,7 @@ pub(super) fn map_infallible<T>(result: Stored<T, Infallible>) -> Stored<T, Pers
         StoreError::Backend(never) => match never {},
     })
 }
+
+#[cfg(test)]
+#[path = "../../tests/private/persist_faults.rs"]
+mod fault_tests;

@@ -215,17 +215,25 @@ where
         crate::config::ResolvedStorage::Sqlite(database) => {
             north_store_sql::sqlite_open::run(database, move |store| {
                 serve_bound(runtime, protocol, store, input, shutdown, |_| {
-                    Ok(stock_operations())
+                    Ok(durable::stock_operations())
                 })
             })
             .await??;
         }
-        crate::config::ResolvedStorage::PersistentMemory(dir) => {
-            let limits = retention.result_limits()?;
-            let store = north_store_memory::PersistentMemory::open(&dir, Some(limits))?;
-            serve_bound(runtime, protocol, store, input, shutdown, |_| {
-                Ok(stock_operations())
-            })
+        crate::config::ResolvedStorage::PersistentMemory {
+            dir,
+            journal_dir,
+            explicit_journal,
+        } => {
+            durable::serve_persistent(
+                runtime,
+                protocol,
+                dir,
+                journal_dir,
+                explicit_journal,
+                input,
+                shutdown,
+            )
             .await?;
         }
         crate::config::ResolvedStorage::Memory => {
@@ -235,7 +243,7 @@ where
                 retention.memory()?,
                 input,
                 shutdown,
-                |_| Ok(stock_operations()),
+                |_| Ok(durable::stock_operations()),
             )
             .await?;
         }
@@ -249,21 +257,11 @@ async fn serve(path: PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     serve_loaded(loaded, shutdown, None).await
 }
 
-fn stock_operations() -> (OperationRegistry, fn(&ScopeCheck) -> bool) {
-    (
-        OperationRegistry::new(
-            operations::MAX_OPERATIONS,
-            operations::MAX_OPERATION_SCHEMA_BYTES,
-            operations::MAX_OPERATION_PAYLOAD_BYTES,
-        ),
-        |_| false,
-    )
-}
-
 mod admin;
 mod composed;
 mod cookies;
 mod drain;
+mod durable;
 mod extensions;
 mod input;
 mod operations;
@@ -286,6 +284,7 @@ pub(super) fn reserved_host_services() -> Result<
 }
 pub use composed::{CompiledComposition, CompiledExtension, start_composed};
 pub use cookies::run_with_cookies;
+pub use durable::run_with_journal;
 use extensions::ExtensionSetup;
 use input::ComposedInput;
 pub use runner::run;

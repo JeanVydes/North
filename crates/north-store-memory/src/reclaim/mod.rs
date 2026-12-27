@@ -1,5 +1,6 @@
 //! Bounded monotonic generation floors and guarded reclamation for [`super::Memory`].
 mod retire;
+mod watermarks;
 
 use north_runtime::{
     AdmissionGeneration, Fingerprint, Owner, RequestKey, SessionId, StoreError, Submission,
@@ -29,66 +30,6 @@ impl ScopeWatermark {
 }
 
 impl Tables {
-    pub(super) fn generation_watermarks(
-        &self,
-        owner: &Owner,
-    ) -> north_runtime::GenerationWatermarks {
-        let (scope_floor, closed_floor, sessionless_floor) = self.floors(owner);
-        let highest_session_generation = self
-            .sessions
-            .iter()
-            .filter(|s| &s.owner == owner)
-            .map(|s| s.generation)
-            .max()
-            .unwrap_or(AdmissionGeneration::INITIAL);
-        let highest_sessionless_generation = self
-            .executions
-            .iter()
-            .filter(|e| &e.owner == owner && e.session.is_none())
-            .map(|e| e.generation)
-            .chain(
-                self.tombstones
-                    .iter()
-                    .filter(|t| &t.owner == owner && t.session.is_none())
-                    .map(|t| t.generation),
-            )
-            .max()
-            .unwrap_or(AdmissionGeneration::INITIAL);
-        let sessions = self
-            .sessions
-            .iter()
-            .filter(|s| &s.owner == owner && s.open)
-            .map(|s| {
-                let highest = self
-                    .executions
-                    .iter()
-                    .filter(|e| &e.owner == owner && e.session.as_ref() == Some(&s.id))
-                    .map(|e| e.generation)
-                    .chain(
-                        self.tombstones
-                            .iter()
-                            .filter(|t| &t.owner == owner && t.session.as_ref() == Some(&s.id))
-                            .map(|t| t.generation),
-                    )
-                    .max()
-                    .unwrap_or(s.generation);
-                (
-                    s.id.clone(),
-                    s.generation.max(s.generation_floor),
-                    highest.max(s.generation),
-                )
-            })
-            .collect();
-        north_runtime::GenerationWatermarks {
-            scope_floor,
-            closed_floor,
-            sessionless_floor,
-            highest_session_generation,
-            highest_sessionless_generation,
-            sessions,
-        }
-    }
-
     fn floors(
         &self,
         owner: &Owner,

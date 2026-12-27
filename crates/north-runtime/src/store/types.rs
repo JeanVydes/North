@@ -4,6 +4,27 @@ use std::num::NonZeroUsize;
 
 use crate::{AdmissionGeneration, Change, ExecutionId, Owner, SessionId, Store};
 
+/// Persisted per-session generation identity and rotation counters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionWatermark {
+    /// Open session identifier.
+    pub id: SessionId,
+    /// Original idempotent creation key.
+    pub key: crate::RequestKey,
+    /// Generation in which the session was created (needed for exact replay).
+    pub creation_generation: AdmissionGeneration,
+    /// Lowest unretired generation accepted for this session.
+    pub generation_floor: AdmissionGeneration,
+    /// Highest generation holding live or tombstoned work for this session.
+    pub highest_generation: AdmissionGeneration,
+    /// Number of records/tombstones admitted in `highest_generation`.
+    pub admissions_in_highest: usize,
+    /// Retained bytes committed in `highest_generation`.
+    pub retained_bytes_in_highest: usize,
+    /// Elapsed wall-clock age in milliseconds since the earliest record in `highest_generation`.
+    pub opened_age_ms: u64,
+}
+
 /// Persisted monotonic generation watermarks hydrated by the host coordinator.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GenerationWatermarks {
@@ -15,10 +36,20 @@ pub struct GenerationWatermarks {
     pub sessionless_floor: AdmissionGeneration,
     /// Highest recorded creation generation among sessions of this owner.
     pub highest_session_generation: AdmissionGeneration,
+    /// Closed sessions belonging to `highest_session_generation`.
+    pub closed_in_highest_session_generation: usize,
     /// Highest recorded generation among sessionless records of this owner.
     pub highest_sessionless_generation: AdmissionGeneration,
-    /// Open sessions with their `(id, generation_floor, highest_generation)`.
-    pub sessions: Vec<(SessionId, AdmissionGeneration, AdmissionGeneration)>,
+    /// Sessionless records/tombstones admitted in `highest_sessionless_generation`.
+    pub sessionless_admissions_in_highest: usize,
+    /// Sessionless retained bytes committed in `highest_sessionless_generation`.
+    pub sessionless_retained_bytes_in_highest: usize,
+    /// Elapsed wall-clock age in milliseconds since the earliest record in `highest_sessionless_generation`.
+    pub sessionless_opened_age_ms: u64,
+    /// Open sessions with their creation identity, floors, and rotation counters.
+    pub sessions: Vec<SessionWatermark>,
+    /// Executions whose observations have not yet been durably acknowledged by RAEP.
+    pub unacknowledged_observations: Vec<(Option<SessionId>, ExecutionId, AdmissionGeneration)>,
 }
 
 /// Atomic receipt. Neither case alone permits external I/O.

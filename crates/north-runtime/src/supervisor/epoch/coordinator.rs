@@ -14,6 +14,12 @@ use super::super::{Supervised, SupervisionError, store_error};
 use super::GenerationPolicy;
 use super::state::{AdmissionLease, EpochState, ScopeEpoch};
 
+/// Scope returned when an execution's observation-ack pin is released.
+pub(crate) enum Unpinned {
+    Session(SessionId),
+    Sessionless,
+}
+
 /// Coordinates automatic generation assignment, replay probing, and guarded retirement.
 pub(crate) struct GenerationCoordinator {
     pub(super) policy: GenerationPolicy,
@@ -66,64 +72,62 @@ impl GenerationCoordinator {
                 .map_err(|()| SupervisionError::Unknown)?;
             return Ok((request, lease));
         }
-        let (sealed, current, would_rotate) = {
-            let mut state = self.state.lock().map_err(|_| SupervisionError::Unknown)?;
-            let max_admissions = self.max_admissions(session.as_ref());
-            let scope = state.scope_mut(session.as_ref());
-            let rotate = scope.should_rotate(max_admissions, &self.policy, Instant::now());
-            (scope.sealed_unretired.clone(), scope.current, rotate)
-        };
-        for generation in sealed {
-            let candidate = request.clone().assign_generation(generation);
-            match store.receipt(owner, &candidate).await {
-                Ok(Some(_)) => {
-                    let lease = self
-                        .pin_lease(session.as_ref(), generation)
-                        .map_err(|()| SupervisionError::Unknown)?;
-                    return Ok((candidate, lease));
+        let mut probed = std::collections::BTreeSet::new();
+        loop {
+            let candidates = {
+                let mut state = self.state.lock().map_err(|_| SupervisionError::Unknown)?;
+                let max_admissions = self.max_admissions(session.as_ref());
+                let scope = state.scope_mut(session.as_ref());
+                let rotate = scope.should_rotate(max_admissions, &self.policy, Instant::now());
+                let mut list: Vec<AdmissionGeneration> = scope
+                    .sealed_unretired
+                    .iter()
+                    .copied()
+                    .filter(|g| !probed.contains(g))
+                    .collect();
+                if rotate && !probed.contains(&scope.current) {
+                    list.push(scope.current);
                 }
-                Ok(None) => {}
-                Err(StoreError::Retired) => {
-                    if let Ok(mut state) = self.state.lock() {
-                        state
-                            .scope_mut(session.as_ref())
-                            .sealed_unretired
-                            .retain(|&g| g != generation);
+                if list.is_empty() {
+                    if rotate {
+                        scope.rotate().map_err(|()| SupervisionError::Limit)?;
                     }
+                    let chosen = scope.current;
+                    scope.pin(chosen);
+                    return Ok((
+                        request.assign_generation(chosen),
+                        AdmissionLease {
+                            coordinator: Arc::clone(self),
+                            session,
+                            generation: chosen,
+                        },
+                    ));
                 }
-                Err(error) => return Err(store_error(error)),
+                list
+            };
+            for generation in candidates {
+                probed.insert(generation);
+                // Pin BEFORE probing receipt so concurrent reclamation cannot erase it (B4-A-03).
+                let lease = self
+                    .pin_lease(session.as_ref(), generation)
+                    .map_err(|()| SupervisionError::Unknown)?;
+                let candidate = request.clone().assign_generation(generation);
+                match store.receipt(owner, &candidate).await {
+                    Ok(Some(_)) => return Ok((candidate, lease)),
+                    Ok(None) => drop(lease),
+                    Err(StoreError::Retired) => {
+                        drop(lease);
+                        if let Ok(mut state) = self.state.lock() {
+                            state
+                                .scope_mut(session.as_ref())
+                                .sealed_unretired
+                                .retain(|&g| g != generation);
+                        }
+                    }
+                    Err(error) => return Err(store_error(error)),
+                }
             }
         }
-        if would_rotate {
-            let probe = request.clone().assign_generation(current);
-            match store.receipt(owner, &probe).await {
-                Ok(Some(_)) => {
-                    let lease = self
-                        .pin_lease(session.as_ref(), current)
-                        .map_err(|()| SupervisionError::Unknown)?;
-                    return Ok((probe, lease));
-                }
-                Ok(None) | Err(StoreError::Retired) => {}
-                Err(error) => return Err(store_error(error)),
-            }
-        }
-        let chosen = {
-            let mut state = self.state.lock().map_err(|_| SupervisionError::Unknown)?;
-            let max_admissions = self.max_admissions(session.as_ref());
-            let scope = state.scope_mut(session.as_ref());
-            if scope.should_rotate(max_admissions, &self.policy, Instant::now()) {
-                scope.rotate().map_err(|()| SupervisionError::Limit)?;
-            }
-            let chosen = scope.current;
-            scope.pin(chosen);
-            chosen
-        };
-        let lease = AdmissionLease {
-            coordinator: Arc::clone(self),
-            session,
-            generation: chosen,
-        };
-        Ok((request.assign_generation(chosen), lease))
     }
 
     pub(crate) fn record_fresh(
@@ -142,13 +146,39 @@ impl GenerationCoordinator {
         }
     }
 
-    pub(crate) async fn probe_replay<S: Store + Send + Sync + 'static>(
+    pub(crate) fn pin_observation(
         &self,
+        session: Option<&SessionId>,
+        execution: ExecutionId,
+        generation: AdmissionGeneration,
+    ) {
+        if let Ok(mut state) = self.state.lock()
+            && !state.observation_pins.contains_key(&execution)
+        {
+            state.scope_mut(session).pin(generation);
+            state
+                .observation_pins
+                .insert(execution, (session.cloned(), generation));
+        }
+    }
+
+    pub(crate) fn acknowledge_observation(&self, execution: &ExecutionId) -> Option<Unpinned> {
+        let mut state = self.state.lock().ok()?;
+        let (session, generation) = state.observation_pins.remove(execution)?;
+        state.scope_mut(session.as_ref()).unpin(generation);
+        Some(session.map_or(Unpinned::Sessionless, Unpinned::Session))
+    }
+
+    pub(crate) async fn probe_replay<S: Store + Send + Sync + 'static>(
+        self: &Arc<Self>,
         store: &S,
         owner: &Owner,
         request: &Submission,
     ) -> Supervised<Option<ExecutionId>, S::Error> {
         if request.has_explicit_generation() {
+            let _lease = self
+                .pin_lease(request.session(), request.generation())
+                .map_err(|()| SupervisionError::Unknown)?;
             return store.receipt(owner, request).await.map_err(store_error);
         }
         let candidates = {
@@ -159,6 +189,9 @@ impl GenerationCoordinator {
             list
         };
         for generation in candidates {
+            let _lease = self
+                .pin_lease(request.session(), generation)
+                .map_err(|()| SupervisionError::Unknown)?;
             let probe = request.clone().assign_generation(generation);
             match store.receipt(owner, &probe).await {
                 Ok(Some(id)) => return Ok(Some(id)),

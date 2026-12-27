@@ -12,21 +12,28 @@ fail-closed safety without adding background timers or changing SQL storage.
 
 ## Scope and limitations
 
+- Historically, Block 4 covered longitudinal admission/identity reclamation,
+  while `DurableRecovery` was tracked separately. This branch integrates both
+  explicitly under opt-in persistence while preserving volatile defaults.
 - Implemented for `Memory` and `PersistentMemory` (`north-store-memory`).
   `Memory` remains `Durability::Volatile` by default.
 - `PersistentMemory` provides an optional local checksummed WAL and atomic
   checkpoint profile (`Durability::Persistent`) with exclusive directory
-  locking, fail-closed corruption handling, and wall-clock TTL expiry across
-  restarts.
-- `north-store-sql` is unchanged; all generation `Store` trait methods default
-  to `Err(StoreError::Unsupported)` and `supports_generations()` defaults to
-  `false`.
+  locking, a dedicated off-thread OS I/O worker, three-phase commit with
+  writer poisoning, fail-closed corruption handling, and wall-clock TTL expiry
+  across restarts.
+- `north-store-sql` is unchanged; all generation and observation-ack `Store`
+  trait methods default to no-op/`Err(StoreError::Unsupported)` and
+  `supports_generations()` defaults to `false`.
 - Generation watermarks are stored per owner scope in a bounded table
   (`MAX_SCOPES = 256`). Exhausting that table returns `StoreError::Limit`.
-- `north-daemon` exposes a `durable_journal` hook for injecting a RAEP
-  `DurableSessionJournal<NorthDomain>` into `ProtocolServer`. Stock `northd`'s
-  default persistent RAEP journal awaits merging and pinning the companion RAEP
-  `PersistentJournal` PR (`JeanVydes/RAEP#22`).
+- When `[storage] backend = "persistent-memory"` is configured, `northd` opens
+  both `PersistentMemory` and `raep_memory::PersistentJournal<NorthDomain>`
+  (defaulting to `<path>/raep-journal`, overridable via `journal_path`), pinned
+  to `JeanVydes/RAEP#22` (`18451e34387c8e4dea817b8c5bc0e2aa04363b6a`). Restarting
+  `northd` respects RAEP's default 5-second ownership lease fence before the new
+  daemon instance acquires the next monotonic fencing token for previously
+  active sessions.
 
 ## Monotonic generation floors
 
@@ -103,17 +110,26 @@ All four reclamation methods validate before mutating any state:
 `north-runtime` provides the backend-agnostic `GenerationPolicy` and
 `GenerationCoordinator` wired into `Supervisor::start_with_policy`.
 
-- `Supervisor::start_with_policy` hydrates persisted floors and open-session
-  epochs from `Store::generation_watermarks(owner)` after startup `recover()`.
+- `Supervisor::start_with_policy` hydrates persisted floors, original session
+  creation keys/generations (`SessionWatermark`), cumulative admission counts,
+  retained bytes, elapsed generation ages, closed-session counts, and
+  unacknowledged observation pins from `Store::generation_watermarks(owner)`
+  after startup `recover()`.
 - Automatic rotation occurs when fresh admissions, retained bytes, or
   generation age cross policy thresholds, or when closed sessions cross
   `max_closed_sessions_per_generation`.
 - Before rotating or admitting fresh work without an explicit generation, the
-  coordinator probes sealed unretired generations via `Store::receipt` so
-  replays return the original execution and mismatches fail with `Conflict`.
+  coordinator acquires an `AdmissionLease` **before** probing each sealed
+  unretired generation via `Store::receipt` (and holds a lease during
+  `probe_replay`), preventing concurrent reclamation from erasing a probed
+  receipt.
 - RAII `AdmissionLease` pins prevent retiring generations with in-flight work.
-  On `StoreError::Conflict`, reclamation steps down to older eligible floors
-  so live retained results remain protected while older terminal evidence
+  Submissions carrying `with_observation_ack()` (used by `Host::submit`) also
+  pin their execution in both RAM and persisted storage until RAEP calls
+  `ExecutionObservationPort::acknowledge(..., terminal = true)` after durable
+  journal append and delivery publication. On `StoreError::Conflict`,
+  reclamation steps down to older eligible floors so live retained results and
+  unacknowledged observations remain protected while older terminal evidence
   retires.
 - Explicit caller generations (`Submission::with_generation`) are preserved
   verbatim through `BoundModel::commitment` and rejected with `Retired` when
@@ -133,18 +149,24 @@ All four reclamation methods validate before mutating any state:
 `north-store-memory` without SQL:
 
 - Acquires an exclusive advisory lock on `memory.lock` (`PersistenceError::Locked`).
+- Runs all filesystem I/O on a dedicated bounded OS worker thread
+  (`north-memory-io`) with deterministic lock release on `Drop`, keeping
+  single-threaded async executors responsive.
 - Stores a SHA-256-checksummed `checkpoint.json` (`format_version = 1`) and
   incremental `wal.log` frames with contiguous sequence numbers and SHA-256
-  checksums.
-- Stages mutations before syncing each WAL frame with `sync_all()` and commits
-  to RAM only after durability succeeds (retaining caller buffers on failure
-  during `CompleteRetained`).
-- Compacts atomically into `checkpoint.json` every 64 committed operations
-  (`checkpoint.json.tmp` -> `sync_all()` -> `rename` -> directory `sync_all()`
-  -> truncate `wal.log`).
-- Fails closed with `PersistenceError::Corrupt` on bad checksums, truncated
-  frames, sequence gaps, or unknown versions without deleting or rewriting
-  files.
+  checksums. On reopen, valid pre-checkpoint frames (`frame.seq < checkpoint_seq`)
+  left by a crash between checkpoint rename and WAL truncate are skipped safely;
+  truncated trailing frames without `\n`, bad checksums, sequence gaps, or
+  unknown versions fail closed with `PersistenceError::Corrupt` without
+  deleting or rewriting files.
+- Uses a three-phase commit: (1) encode in memory, (2) poison writer before
+  `write_all` + `sync_all` and unpoison only on success (leaving the writer
+  `PersistenceError::Poisoned` on ambiguous I/O), publish RAM immediately after
+  sync, and (3) run best-effort atomic checkpoint compaction every 64 committed
+  operations (`checkpoint.json.tmp` -> `sync_all()` -> `rename` -> directory
+  `sync_all()` -> truncate `wal.log`). Checkpoint staging failures never fail or
+  poison the committed mutation; WAL truncation failures poison future appends
+  while preserving the committed mutation.
 - Enforces elapsed wall-clock TTL for `Slot::Ready` on reload (expiring slots
   whose TTL elapsed or when the wall clock moved backwards).
 

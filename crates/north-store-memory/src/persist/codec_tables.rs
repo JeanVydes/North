@@ -52,6 +52,8 @@ pub(super) struct PersistedRecord {
     events: Vec<(u64, PersistedObservation)>,
     native_bytes: usize,
     native_count: usize,
+    admitted_unix_ms: u64,
+    observation_ack_pending: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,6 +67,7 @@ struct PersistedTombstone {
     generation: u64,
     retention: Option<PersistedRetention>,
     outcome: Option<PersistedOutcome>,
+    admitted_unix_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -155,6 +158,8 @@ pub(super) fn encode_record(r: &Record) -> Result<PersistedRecord, StoreError<()
         events,
         native_bytes: r.native_bytes,
         native_count: r.native_count,
+        admitted_unix_ms: r.admitted_unix_ms,
+        observation_ack_pending: r.observation_ack_pending,
     })
 }
 
@@ -190,6 +195,8 @@ pub(super) fn decode_record(
         events,
         native_bytes: raw.native_bytes,
         native_count: raw.native_count,
+        admitted_unix_ms: raw.admitted_unix_ms,
+        observation_ack_pending: raw.observation_ack_pending,
     })
 }
 
@@ -211,6 +218,7 @@ pub(super) fn encode_tables(tables: &Tables) -> Result<PersistedTables, StoreErr
             generation: t.generation.get(),
             retention: t.retention.as_ref().map(encode_retention),
             outcome: t.outcome.map(Into::into),
+            admitted_unix_ms: t.admitted_unix_ms,
         })
         .collect();
     let scopes = tables
@@ -259,6 +267,7 @@ pub(super) fn decode_tables(
             generation: AdmissionGeneration::new(t.generation),
             retention: t.retention.as_ref().map(decode_retention).transpose()?,
             outcome: t.outcome.map(Into::into),
+            admitted_unix_ms: t.admitted_unix_ms,
         });
     }
     let mut scopes = Vec::new();

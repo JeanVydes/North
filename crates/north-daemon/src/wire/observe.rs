@@ -97,6 +97,24 @@ impl<S: Store + Send + Sync + 'static> ExecutionObservationPort<NorthDomain> for
             })
         })
     }
+
+    fn acknowledge<'a>(
+        &'a self,
+        id: &'a ExecutionId,
+        _cursor: &'a ObservationCursor,
+        terminal: bool,
+    ) -> RuntimeFuture<'a, ()> {
+        Box::pin(async move {
+            if !terminal {
+                return Ok(());
+            }
+            let _operation = self.gate.enter()?;
+            self.reader
+                .acknowledge_observations(&self.owner, &execution_id(id)?)
+                .await
+                .map_err(|error| failure(&error))
+        })
+    }
 }
 
 #[cfg(test)]

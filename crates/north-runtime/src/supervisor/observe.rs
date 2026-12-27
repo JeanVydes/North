@@ -92,6 +92,36 @@ impl<S: Store + Send + Sync + 'static> ObservationReader<S> {
         }
     }
 
+    /// Persists durable acknowledgment of observations for `id`, releasing
+    /// the observation-ack reclamation barrier and retrying eligible retirement.
+    ///
+    /// # Errors
+    /// Reports scope authorization or store failures.
+    pub async fn acknowledge_observations(
+        &self,
+        owner: &Owner,
+        id: &ExecutionId,
+    ) -> Supervised<(), S::Error> {
+        self.shared.authorize(owner)?;
+        self.shared
+            .store
+            .acknowledge_observations(owner, id)
+            .await
+            .map_err(store_error)?;
+        if let Some(coordinator) = &self.shared.epoch
+            && let Some(scope) = coordinator.acknowledge_observation(id)
+        {
+            let session = match scope {
+                super::epoch::Unpinned::Session(ref sid) => Some(sid),
+                super::epoch::Unpinned::Sessionless => None,
+            };
+            let _ = coordinator
+                .reclaim_eligible(&self.shared.store, owner, session)
+                .await;
+        }
+        Ok(())
+    }
+
     async fn sample(
         &self,
         owner: &Owner,

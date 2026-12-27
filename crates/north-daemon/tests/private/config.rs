@@ -39,7 +39,7 @@ fn storage_is_optional_and_has_strict_variants() -> Result<(), ConfigError> {
     let parsed = read_settings(persistent.as_bytes())?;
     assert!(matches!(
         parsed.storage,
-        StorageSettings::PersistentMemory { path }
+        StorageSettings::PersistentMemory { path, .. }
             if path == Path::new("/example/mem") && validate_absolute_path(&path).is_ok()
     ));
     let policy = parsed.generation.ok_or(ConfigError::Format)?.to_policy();

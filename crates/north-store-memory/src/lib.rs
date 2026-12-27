@@ -93,6 +93,8 @@ struct Record {
     events: Vec<(Cursor, Observation)>,
     native_bytes: usize,
     native_count: usize,
+    admitted_unix_ms: u64,
+    observation_ack_pending: bool,
 }
 
 #[derive(Clone)]
@@ -105,6 +107,7 @@ struct Tombstone {
     generation: AdmissionGeneration,
     retention: Option<north_runtime::RetentionPolicy>,
     outcome: Option<north_runtime::Outcome>,
+    admitted_unix_ms: u64,
 }
 
 fn lock<T>(value: &Mutex<T>) -> ResultOf<MutexGuard<'_, T>> {
@@ -143,7 +146,7 @@ impl Tables {
                 e.output,
                 result::Slot::Reserved | result::Slot::Ready { .. }
             );
-            terminal && output_reclaimable
+            terminal && output_reclaimable && !e.observation_ack_pending
         }) else {
             return false;
         };
@@ -173,6 +176,7 @@ impl Tables {
             generation: e.generation,
             retention: e.retention,
             outcome,
+            admitted_unix_ms: e.admitted_unix_ms,
         });
         true
     }

@@ -38,6 +38,8 @@ impl Tables {
                 events,
                 native_bytes: record.native_bytes,
                 native_count: record.native_count,
+                admitted_unix_ms: record.admitted_unix_ms,
+                observation_ack_pending: record.observation_ack_pending,
             });
         }
         Ok(Self {
@@ -124,8 +126,29 @@ impl Tables {
             events,
             native_bytes: 0,
             native_count: 0,
+            admitted_unix_ms: result::unix_now_ms(),
+            observation_ack_pending: request.requires_observation_ack(),
         });
         Ok(Admission::Fresh(request.execution().clone()))
+    }
+
+    pub(super) fn acknowledge_observations_record(
+        &mut self,
+        owner: &Owner,
+        id: &ExecutionId,
+    ) -> bool {
+        let Some(record) = self
+            .executions
+            .iter_mut()
+            .find(|e| &e.owner == owner && &e.id == id)
+        else {
+            return false;
+        };
+        if !record.observation_ack_pending {
+            return false;
+        }
+        record.observation_ack_pending = false;
+        true
     }
 
     pub(super) fn update_record<'a>(

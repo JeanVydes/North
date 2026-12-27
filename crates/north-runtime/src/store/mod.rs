@@ -2,7 +2,7 @@
 
 mod types;
 
-pub use types::{Admission, GenerationWatermarks, StoreError, Stored, recover};
+pub use types::{Admission, GenerationWatermarks, SessionWatermark, StoreError, Stored, recover};
 
 use std::{error::Error, future::Future, num::NonZeroUsize};
 
@@ -26,6 +26,16 @@ pub trait Store {
     /// Returns whether this store enforces monotonic admission generations.
     fn supports_generations(&self) -> bool {
         false
+    }
+
+    /// Marks observations for `execution` as durably acknowledged by the consumer
+    /// (for example RAEP's journal), lifting the reclamation barrier on it.
+    fn acknowledge_observations(
+        &self,
+        _owner: &Owner,
+        _execution: &ExecutionId,
+    ) -> impl Future<Output = Stored<(), Self::Error>> + Send {
+        std::future::ready(Ok(()))
     }
 
     /// Reads persisted generation watermarks for `owner` during coordinator startup.
