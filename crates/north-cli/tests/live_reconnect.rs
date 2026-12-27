@@ -44,7 +44,7 @@ fn request(message: Request) -> Envelope<Request> {
 #[tokio::test]
 #[ignore = "requires a real daemon and held SSE peer; run tests/first_inference.py --live-reconnect"]
 async fn live_reconnect() -> Result<(), Box<dyn Error>> {
-    tokio::time::timeout(Duration::from_secs(20), witness()).await?
+    Box::pin(tokio::time::timeout(Duration::from_secs(20), witness())).await?
 }
 
 type TestResult<T> = Result<T, Box<dyn Error>>;
