@@ -58,6 +58,9 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
         let outcome = receiver
             .await
             .map_err(|_| InferenceError::execution(UncertainCause))?;
+        if self.revoked.is_cancelled() {
+            return Err(InferenceError::Unauthorized);
+        }
         match outcome {
             Ok(accumulated) => {
                 let continuity = self
