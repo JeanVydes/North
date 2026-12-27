@@ -76,16 +76,22 @@ impl CancelSafeRead<NorthDomain> for ScriptCarrier {}
 impl Carrier<NorthDomain> for ScriptCarrier {
     type Error = std::io::Error;
 
-    async fn send(&mut self, _frame: Frame<NorthDomain>) -> Result<(), Self::Error> {
-        Ok(())
+    fn send(
+        &mut self,
+        _frame: Frame<NorthDomain>,
+    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
+        std::future::ready(Ok(()))
     }
 
-    async fn recv(&mut self) -> Result<Option<Frame<NorthDomain>>, Self::Error> {
-        Ok(self
+    fn recv(
+        &mut self,
+    ) -> impl std::future::Future<Output = Result<Option<Frame<NorthDomain>>, Self::Error>> + Send
+    {
+        std::future::ready(Ok(self
             .inbound
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .pop_front())
+            .pop_front()))
     }
 }
 
