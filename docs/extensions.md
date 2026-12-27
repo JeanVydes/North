@@ -388,3 +388,12 @@ the result. The adapter signals cancellation and waits for physical settlement
 before reclaiming capacity. An uncooperative body can delay shutdown.
 Other callers of `admit_behavior` retain cancellation-by-drop semantics.
 An interruption after a possible effect remains indeterminate.
+
+## Shell tool environment note
+
+The SDK `ShellTool` calls `command.env_clear()`, clearing the entire inherited
+environment (not only `PATH`). `north-shell` passes no default host `PATH` and
+does not currently expose an `env` or `PATH` field in `config.toml` (which uses
+`deny_unknown_fields`). Host toolchains such as `rustc` (via `rustup` shims)
+and the system linker `cc` are therefore not found by default unless referenced
+explicitly or supplied through per-request `env` when exposed by the caller.
