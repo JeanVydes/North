@@ -154,8 +154,32 @@ test("explicit post-application confirmation and single-reader guard are enforce
   assert.deepEqual(confirmed, ["1", "2"]);
 });
 
-test("nextEvent rejects sequenced deliveries instead of discarding ackToken", async () => {
-  let calls = 0;
+test("nextEvent rejects sequenced deliveries while retaining them for nextDelivery", async () => {
+  const frames: NorthReceivedFrameBinding[] = [
+    {
+      kind: "unsequenced",
+      frame_json: '{"unseq":true}',
+      ack_token: undefined,
+      resume_from: undefined,
+      next_sequence: undefined,
+    },
+    {
+      kind: "deliver",
+      frame_json: '{"seq":1}',
+      ack_token: "1",
+      resume_from: undefined,
+      next_sequence: undefined,
+    },
+    {
+      kind: "deliver",
+      frame_json: '{"seq":2}',
+      ack_token: "2",
+      resume_from: undefined,
+      next_sequence: undefined,
+    },
+  ];
+  const confirmed: string[] = [];
+  let rawReads = 0;
   const fakeModule: NorthWasmModule = {
     async default() {},
     NorthWasmClient: {
@@ -167,25 +191,15 @@ test("nextEvent rejects sequenced deliveries instead of discarding ackToken", as
             return "req-1";
           },
           async next_frame() {
-            calls += 1;
-            if (calls === 1) {
-              return {
-                kind: "unsequenced",
-                frame_json: '{"unseq":true}',
-                ack_token: undefined,
-                resume_from: undefined,
-                next_sequence: undefined,
-              };
-            }
-            return {
-              kind: "deliver",
-              frame_json: '{"seq":1}',
-              ack_token: "1",
-              resume_from: undefined,
-              next_sequence: undefined,
-            };
+            rawReads += 1;
+            return frames.shift();
           },
-          async confirm_processed() {},
+          async confirm_processed(token) {
+            if (token !== String(confirmed.length + 1)) {
+              throw JSON.stringify({ kind: "protocol", message: "out of order" });
+            }
+            confirmed.push(token);
+          },
           async close() {},
         };
       },
@@ -201,6 +215,21 @@ test("nextEvent rejects sequenced deliveries instead of discarding ackToken", as
     () => client.nextEvent(),
     (err: unknown) => err instanceof NorthWasmError && err.kind === "protocol",
   );
+  // Repeated nextEvent() still retains frame 1 without pulling frame 2.
+  await assert.rejects(
+    () => client.nextEvent(),
+    (err: unknown) => err instanceof NorthWasmError && err.kind === "protocol",
+  );
+  assert.equal(rawReads, 2);
+
+  const recovered = await client.nextDelivery();
+  assert.deepEqual(recovered, { event: { seq: 1 }, ackToken: "1" });
+  await client.confirmProcessed(recovered!.ackToken!);
+  const second = await client.nextDelivery();
+  assert.deepEqual(second, { event: { seq: 2 }, ackToken: "2" });
+  await client.confirmProcessed(second!.ackToken!);
+  assert.deepEqual(confirmed, ["1", "2"]);
+  assert.equal(rawReads, 3);
   await client.close();
 });
 

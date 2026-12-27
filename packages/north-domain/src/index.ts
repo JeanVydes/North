@@ -104,6 +104,25 @@ export interface NorthClient extends RaepConnection<Record<string, unknown>> {
   nextClassified(): Promise<NorthClassifiedDelivery | null>;
 }
 
+function throwForRecovery(
+  classified: Extract<NorthClassifiedDelivery, { kind: "gap" | "replay_expired" | "interrupted" }>,
+): never {
+  switch (classified.kind) {
+    case "gap":
+      throw new NorthWasmError(
+        "gap",
+        `stream gap: resume from ${classified.resumeFrom} before ${classified.nextSequence}`,
+      );
+    case "replay_expired":
+      throw new NorthWasmError(
+        "replay_expired",
+        `replay expired: rebuild snapshot from ${classified.resumeFrom}`,
+      );
+    case "interrupted":
+      throw new NorthWasmError("interrupted", "stream interrupted; reattach required");
+  }
+}
+
 /**
  * Builds a `DomainAdapter<NorthClient>` backed by a `wasm-bindgen`-built
  * `north-domain-wasm` module, ready to pass to `RaepClient.connect`.
@@ -145,6 +164,7 @@ export function createNorthDomainAdapter(
         throw parseWasmError(error);
       }
       let reading = false;
+      let heldDelivery: NorthClassifiedDelivery | undefined;
       const client: NorthClient = {
         domain: { name: raw.domain_name, version: raw.domain_version },
         async sendRequest(request: Record<string, unknown>): Promise<string> {
@@ -157,6 +177,11 @@ export function createNorthDomainAdapter(
         async nextClassified(): Promise<NorthClassifiedDelivery | null> {
           if (reading) {
             throw new NorthWasmError("protocol", "concurrent read on single-reader connection");
+          }
+          if (heldDelivery !== undefined) {
+            const retained = heldDelivery;
+            heldDelivery = undefined;
+            return retained;
           }
           reading = true;
           try {
@@ -209,24 +234,13 @@ export function createNorthDomainAdapter(
           if (classified === null) {
             return null;
           }
-          switch (classified.kind) {
-            case "deliver":
-              return { event: classified.event, ackToken: classified.ackToken };
-            case "unsequenced":
-              return { event: classified.event };
-            case "gap":
-              throw new NorthWasmError(
-                "gap",
-                `stream gap: resume from ${classified.resumeFrom} before ${classified.nextSequence}`,
-              );
-            case "replay_expired":
-              throw new NorthWasmError(
-                "replay_expired",
-                `replay expired: rebuild snapshot from ${classified.resumeFrom}`,
-              );
-            case "interrupted":
-              throw new NorthWasmError("interrupted", "stream interrupted; reattach required");
+          if (classified.kind === "deliver") {
+            return { event: classified.event, ackToken: classified.ackToken };
           }
+          if (classified.kind === "unsequenced") {
+            return { event: classified.event };
+          }
+          throwForRecovery(classified);
         },
         async confirmProcessed(ackToken: string): Promise<void> {
           try {
@@ -236,17 +250,21 @@ export function createNorthDomainAdapter(
           }
         },
         async nextEvent(): Promise<Record<string, unknown> | null> {
-          const delivery = await client.nextDelivery();
-          if (delivery === null) {
+          const classified = await client.nextClassified();
+          if (classified === null) {
             return null;
           }
-          if (delivery.ackToken !== undefined) {
+          if (classified.kind === "deliver") {
+            heldDelivery = classified;
             throw new NorthWasmError(
               "protocol",
               "sequenced delivery requires nextDelivery() and confirmProcessed(ackToken)",
             );
           }
-          return delivery.event;
+          if (classified.kind === "unsequenced") {
+            return classified.event;
+          }
+          throwForRecovery(classified);
         },
         events(): AsyncIterable<Record<string, unknown>> {
           return {
@@ -261,6 +279,7 @@ export function createNorthDomainAdapter(
           };
         },
         async close(): Promise<void> {
+          heldDelivery = undefined;
           try {
             await raw.close();
           } catch (error) {
