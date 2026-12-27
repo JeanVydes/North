@@ -92,8 +92,10 @@ clock, not a client timestamp or restart-relative deadline. At the boundary
 the body is inaccessible; its allocation is reclaimed on a read or the next distinct, eligible retained
 admission attempt, even when the existing row cap prevents creating a new receipt.
 There is no clock-driven background task. A sessioned producer must also consent to early release
-on Close. Close does not reclaim execution identity, receipt, or observation
-history. Unscoped results are released only by expiry (or dropping Memory).
+on Close. Close reclaims session-scoped tombstones (which are unreachable
+after close) while preserving live execution records and observation history
+until bounded closed-session reclamation runs under `MAX_EXECUTIONS` pressure.
+Unscoped results are released only by expiry (or dropping Memory).
 
 This slice replaces the local reservation and result-settlement behavior
 studied in [#59](https://github.com/JeanVydes/North/pull/59) and

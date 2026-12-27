@@ -162,5 +162,20 @@ async fn check_gap_and_revocation() -> R {
         .ok_or("expected revocation failure")?;
     assert!(matches!(failed.error, InferenceError::Unauthorized));
     assert!(failed.partial.is_none());
-    rev.shutdown().await
+    rev.shutdown().await?;
+
+    let non_stream_sent = Arc::new(Notify::new());
+    let non_stream = Harness::start(Script::HoldAfterUsage {
+        usage_sent: Arc::clone(&non_stream_sent),
+        starts: Arc::default(),
+    })
+    .await?;
+    let request = non_stream.request();
+    let service = Arc::clone(&non_stream.service);
+    let call = tokio::spawn(async move { service.infer(request).await });
+    tokio::time::timeout(DEADLINE, non_stream_sent.notified()).await?;
+    non_stream.revoked.cancel();
+    let result = tokio::time::timeout(DEADLINE, call).await??;
+    assert!(matches!(result, Err(InferenceError::Unauthorized)));
+    non_stream.shutdown().await
 }
