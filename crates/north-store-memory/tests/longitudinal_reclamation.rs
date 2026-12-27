@@ -1,5 +1,7 @@
 //! Regression tests for bounded, monotonic generation-based reclamation in [`Memory`].
 
+#[path = "longitudinal_reclamation/frontiers.rs"]
+mod frontiers;
 #[path = "longitudinal_reclamation/guards.rs"]
 mod guards;
 

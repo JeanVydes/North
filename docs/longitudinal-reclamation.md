@@ -42,7 +42,8 @@ first retirement; unretired scopes implicitly start at `INITIAL`):
   by `retire_sessionless_generation`).
 
 Each `Session` stores its creation `generation` and its own
-`generation_floor` (raised by `retire_session_generation`).
+`generation_floor`, which initializes to the session's creation `generation`
+(never below it) and advances monotonically via `retire_session_generation`.
 
 ## Fail-closed enforcement
 
@@ -74,12 +75,13 @@ All four reclamation methods validate before mutating any state:
   and raises `session.generation_floor`.
 - `retire_sessionless_generation(owner, new_floor)`: same guards for
   sessionless work of `owner`; raises `sessionless_floor`.
-- `retire_closed_sessions(owner, new_floor)`: rejects floor regressions with
-  `StoreError::Conflict`. Targets closed sessions of `owner` with
-  `generation < new_floor` that have no executions or tombstones with
-  `generation >= new_floor`. Fails closed if any candidate owns non-terminal
-  work or a live retained slot. Removes the closed sessions and their terminal
-  evidence and raises `closed_floor`.
+- `retire_closed_sessions(owner, new_floor)`: rejects floor regressions
+  below `closed_floor` or any candidate closed session's
+  `max(generation, generation_floor)` with `StoreError::Conflict`. Targets
+  closed sessions of `owner` with `generation < new_floor` that have no
+  executions or tombstones with `generation >= new_floor`. Fails closed if any
+  candidate owns non-terminal work or a live retained slot. Removes the closed
+  sessions and their terminal evidence and raises `closed_floor`.
 - `retire_scope(owner, new_floor)`: rejects if `new_floor` regresses below
   `scope_floor`, `closed_floor`, `sessionless_floor`, or any owned session's
   `generation_floor`. Rejects if any session below `new_floor` still owns an
@@ -87,6 +89,18 @@ All four reclamation methods validate before mutating any state:
   live retained work remains below `new_floor`. Removes matching sessions,
   terminal records, and tombstones and raises all three owner floors to at
   least `new_floor`.
+
+## Host and daemon boundary
+
+Block 4 provides the host-facing `Store`, `Supervisor`, and `Memory`
+generation/reclamation primitives along with exhaustive `north-daemon` error
+mappings for `Retired`.
+
+Stock `northd` request admission (`service/operations/admission.rs`,
+`inference/mapping.rs`) and session creation (`Supervisor::create`) still
+use `AdmissionGeneration::INITIAL` and do not rotate or retire generations
+automatically. Generation assignment and retirement are strictly host-owned
+policy decisions and are never chosen by RAEP clients.
 
 ## Error mapping
 

@@ -49,13 +49,12 @@ impl Tables {
             .iter()
             .position(|s| &s.owner == owner && &s.id == session)
             .ok_or(StoreError::Missing)?;
-        if new_floor
-            < self
-                .sessions
-                .get(pos)
-                .ok_or(StoreError::Corrupt)?
-                .generation_floor
-        {
+        let session_floor = self
+            .sessions
+            .get(pos)
+            .ok_or(StoreError::Corrupt)
+            .map(|s| s.generation.max(s.generation_floor))?;
+        if new_floor < session_floor {
             return Err(StoreError::Conflict);
         }
         guard_reclaimable(&mut self.executions, |e| {
@@ -121,6 +120,16 @@ impl Tables {
             })
             .map(|s| s.id.clone())
             .collect();
+        let max_candidate_floor = self
+            .sessions
+            .iter()
+            .filter(|s| &s.owner == owner && retiring.contains(&s.id))
+            .map(|s| s.generation.max(s.generation_floor))
+            .max()
+            .unwrap_or(AdmissionGeneration::INITIAL);
+        if new_floor < self.floors(owner).1.max(max_candidate_floor) {
+            return Err(StoreError::Conflict);
+        }
         guard_reclaimable(&mut self.executions, |e| {
             &e.owner == owner && e.session.as_ref().is_some_and(|s| retiring.contains(s))
         })?;

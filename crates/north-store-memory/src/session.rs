@@ -48,7 +48,7 @@ impl Tables {
             open: true,
             agent: Some(agent),
             generation,
-            generation_floor: AdmissionGeneration::INITIAL,
+            generation_floor: generation,
         });
         Ok(session.clone())
     }

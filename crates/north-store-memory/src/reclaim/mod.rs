@@ -90,7 +90,7 @@ impl Tables {
                     .iter()
                     .find(|s| &s.owner == owner && &s.id == sid)
                 {
-                    if generation < session.generation_floor {
+                    if generation < session.generation.max(session.generation_floor) {
                         return Err(StoreError::Retired);
                     }
                     if !session.open {
@@ -170,7 +170,7 @@ impl Tables {
             open: true,
             agent: None,
             generation,
-            generation_floor: AdmissionGeneration::INITIAL,
+            generation_floor: generation,
         });
         Ok(session.clone())
     }
