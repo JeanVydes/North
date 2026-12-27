@@ -15,7 +15,7 @@ def graph():
         "north-selection": None, "north-extension-api": None,
         "north-extension-host": None, "north-inference-api": None,
         "north-operation-api": None, "north-conversations": None,
-        "north-conversations-contract": None, "north-agents": None,
+        "north-agents": None,
         "north-tools": None,
         **dict.fromkeys(sorted(REQUIRED_SDK), NORTE_SOURCE),
         "raep-client": RAEP_SOURCE, "raep-net": RAEP_SOURCE,

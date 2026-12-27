@@ -25,13 +25,13 @@ mod rename;
 mod resolve;
 mod revert;
 
-use crate::{ConversationStore, ConversationWriter, PageLimit, StoreError, Wait};
-use north_conversations_contract::{
+use crate::contract::{
     CREATE_NAME, CREATE_VERSION, DEFAULT_LIMIT, DELETE_NAME, DELETE_VERSION, FORK_NAME,
     FORK_VERSION, GET_NAME, GET_VERSION, LIST_NAME, LIST_VERSION, MAX_LIMIT, READ_NAME,
     READ_VERSION, RENAME_NAME, RENAME_VERSION, RESOLVE_NAME, RESOLVE_VERSION, REVERT_NAME,
     REVERT_VERSION,
 };
+use crate::{ConversationStore, ConversationWriter, PageLimit, StoreError, Wait};
 use north_operation_api::{
     ContractVersion, ExtensionName, InvocationContext, InvocationView, OperationContractId,
     OperationError, OperationRegistrar, OperationSource, ResourceRef, RuntimeError, ScopeCheck,

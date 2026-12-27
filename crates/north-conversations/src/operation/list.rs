@@ -1,11 +1,11 @@
 //! `north.conversations.list`: bounded ordered listing of conversations.
 
 use super::{Store, blocking_failure, check_context, page_limit, store_error, wait};
-use crate::{ConversationId, ConversationListing, ConversationQuery};
-use north_conversations_contract::{
+use crate::contract::{
     ConversationWire, LIST_NAME, LIST_VERSION, ListConversationsInput, ListConversationsOutput,
     list_input_schema, list_output_schema,
 };
+use crate::{ConversationId, ConversationListing, ConversationQuery};
 use north_operation_api::{
     Idempotency, InvocationContext, InvocationOutcome, NorthDomain, OperationContractId,
     OperationDescriptor, OperationHandler, OperationSpec, ResourceRef, RuntimeFuture, SideEffect,

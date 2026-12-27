@@ -1,11 +1,11 @@
 //! `north.conversations.delete`: delete one conversation by identity.
 
 use super::{Store, blocking_failure, cancelled_failure, check_invocation, store_error, wait};
-use crate::{ContentRevision, ConversationId, StoreError};
-use north_conversations_contract::{
+use crate::contract::{
     DELETE_NAME, DELETE_VERSION, DeleteConversationInput, DeleteConversationOutput,
     delete_input_schema, delete_output_schema,
 };
+use crate::{ContentRevision, ConversationId, StoreError};
 use north_operation_api::{
     Idempotency, InvocationOutcome, InvocationView, NorthDomain, OperationContractId,
     OperationDescriptor, OperationSpec, RuntimeFuture, SideEffect, SupervisedWork,

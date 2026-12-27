@@ -1,11 +1,11 @@
 //! Read-page budget, snapshot pinning and native-message output oracles.
 
 use super::*;
+use crate::contract::{MAX_READ_BYTES, MessageProvenanceWire, ReadConversationOutput};
 use crate::{
     MessageEntry, MessageEvidence, MessagePage, MessageProvenance, MessageRef, SegmentId, Sequence,
 };
 use norte_core::{Digest, Message, Part, Role, TextPart};
-use north_conversations_contract::{MAX_READ_BYTES, MessageProvenanceWire, ReadConversationOutput};
 
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 

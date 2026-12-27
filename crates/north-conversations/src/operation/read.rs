@@ -6,12 +6,12 @@
 
 use super::convert::{entry_to_wire, snapshot_from_wire, snapshot_to_wire};
 use super::{Store, blocking_failure, check_context, page_limit, store_error, wait};
-use crate::{
-    ConversationId, ConversationSnapshot, ReadRequest, ResourceLimit, Sequence, StoreError,
-};
-use north_conversations_contract::{
+use crate::contract::{
     ConversationSnapshotWire, MAX_READ_BYTES, READ_NAME, READ_VERSION, ReadConversationInput,
     ReadConversationOutput, read_input_schema, read_output_schema,
+};
+use crate::{
+    ConversationId, ConversationSnapshot, ReadRequest, ResourceLimit, Sequence, StoreError,
 };
 use north_operation_api::{
     Idempotency, InvocationContext, InvocationOutcome, NorthDomain, OperationContractId,

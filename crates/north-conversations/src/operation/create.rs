@@ -1,11 +1,11 @@
 //! `north.conversations.create`: create one empty conversation.
 
 use super::{Store, blocking_failure, cancelled_failure, check_invocation, store_error, wait};
-use crate::{ConversationId, ConversationName, CreateConversation, OperationId};
-use north_conversations_contract::{
+use crate::contract::{
     CREATE_NAME, CREATE_VERSION, CreateConversationInput, CreateConversationOutput,
     create_input_schema, create_output_schema,
 };
+use crate::{ConversationId, ConversationName, CreateConversation, OperationId};
 use north_operation_api::{
     Idempotency, InvocationOutcome, InvocationView, NorthDomain, OperationContractId,
     OperationDescriptor, OperationSpec, RuntimeFuture, SideEffect, SupervisedWork,
