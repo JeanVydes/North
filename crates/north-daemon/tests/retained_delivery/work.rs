@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) struct Work {
     pub(super) id: OperationContractId,
+    pub(super) side_effect: SideEffect,
     pub(super) calls: Arc<AtomicUsize>,
     pub(super) started: Arc<Notify>,
     pub(super) release: Arc<Notify>,
@@ -38,7 +39,7 @@ impl OperationSpec<NorthDomain> for Work {
                 .into(),
             resources: vec![ResourceKind::Session],
             requires: CapabilitySet::new(),
-            side_effect: SideEffect::ReadOnly,
+            side_effect: self.side_effect,
             mode: InvocationMode::Immediate,
             idempotency: Idempotency::RequestId,
         }
