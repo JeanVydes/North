@@ -29,11 +29,46 @@ export const NORTH_DOMAIN_IDENTITY: DomainIdentity = {
   version: "2",
 };
 
+/** Delivery classification emitted across the WASM boundary (`102-02`). */
+export type NorthDeliveryKind =
+  | "deliver"
+  | "unsequenced"
+  | "gap"
+  | "replay_expired"
+  | "interrupted";
+
 /** Raw received frame emitted by `wasm-bindgen` for `crates/north-domain-wasm`. */
 export interface NorthReceivedFrameBinding {
-  readonly frame_json: string;
+  readonly kind: NorthDeliveryKind;
+  readonly frame_json: string | undefined;
   readonly ack_token: string | undefined;
+  readonly resume_from: string | undefined;
+  readonly next_sequence: string | undefined;
 }
+
+/** Explicit classified delivery preserving RAEP recovery semantics. */
+export type NorthClassifiedDelivery =
+  | {
+      readonly kind: "deliver";
+      readonly event: Record<string, unknown>;
+      readonly ackToken: string;
+    }
+  | {
+      readonly kind: "unsequenced";
+      readonly event: Record<string, unknown>;
+    }
+  | {
+      readonly kind: "gap";
+      readonly resumeFrom: string;
+      readonly nextSequence: string;
+    }
+  | {
+      readonly kind: "replay_expired";
+      readonly resumeFrom: string;
+    }
+  | {
+      readonly kind: "interrupted";
+    };
 
 /** Raw binding shape emitted by `wasm-bindgen` for `crates/north-domain-wasm`. */
 export interface NorthWasmClientBinding {
@@ -66,6 +101,7 @@ export interface NorthWasmModule {
  */
 export interface NorthClient extends RaepConnection<Record<string, unknown>> {
   sendRequest(request: Record<string, unknown>): Promise<string>;
+  nextClassified(): Promise<NorthClassifiedDelivery | null>;
 }
 
 /**
@@ -118,7 +154,7 @@ export function createNorthDomainAdapter(
             throw parseWasmError(error);
           }
         },
-        async nextDelivery(): Promise<ReceivedDelivery<Record<string, unknown>> | null> {
+        async nextClassified(): Promise<NorthClassifiedDelivery | null> {
           if (reading) {
             throw new NorthWasmError("protocol", "concurrent read on single-reader connection");
           }
@@ -128,14 +164,68 @@ export function createNorthDomainAdapter(
             if (received === undefined) {
               return null;
             }
-            const event = JSON.parse(received.frame_json) as Record<string, unknown>;
-            return received.ack_token === undefined
-              ? { event }
-              : { event, ackToken: received.ack_token };
+            switch (received.kind) {
+              case "deliver": {
+                if (received.frame_json === undefined || received.ack_token === undefined) {
+                  throw new NorthWasmError(
+                    "protocol",
+                    "deliver frame missing payload or ack token",
+                  );
+                }
+                const event = JSON.parse(received.frame_json) as Record<string, unknown>;
+                return { kind: "deliver", event, ackToken: received.ack_token };
+              }
+              case "unsequenced": {
+                if (received.frame_json === undefined) {
+                  throw new NorthWasmError("protocol", "unsequenced frame missing payload");
+                }
+                const event = JSON.parse(received.frame_json) as Record<string, unknown>;
+                return { kind: "unsequenced", event };
+              }
+              case "gap":
+                return {
+                  kind: "gap",
+                  resumeFrom: received.resume_from ?? "0",
+                  nextSequence: received.next_sequence ?? "0",
+                };
+              case "replay_expired":
+                return {
+                  kind: "replay_expired",
+                  resumeFrom: received.resume_from ?? "0",
+                };
+              case "interrupted":
+                return { kind: "interrupted" };
+              default:
+                throw new NorthWasmError("protocol", "unknown delivery classification");
+            }
           } catch (error) {
             throw parseWasmError(error);
           } finally {
             reading = false;
+          }
+        },
+        async nextDelivery(): Promise<ReceivedDelivery<Record<string, unknown>> | null> {
+          const classified = await client.nextClassified();
+          if (classified === null) {
+            return null;
+          }
+          switch (classified.kind) {
+            case "deliver":
+              return { event: classified.event, ackToken: classified.ackToken };
+            case "unsequenced":
+              return { event: classified.event };
+            case "gap":
+              throw new NorthWasmError(
+                "gap",
+                `stream gap: resume from ${classified.resumeFrom} before ${classified.nextSequence}`,
+              );
+            case "replay_expired":
+              throw new NorthWasmError(
+                "replay_expired",
+                `replay expired: rebuild snapshot from ${classified.resumeFrom}`,
+              );
+            case "interrupted":
+              throw new NorthWasmError("interrupted", "stream interrupted; reattach required");
           }
         },
         async confirmProcessed(ackToken: string): Promise<void> {

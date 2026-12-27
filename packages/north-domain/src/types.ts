@@ -57,7 +57,10 @@ export type NorthWasmErrorKind =
   | "transport"
   | "deadline"
   | "capacity"
+  | "backpressure"
   | "protocol"
+  | "gap"
+  | "replay_expired"
   | "interrupted"
   | "closed"
   | "domain_mismatch"
@@ -68,7 +71,10 @@ const VALID_ERROR_KINDS: ReadonlySet<string> = new Set<NorthWasmErrorKind>([
   "transport",
   "deadline",
   "capacity",
+  "backpressure",
   "protocol",
+  "gap",
+  "replay_expired",
   "interrupted",
   "closed",
   "domain_mismatch",

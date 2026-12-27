@@ -6,7 +6,7 @@ import {
   createNorthDomainAdapter,
   parseWasmError,
 } from "../src/index.ts";
-import type { NorthWasmModule } from "../src/index.ts";
+import type { NorthReceivedFrameBinding, NorthWasmModule } from "../src/index.ts";
 
 test("NORTH_DOMAIN_IDENTITY matches north.domain@2", () => {
   assert.deepEqual(NORTH_DOMAIN_IDENTITY, { name: "north.domain", version: "2" });
@@ -78,9 +78,21 @@ test("createNorthDomainAdapter retries after transient load failure and wraps er
 });
 
 test("explicit post-application confirmation and single-reader guard are enforced", async () => {
-  const frames = [
-    { frame_json: '{"seq":1}', ack_token: "1" },
-    { frame_json: '{"seq":2}', ack_token: "2" },
+  const frames: NorthReceivedFrameBinding[] = [
+    {
+      kind: "deliver",
+      frame_json: '{"seq":1}',
+      ack_token: "1",
+      resume_from: undefined,
+      next_sequence: undefined,
+    },
+    {
+      kind: "deliver",
+      frame_json: '{"seq":2}',
+      ack_token: "2",
+      resume_from: undefined,
+      next_sequence: undefined,
+    },
   ];
   const confirmed: string[] = [];
   let releaseFirst: (() => void) | undefined;
@@ -157,9 +169,21 @@ test("nextEvent rejects sequenced deliveries instead of discarding ackToken", as
           async next_frame() {
             calls += 1;
             if (calls === 1) {
-              return { frame_json: '{"unseq":true}', ack_token: undefined };
+              return {
+                kind: "unsequenced",
+                frame_json: '{"unseq":true}',
+                ack_token: undefined,
+                resume_from: undefined,
+                next_sequence: undefined,
+              };
             }
-            return { frame_json: '{"seq":1}', ack_token: "1" };
+            return {
+              kind: "deliver",
+              frame_json: '{"seq":1}',
+              ack_token: "1",
+              resume_from: undefined,
+              next_sequence: undefined,
+            };
           },
           async confirm_processed() {},
           async close() {},
@@ -198,4 +222,107 @@ test("pre-aborted AbortSignal rejects before opening WebSocket", async () => {
     (err: unknown) => err instanceof NorthWasmError && err.kind === "interrupted",
   );
   assert.equal(loaded, false);
+});
+
+test("recovery delivery classifications and backpressure errors stay distinct", async () => {
+  const frames: NorthReceivedFrameBinding[] = [
+    {
+      kind: "gap",
+      frame_json: undefined,
+      ack_token: undefined,
+      resume_from: "4",
+      next_sequence: "9",
+    },
+    {
+      kind: "replay_expired",
+      frame_json: undefined,
+      ack_token: undefined,
+      resume_from: "2",
+      next_sequence: undefined,
+    },
+    {
+      kind: "interrupted",
+      frame_json: undefined,
+      ack_token: undefined,
+      resume_from: undefined,
+      next_sequence: undefined,
+    },
+    {
+      kind: "gap",
+      frame_json: undefined,
+      ack_token: undefined,
+      resume_from: "4",
+      next_sequence: "9",
+    },
+    {
+      kind: "replay_expired",
+      frame_json: undefined,
+      ack_token: undefined,
+      resume_from: "2",
+      next_sequence: undefined,
+    },
+    {
+      kind: "interrupted",
+      frame_json: undefined,
+      ack_token: undefined,
+      resume_from: undefined,
+      next_sequence: undefined,
+    },
+  ];
+  let throwBackpressure = true;
+  const fakeModule: NorthWasmModule = {
+    async default() {},
+    NorthWasmClient: {
+      async connect() {
+        return {
+          domain_name: "north.domain",
+          domain_version: "2",
+          async send_request() {
+            return "req-1";
+          },
+          async next_frame() {
+            if (throwBackpressure) {
+              throwBackpressure = false;
+              throw JSON.stringify({ kind: "backpressure", message: "window full" });
+            }
+            return frames.shift();
+          },
+          async confirm_processed() {},
+          async close() {},
+        };
+      },
+    },
+  };
+  const adapter = createNorthDomainAdapter(async () => fakeModule);
+  const client = await adapter.connect({
+    httpBaseUrl: "http://127.0.0.1:8080",
+    wsUrl: "ws://127.0.0.1:8080/raep/v3/ws",
+  });
+  await assert.rejects(
+    () => client.nextDelivery(),
+    (err: unknown) => err instanceof NorthWasmError && err.kind === "backpressure",
+  );
+  assert.deepEqual(await client.nextClassified(), {
+    kind: "gap",
+    resumeFrom: "4",
+    nextSequence: "9",
+  });
+  assert.deepEqual(await client.nextClassified(), {
+    kind: "replay_expired",
+    resumeFrom: "2",
+  });
+  assert.deepEqual(await client.nextClassified(), { kind: "interrupted" });
+  await assert.rejects(
+    () => client.nextDelivery(),
+    (err: unknown) => err instanceof NorthWasmError && err.kind === "gap",
+  );
+  await assert.rejects(
+    () => client.nextDelivery(),
+    (err: unknown) => err instanceof NorthWasmError && err.kind === "replay_expired",
+  );
+  await assert.rejects(
+    () => client.nextDelivery(),
+    (err: unknown) => err instanceof NorthWasmError && err.kind === "interrupted",
+  );
+  await client.close();
 });

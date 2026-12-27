@@ -7,6 +7,8 @@
 //! `confirm_processed(ack_token)` explicitly in contiguous FIFO order.
 //! Zero `unsafe` and zero `tokio`.
 
+pub mod protocol;
+
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod abort;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -30,30 +32,63 @@ mod wasm {
 
     const COMMAND_QUEUE_CAPACITY: usize = 16;
 
-    /// One frame delivered by `NorthWasmClient::next_frame`.
+    /// One classified frame or recovery state delivered by
+    /// `NorthWasmClient::next_frame`.
     ///
-    /// When `ack_token` is present, apply `frame_json` first and then call
-    /// `confirm_processed(ack_token)` in contiguous FIFO order.
+    /// - `kind == "deliver"`: apply `frame_json` first, then call
+    ///   `confirm_processed(ack_token)` in contiguous FIFO order.
+    /// - `kind == "unsequenced"`: `frame_json` carries no confirmation token.
+    /// - `kind == "gap"` / `"replay_expired"` / `"interrupted"`: recovery or
+    ///   reattachment is required (`resume_from` / `next_sequence` carry decimal
+    ///   `u64` strings). Duplicate, expired, and stale-generation frames are
+    ///   filtered out before crossing the JS boundary.
     #[wasm_bindgen]
     pub struct ReceivedFrame {
-        frame_json: String,
+        kind: &'static str,
+        frame_json: Option<String>,
         ack_token: Option<String>,
+        resume_from: Option<String>,
+        next_sequence: Option<String>,
     }
 
     #[wasm_bindgen]
     impl ReceivedFrame {
-        /// Serialized `north_domain::Frame` JSON payload.
+        /// Delivery classification (`deliver`, `unsequenced`, `gap`,
+        /// `replay_expired`, or `interrupted`).
         #[wasm_bindgen(getter)]
         #[must_use]
-        pub fn frame_json(&self) -> String {
+        pub fn kind(&self) -> String {
+            self.kind.to_owned()
+        }
+
+        /// Serialized `north_domain::Frame` JSON payload (present for
+        /// `deliver` and `unsequenced` only).
+        #[wasm_bindgen(getter)]
+        #[must_use]
+        pub fn frame_json(&self) -> Option<String> {
             self.frame_json.clone()
         }
 
-        /// Opaque confirmation token for sequenced `Delivery::Deliver` events.
+        /// Opaque confirmation token for sequenced `deliver` events.
         #[wasm_bindgen(getter)]
         #[must_use]
         pub fn ack_token(&self) -> Option<String> {
             self.ack_token.clone()
+        }
+
+        /// Last confirmed sequence (decimal `u64`) for `gap` or
+        /// `replay_expired`.
+        #[wasm_bindgen(getter)]
+        #[must_use]
+        pub fn resume_from(&self) -> Option<String> {
+            self.resume_from.clone()
+        }
+
+        /// Next observed sequence (decimal `u64`) for `gap`.
+        #[wasm_bindgen(getter)]
+        #[must_use]
+        pub fn next_sequence(&self) -> Option<String> {
+            self.next_sequence.clone()
         }
     }
 
@@ -183,9 +218,12 @@ mod wasm {
                 .await
                 .map_err(|_| js_error("closed", "client is closed"))?
                 .map_err(|encoded| JsValue::from_str(&encoded))?;
-            Ok(next.map(|(frame_json, ack_token)| ReceivedFrame {
-                frame_json,
-                ack_token,
+            Ok(next.map(|payload| ReceivedFrame {
+                kind: payload.kind,
+                frame_json: payload.frame_json,
+                ack_token: payload.ack_token,
+                resume_from: payload.resume_from,
+                next_sequence: payload.next_sequence,
             }))
         }
 

@@ -1,17 +1,23 @@
 //! Single `spawn_local` owner driving `Client<NorthDomain, BrowserCarrier<NorthDomain>>`.
 //!
 //! Sequenced `Delivery::Deliver` events are never confirmed before the
-//! application processes them: `next_frame()` returns `{ frame_json, ack_token }`
-//! and only an explicit, contiguous FIFO `confirm_processed(ack_token)` advances
-//! the confirmed cursor. Closing drops unconfirmed entries without confirming.
+//! application processes them: `next_frame()` returns a classified frame and
+//! only an explicit, contiguous FIFO `confirm_processed(ack_token)` advances
+//! the confirmed cursor. `ConfirmationBackpressure` is reported as a
+//! recoverable error while keeping the driver alive so pending deliveries can
+//! be confirmed (`102-01`). Duplicate, expired, and stale-generation frames are
+//! dropped internally, while recovery states (`gap`, `replay_expired`,
+//! `interrupted`) are surfaced explicitly (`102-02`). Closing drops unconfirmed
+//! entries without confirming.
 use super::errors::{encode_error, next_error, send_error, shutdown_error};
+use super::protocol::{DeliveryAction, classify_delivery, is_recoverable_next_error};
 use futures_channel::{mpsc, oneshot};
 use futures_util::{
     StreamExt,
     future::{Either, select},
 };
 use north_domain::{Envelope, NorthDomain, Request};
-use raep_client::{Client, Delivery, NextError, Processed};
+use raep_client::{Client, NextError, Processed};
 use raep_web::BrowserCarrier;
 use std::collections::VecDeque;
 
@@ -19,7 +25,36 @@ pub(super) const CONFIRM_WINDOW: usize = 16;
 
 pub(super) type WireClient = Client<NorthDomain, BrowserCarrier<NorthDomain>>;
 pub(super) type WireResult<T> = Result<T, String>;
-pub(super) type DeliveryPayload = (String, Option<String>);
+
+pub(super) struct DeliveryPayload {
+    pub(super) kind: &'static str,
+    pub(super) frame_json: Option<String>,
+    pub(super) ack_token: Option<String>,
+    pub(super) resume_from: Option<String>,
+    pub(super) next_sequence: Option<String>,
+}
+
+impl DeliveryPayload {
+    fn framed(kind: &'static str, frame_json: String, ack_token: Option<String>) -> Self {
+        Self {
+            kind,
+            frame_json: Some(frame_json),
+            ack_token,
+            resume_from: None,
+            next_sequence: None,
+        }
+    }
+
+    fn recovery(kind: &'static str, resume_from: Option<u64>, next_sequence: Option<u64>) -> Self {
+        Self {
+            kind,
+            frame_json: None,
+            ack_token: None,
+            resume_from: resume_from.map(|v| v.to_string()),
+            next_sequence: next_sequence.map(|v| v.to_string()),
+        }
+    }
+}
 
 pub(super) enum Command {
     Send {
@@ -51,28 +86,66 @@ impl OwnerState {
         outcome: Result<Option<Processed<NorthDomain>>, NextError<raep_web::WebError>>,
     ) -> bool {
         match outcome {
-            Ok(Some(processed)) => match serde_json::to_string(&processed.frame) {
-                Ok(frame_json) => {
-                    let ack_token = match processed.delivery {
-                        Delivery::Deliver { sequence } => {
+            Ok(Some(processed)) => match classify_delivery(&processed.delivery) {
+                DeliveryAction::Deliver { sequence } => {
+                    match serde_json::to_string(&processed.frame) {
+                        Ok(frame_json) => {
                             let token = sequence.to_string();
                             self.pending_confirms.push_back((token.clone(), processed));
-                            Some(token)
+                            let _ = waiter.send(Ok(Some(DeliveryPayload::framed(
+                                "deliver",
+                                frame_json,
+                                Some(token),
+                            ))));
+                            true
                         }
-                        Delivery::Duplicate { .. }
-                        | Delivery::Expired { .. }
-                        | Delivery::StaleGeneration { .. }
-                        | Delivery::Unsequenced
-                        | Delivery::Gap { .. }
-                        | Delivery::Interrupted
-                        | Delivery::ReplayExpired { .. } => None,
-                    };
-                    let _ = waiter.send(Ok(Some((frame_json, ack_token))));
+                        Err(err) => {
+                            let _ = waiter.send(Err(encode_error("protocol", &err.to_string())));
+                            false
+                        }
+                    }
+                }
+                DeliveryAction::Unsequenced => match serde_json::to_string(&processed.frame) {
+                    Ok(frame_json) => {
+                        let _ = waiter.send(Ok(Some(DeliveryPayload::framed(
+                            "unsequenced",
+                            frame_json,
+                            None,
+                        ))));
+                        true
+                    }
+                    Err(err) => {
+                        let _ = waiter.send(Err(encode_error("protocol", &err.to_string())));
+                        false
+                    }
+                },
+                DeliveryAction::Ignore => {
+                    self.pending_next = Some(waiter);
                     true
                 }
-                Err(err) => {
-                    let _ = waiter.send(Err(encode_error("protocol", &err.to_string())));
-                    false
+                DeliveryAction::Gap { resume_from, next } => {
+                    let _ = waiter.send(Ok(Some(DeliveryPayload::recovery(
+                        "gap",
+                        Some(resume_from),
+                        Some(next),
+                    ))));
+                    true
+                }
+                DeliveryAction::ReplayExpired { resume_from } => {
+                    let _ = waiter.send(Ok(Some(DeliveryPayload::recovery(
+                        "replay_expired",
+                        Some(resume_from),
+                        None,
+                    ))));
+                    true
+                }
+                DeliveryAction::Interrupted => {
+                    let _ = waiter.send(Ok(Some(DeliveryPayload::recovery(
+                        "interrupted",
+                        None,
+                        None,
+                    ))));
+                    true
                 }
             },
             Ok(None) => {
@@ -80,8 +153,9 @@ impl OwnerState {
                 false
             }
             Err(err) => {
+                let keep_open = is_recoverable_next_error(&err);
                 let _ = waiter.send(Err(next_error(&err)));
-                false
+                keep_open
             }
         }
     }
