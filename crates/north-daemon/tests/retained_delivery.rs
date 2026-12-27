@@ -180,6 +180,20 @@ async fn exercise(
 
 #[tokio::test]
 async fn retained_result_survives_connection_loss_with_fresh_authority() -> Check {
+    run_retained_test(north_operation_api::SideEffect::ReadOnly, exercise).await
+}
+
+#[path = "retained_delivery/displaced.rs"]
+mod displaced;
+
+async fn run_retained_test<F, Fut>(
+    side_effect: north_operation_api::SideEffect,
+    scenario: F,
+) -> Check
+where
+    F: FnOnce(Endpoint, Arc<AtomicBool>, Arc<AtomicUsize>, Arc<Notify>, Arc<Notify>) -> Fut,
+    Fut: std::future::Future<Output = Check>,
+{
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let listen = listener.local_addr()?;
     drop(listener);
@@ -205,6 +219,7 @@ async fn retained_result_survives_connection_loss_with_fresh_authority() -> Chec
             name: ExtensionName::new("fixture.retained")?,
             version: ContractVersion::new("1")?,
         },
+        side_effect,
         calls: calls.clone(),
         started: started.clone(),
         release: release.clone(),
@@ -247,7 +262,7 @@ async fn retained_result_survives_connection_loss_with_fresh_authority() -> Chec
     let client = async {
         let result = tokio::time::timeout(Duration::from_secs(10), async {
             start.await?;
-            exercise(endpoint, allowed, calls, started, release).await
+            scenario(endpoint, allowed, calls, started, release).await
         })
         .await;
         stop.cancel();
