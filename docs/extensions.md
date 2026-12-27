@@ -388,3 +388,10 @@ the result. The adapter signals cancellation and waits for physical settlement
 before reclaiming capacity. An uncooperative body can delay shutdown.
 Other callers of `admit_behavior` retain cancellation-by-drop semantics.
 An interruption after a possible effect remains indeterminate.
+
+## Shell tool environment note
+
+When composing `north-shell`, the SDK `ShellTool` runs commands under a
+sanitized `PATH`. Host toolchains such as `rustc` (via `rustup` shims) and
+the system linker `cc` are not found by default unless referenced explicitly
+or provided through the shell configuration.
