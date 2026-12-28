@@ -118,18 +118,18 @@ try {
     throw new Error("unexpected domain: " + client.domain.name + "@" + client.domain.version);
   }
 
-  // Strictly parse and handle BEFORE confirming any sequenced delivery.
+  // Buffer sequenced deliveries that race ahead of responses so nothing is dropped or prematurely ACKed.
+  const earlyDeliveries = [];
   const nextResponse = async (reqId) => {
     while (true) {
       const delivery = await client.nextDelivery();
       if (!delivery) throw new Error("closed waiting for response " + reqId);
-      const frame = delivery.event;
-      const isMatch = frame.header?.metadata?.request === reqId;
-      const msg = frame.message;
       if (delivery.ackToken !== undefined) {
-        await client.confirmProcessed(delivery.ackToken);
+        earlyDeliveries.push(delivery);
+        continue;
       }
-      if (isMatch) return msg;
+      const frame = delivery.event;
+      if (frame.header?.metadata?.request === reqId) return frame.message;
     }
   };
 
@@ -172,7 +172,7 @@ try {
   let checkedOutOfOrder = false;
   let sawTerminal = false;
   while (!sawTerminal) {
-    const delivery = await client.nextDelivery();
+    const delivery = earlyDeliveries.length > 0 ? earlyDeliveries.shift() : await client.nextDelivery();
     if (!delivery) throw new Error("closed before terminal");
     if (delivery.ackToken !== undefined) {
       if (!checkedOutOfOrder) {

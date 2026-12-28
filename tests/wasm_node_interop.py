@@ -42,7 +42,7 @@ const adapter = createNorthDomainAdapter(async () => {
 async function runMode(auth) {
   // Wrong bearer must fail before opening a usable session.
   await assert.rejects(
-    () => RaepClient.connect({ endpoint, token: "wrong-token-value-123456", auth, origin, domain: adapter }),
+    () => RaepClient.connect({ endpoint, token: "wrong-token-value-123456", auth, origin, domain: adapter, connectTimeoutMs: 5000 }),
     (err) => err instanceof RaepClientError || err instanceof NorthWasmError,
   );
   let cookiePair;
@@ -75,17 +75,17 @@ async function runMode(auth) {
   assert.equal(client.domain.name, "north.domain");
   assert.equal(client.domain.version, "2");
 
+  const earlyDeliveries = [];
   const nextResponse = async (reqId) => {
     while (true) {
       const delivery = await client.nextDelivery();
       assert.ok(delivery, `closed waiting for ${reqId}`);
-      const frame = delivery.event;
-      const match = frame.header?.metadata?.request === reqId;
-      const msg = frame.message;
       if (delivery.ackToken !== undefined) {
-        await client.confirmProcessed(delivery.ackToken);
+        earlyDeliveries.push(delivery);
+        continue;
       }
-      if (match) return msg;
+      const frame = delivery.event;
+      if (frame.header?.metadata?.request === reqId) return frame.message;
     }
   };
 
@@ -123,7 +123,7 @@ async function runMode(auth) {
   let ackCount = 0;
   let sawTerminal = false;
   while (!sawTerminal) {
-    const d = await client.nextDelivery();
+    const d = earlyDeliveries.length > 0 ? earlyDeliveries.shift() : await client.nextDelivery();
     assert.ok(d, "closed before terminal");
     if (d.ackToken !== undefined) {
       const ev = d.event.message;
