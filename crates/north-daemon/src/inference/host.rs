@@ -21,6 +21,7 @@ pub(crate) struct InferenceLifetime {
     pub(crate) activation: Arc<Activation>,
     pub(crate) revoked: CancellationToken,
     pub(crate) provenance: Arc<crate::inference::provenance::Provenance>,
+    pub(crate) blobs: Arc<dyn norte::BlobStore>,
 }
 
 /// Host services for one daemon instance.
@@ -34,6 +35,7 @@ pub(crate) struct InferenceServices<S: Store> {
     revoked: CancellationToken,
     reserved: BTreeSet<HostServiceDeclaration>,
     provenance: Arc<crate::inference::provenance::Provenance>,
+    blobs: Arc<dyn norte::BlobStore>,
 }
 
 impl<S: Store> InferenceServices<S> {
@@ -55,6 +57,7 @@ impl<S: Store> InferenceServices<S> {
             revoked: lifetime.revoked,
             reserved: reserved_declarations()?,
             provenance: lifetime.provenance,
+            blobs: lifetime.blobs,
         })
     }
 }
@@ -91,6 +94,7 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for InferenceServices<S
             activation: Arc::clone(&self.activation),
             revoked: self.revoked.clone(),
             provenance: Arc::clone(&self.provenance),
+            blobs: Arc::clone(&self.blobs),
         }))?;
         Ok(set)
     }

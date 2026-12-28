@@ -31,7 +31,7 @@ fn conversations_contract_identity_and_schema() -> Result<(), Box<dyn std::error
     ];
     for (name, version, expected) in identities {
         assert_eq!(name, expected);
-        assert_eq!(version, "0.1.0");
+        assert_eq!(version, "0.2.0");
     }
     let input: CreateConversationInput = serde_json::from_str(r#"{"name":"demo"}"#)?;
     assert_eq!(input.name, "demo");

@@ -27,7 +27,12 @@ impl<S: Store + Send + Sync + 'static> ResourceAccess<NorthDomain> for Host<S> {
                     .exists(&self.owner, &session_id(session)?)
                     .await
                     .map_err(|error| failure(&error)),
-                // North hosts no registry of extension-owned resources and
+                ResourceRef::Extension(ext)
+                    if ext.kind.as_str() == north_domain::ARTIFACT_EXTENSION_NAME =>
+                {
+                    Ok(self.artifacts.belongs_to(principal, session, &ext.id))
+                }
+                // North hosts no registry of other extension-owned resources and
                 // cannot prove that a particular extension resource belongs to
                 // this session. Extension operations are addressed through
                 // their session resource and exact operation contract, where
@@ -44,12 +49,24 @@ impl<S: Store + Send + Sync + 'static> ResourceAccess<NorthDomain> for Host<S> {
 
     fn resolve<'a>(
         &'a self,
-        _: &'a Principal,
-        _: &'a ResourceRef,
+        principal: &'a Principal,
+        resource: &'a ResourceRef,
     ) -> RuntimeFuture<'a, ResourceResult<NorthDomain>> {
-        // The stock host serves no resource projection: discovery and
-        // operations are its read surface. This is an explicit
-        // unsupported, not a silent empty result.
-        Box::pin(async { Err(RuntimeError::Unsupported) })
+        Box::pin(async move {
+            let _operation = self.enter(principal)?;
+            match resource {
+                ResourceRef::Extension(ext)
+                    if ext.kind.as_str() == north_domain::ARTIFACT_EXTENSION_NAME =>
+                {
+                    let part = self.artifacts.resolve_part(principal, &ext.id)?;
+                    Ok(ResourceResult {
+                        resource: resource.clone(),
+                        content: vec![part],
+                    })
+                }
+                // Other resource projections are not served by the stock host.
+                _ => Err(RuntimeError::Unsupported),
+            }
+        })
     }
 }

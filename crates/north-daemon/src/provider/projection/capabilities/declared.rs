@@ -28,24 +28,28 @@ fn modalities(
     partial: &mut PartialCapabilities,
     negatives: &mut Negatives,
 ) -> Result<(), EvidenceError> {
-    let input = read(
-        generation.input.get(&Modality::Text),
-        overrides
-            .modalities
-            .as_ref()
-            .is_some_and(|value| value.input.is_some()),
-    )?;
-    let input = match input {
-        Some(true) => Some(BTreeMap::from([(
-            Modality::Text,
-            ModalityLimits::default(),
-        )])),
-        Some(false) => {
-            negatives.text_input = true;
-            Some(BTreeMap::new())
+    let input_overridden = overrides
+        .modalities
+        .as_ref()
+        .is_some_and(|value| value.input.is_some());
+    let mut input_map = BTreeMap::new();
+    let mut saw_input = false;
+    for modality in [Modality::Text, Modality::Image, Modality::Document] {
+        match read(generation.input.get(&modality), input_overridden)? {
+            Some(true) => {
+                saw_input = true;
+                input_map.insert(modality, ModalityLimits::default());
+            }
+            Some(false) => {
+                saw_input = true;
+                if modality == Modality::Text {
+                    negatives.text_input = true;
+                }
+            }
+            None => {}
         }
-        None => None,
-    };
+    }
+    let input = saw_input.then_some(input_map);
     let output = read(
         generation.output.get(&Modality::Text),
         overrides

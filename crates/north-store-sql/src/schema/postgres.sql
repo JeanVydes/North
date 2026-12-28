@@ -10,6 +10,7 @@ CREATE TABLE sessions(
     session BYTEA NOT NULL CHECK(octet_length(session) BETWEEN 1 AND 256),
     request BYTEA NOT NULL CHECK(octet_length(request) BETWEEN 1 AND 256),
     fingerprint BYTEA NOT NULL CHECK(octet_length(fingerprint) BETWEEN 1 AND 256),
+    agent_policy BYTEA CHECK(octet_length(agent_policy) BETWEEN 1 AND 8192),
     closed BOOLEAN NOT NULL,
     PRIMARY KEY(principal,scope,session),
     UNIQUE(principal,scope,request)

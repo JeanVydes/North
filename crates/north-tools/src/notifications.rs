@@ -15,6 +15,21 @@ use uuid::Uuid;
 /// Recommended bounded queue capacity for a single notification subscriber.
 pub const DEFAULT_NOTIFICATION_CAPACITY: usize = 128;
 
+/// Explicit presentation policy attached to an extension notification.
+///
+/// Defaults to [`Self::Internal`] (fail-closed) so unclassified extension
+/// messages never leak their body into a user-visible transcript.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum NotificationVisibility {
+    /// Display the notification body attributed to the authenticated provider.
+    UserVisible,
+    /// Display only a compact activity summary without exposing the body.
+    ActivityOnly,
+    /// Keep hidden from user-visible transcripts.
+    #[default]
+    Internal,
+}
+
 /// One asynchronous notification emitted by a tool provider after the
 /// originating tool call has already settled.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +43,8 @@ pub struct ToolNotification {
     /// Native message payload delivered with host-authenticated extension
     /// provenance, never as human-authored input.
     pub message: Message,
+    /// Explicit fail-closed visibility classification for transcript rendering.
+    pub visibility: NotificationVisibility,
 }
 
 /// Per-subscriber acknowledgment handle tying notification channel transit to
@@ -77,5 +94,5 @@ impl ServiceContract for ToolNotificationContract {
     type Service = dyn ToolNotificationSource;
 
     const ID: &'static str = "north.tools.notifications";
-    const VERSION: &'static str = "0.1.0";
+    const VERSION: &'static str = "0.2.0";
 }

@@ -57,6 +57,7 @@ impl Fixture {
             supervisor,
             text,
             agents,
+            Arc::new(crate::wire::ArtifactStore::default()),
             Arc::new(OperationGate::default()),
         )?;
         Ok(Self {
@@ -230,3 +231,6 @@ async fn session_creation_does_not_consult_text_bindings_and_kinds_are_explicit(
     );
     fixture.stop().await
 }
+
+#[path = "host_access_workspace.rs"]
+mod workspace;

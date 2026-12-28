@@ -2,7 +2,8 @@
 
 use north_runtime::{
     Admission, AdmissionGeneration, Change, EncodedResult, ExecutionId, Fingerprint, Owner,
-    RequestKey, Revision, SessionId, Snapshot, State, StoreError, Stored, Submission,
+    RequestKey, Revision, SessionAgentBinding, SessionId, Snapshot, State, StoreError, Stored,
+    Submission,
 };
 
 use super::super::Tables;
@@ -71,19 +72,19 @@ pub(super) fn create_session_op(
     key: &RequestKey,
     fingerprint: &Fingerprint,
     session: &SessionId,
-    agent: Option<String>,
+    policy: Option<SessionAgentBinding>,
     generation: AdmissionGeneration,
 ) -> Out<SessionId> {
     state.wal.ensure_healthy().map_err(StoreError::Backend)?;
     let before = state.tables.sessions.len();
     let mut next = map_infallible(state.tables.try_clone())?;
-    let id = match agent {
-        Some(agent) => map_infallible(next.create_with_agent_record(
+    let id = match policy {
+        Some(policy) => map_infallible(next.create_with_policy_record(
             owner,
             key,
             fingerprint,
             session,
-            agent,
+            policy,
             generation,
         ))?,
         None => map_infallible(next.create_in_generation_record(
@@ -224,23 +225,6 @@ pub(super) fn cancel_op(
         commit_three_phase(state, op, next)?;
     }
     Ok(snapshot)
-}
-
-pub(super) fn record_session_agent_op(
-    state: &mut PersistentState,
-    owner: &Owner,
-    session: &SessionId,
-    agent: String,
-) -> Out<()> {
-    state.wal.ensure_healthy().map_err(StoreError::Backend)?;
-    let mut next = map_infallible(state.tables.try_clone())?;
-    map_infallible(next.record_session_agent_for(owner, session, agent.clone()))?;
-    let op = WalOp::RecordSessionAgent {
-        owner: PersistedOwner::from_domain(owner),
-        session: session.as_str().to_owned(),
-        agent,
-    };
-    commit_three_phase(state, op, next)
 }
 
 pub(super) fn close_op(state: &mut PersistentState, owner: &Owner, session: &SessionId) -> Out<()> {

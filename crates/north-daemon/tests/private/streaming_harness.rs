@@ -1,5 +1,20 @@
 //! Real daemon inference host harness for supervised streaming tests.
 
+struct EmptyBlobs;
+
+#[async_trait]
+impl norte::BlobStore for EmptyBlobs {
+    async fn put(&self, _: &[u8]) -> norte::Result<norte::BlobId> {
+        Err(norte::Error::InvalidInput("blobs unavailable".to_owned()))
+    }
+    async fn get(&self, id: norte::BlobId) -> norte::Result<Vec<u8>> {
+        Err(norte::Error::BlobNotFound(id))
+    }
+    async fn contains(&self, _: norte::BlobId) -> norte::Result<bool> {
+        Ok(false)
+    }
+}
+
 #[path = "streaming_model.rs"]
 mod model;
 
@@ -117,6 +132,7 @@ impl Harness {
                 activation,
                 revoked: revoked.clone(),
                 provenance: prov,
+                blobs: Arc::new(EmptyBlobs),
             },
         )?;
         let required = BTreeMap::from([(

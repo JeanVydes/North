@@ -56,11 +56,14 @@ fn modalities(
     {
         return Err(EvidenceError::Disputed);
     }
-    if input.keys().any(|value| *value != Modality::Text) {
+    if input
+        .keys()
+        .any(|value| !matches!(value, Modality::Text | Modality::Image | Modality::Document))
+    {
         return Err(EvidenceError::Unsupported);
     }
-    if let Some(limits) = input.get(&Modality::Text) {
-        *builder = std::mem::take(builder).input_limits(Modality::Text, limits.clone());
+    for (modality, limits) in &input {
+        *builder = std::mem::take(builder).input_limits(*modality, limits.clone());
     }
     let output: BTreeSet<Modality> = override_modalities
         .and_then(|value| value.output.as_ref())

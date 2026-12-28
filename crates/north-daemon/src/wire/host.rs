@@ -8,10 +8,12 @@ pub(crate) use text::TextServices;
 
 use super::{OperationGate, WireError};
 use keys::identity;
-use north_domain::{NorthAgent, NorthDomain, NorthResource, NorthSessionTarget};
+use north_domain::{
+    AgentWorkspaceScope, NorthAgent, NorthDomain, NorthResource, NorthSessionTarget,
+};
 use north_operation_api::{InvocationContext, ResourceRef};
 use north_runtime::supervisor::{BoundModel, SupervisionError, Supervisor};
-use north_runtime::{self as domain, Owner, SessionKind, Store};
+use north_runtime::{self as domain, Owner, SessionAgentBinding, SessionKind, Store};
 use raep_ports::{AgentDiscovery, RuntimeError, RuntimeFuture, SessionAccess};
 use raep_types::{ExecutionId, Principal, SessionId, SubjectId};
 use std::sync::Arc;
@@ -22,6 +24,7 @@ pub(crate) struct Host<S: Store> {
     pub(super) principal: Principal,
     pub(super) text: Option<TextServices>,
     pub(super) agents: Arc<dyn north_agents::AgentRegistry>,
+    pub(super) artifacts: Arc<super::ArtifactStore>,
     owner: Owner,
     supervisor: Supervisor<S>,
     pub(super) gate: Arc<OperationGate>,
@@ -33,6 +36,7 @@ impl<S: Store> Host<S> {
         supervisor: Supervisor<S>,
         text: Option<TextServices>,
         agents: Arc<dyn north_agents::AgentRegistry>,
+        artifacts: Arc<super::ArtifactStore>,
         gate: Arc<OperationGate>,
     ) -> Result<Self, WireError> {
         Ok(Self {
@@ -43,6 +47,7 @@ impl<S: Store> Host<S> {
             },
             text,
             agents,
+            artifacts,
             owner,
             supervisor,
             gate,
@@ -164,7 +169,7 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
     ) -> RuntimeFuture<'a, SessionId> {
         Box::pin(async move {
             let _operation = self.enter(ctx.principal())?;
-            let (kind, agent_id) = match target {
+            let (kind, policy) = match target {
                 NorthSessionTarget::Agent(agent) => {
                     if self.agents.get(agent).is_none()
                         || ctx.key().resource()
@@ -172,7 +177,34 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
                     {
                         return Err(RuntimeError::NotFound);
                     }
-                    (SessionKind::Agent, Some(agent.clone()))
+                    (
+                        SessionKind::Agent,
+                        Some(SessionAgentBinding::Fixed(agent.as_str().to_owned())),
+                    )
+                }
+                NorthSessionTarget::AgentWorkspace(scope) => {
+                    if ctx.key().resource() != &ResourceRef::Server {
+                        return Err(RuntimeError::NotFound);
+                    }
+                    let binding = match scope {
+                        AgentWorkspaceScope::AllowList(allowed) => {
+                            if allowed.is_empty()
+                                || allowed.iter().any(|id| self.agents.get(id).is_none())
+                            {
+                                return Err(RuntimeError::NotFound);
+                            }
+                            SessionAgentBinding::WorkspaceAllowList(
+                                allowed.iter().map(|id| id.as_str().to_owned()).collect(),
+                            )
+                        }
+                        AgentWorkspaceScope::AllAuthorized => {
+                            SessionAgentBinding::WorkspaceAllAuthorized
+                        }
+                    };
+                    binding
+                        .validate()
+                        .map_err(|_| RuntimeError::InvalidIdentifier)?;
+                    (SessionKind::AgentWorkspace, Some(binding))
                 }
                 NorthSessionTarget::Service => {
                     if ctx.key().resource() != &ResourceRef::Server {
@@ -198,13 +230,7 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
             let proposed = session_id(&SessionId::generate())?;
             let id = self
                 .supervisor
-                .create(
-                    &self.owner,
-                    &key,
-                    &fingerprint,
-                    &proposed,
-                    agent_id.as_ref().map(north_domain::NorthAgentId::as_str),
-                )
+                .create(&self.owner, &key, &fingerprint, &proposed, policy.as_ref())
                 .await
                 .map_err(|error| failure(&error))?;
             SessionId::new(id.as_str()).map_err(|_| RuntimeError::InvalidIdentifier)
@@ -238,7 +264,9 @@ impl<S: Store + Send + Sync + 'static> SessionAccess<NorthDomain> for Host<S> {
             self.supervisor
                 .close(&self.owner, &session_id(session)?)
                 .await
-                .map_err(|error| failure(&error))
+                .map_err(|error| failure(&error))?;
+            self.artifacts.release_session(ctx.principal(), session);
+            Ok(())
         })
     }
 }

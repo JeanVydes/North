@@ -75,7 +75,7 @@ pub(crate) struct Session {
     pub(crate) key: RequestKey,
     pub(crate) fingerprint: Fingerprint,
     pub(crate) open: bool,
-    pub(crate) agent: Option<String>,
+    pub(crate) policy: Option<north_runtime::SessionAgentBinding>,
     pub(crate) generation: AdmissionGeneration,
     pub(crate) generation_floor: AdmissionGeneration,
 }

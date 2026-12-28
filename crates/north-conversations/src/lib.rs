@@ -44,7 +44,7 @@ pub use mutation::{
     RenameConversation, RevertConversation, TransitionConversation,
 };
 pub use operation::ConversationOperationSource;
-pub use provenance::MessageProvenance;
+pub use provenance::{ExtensionVisibility, MessageProvenance};
 pub use service::contract::ConversationsContract;
 pub use service::writer::{ConversationWriter, release_after};
 pub use store::ConversationStore;

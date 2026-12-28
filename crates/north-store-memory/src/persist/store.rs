@@ -4,13 +4,13 @@ use std::{future::Future, num::NonZeroUsize};
 
 use north_runtime::{
     Admission, AdmissionGeneration, Change, Cursor, ExecutionId, Fingerprint, GenerationWatermarks,
-    Observation, Owner, RequestKey, ResultReadScope, RetainedStatus, Revision, SessionId,
-    SessionKind, Snapshot, Store, StoreError, Submission,
+    Observation, Owner, RequestKey, ResultReadScope, RetainedStatus, Revision, SessionAgentBinding,
+    SessionId, SessionKind, Snapshot, Store, StoreError, Submission,
 };
 
 use super::mutate::{
     Out, OwnedChange, ack_observations_op, admit_op, cancel_op, change_op, close_op,
-    create_session_op, mutate_snapshot, record_session_agent_op,
+    create_session_op, mutate_snapshot,
 };
 use super::{PersistentMemory, map_infallible};
 
@@ -76,14 +76,14 @@ impl Store for PersistentMemory {
     }
 
     #[rustfmt::skip]
-    fn create_with_agent(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId, agent: &str) -> impl Future<Output = Out<SessionId>> + Send {
-        self.create_with_agent_in_generation(owner, key, fingerprint, session, agent, AdmissionGeneration::INITIAL)
+    fn create_with_policy(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId, policy: &SessionAgentBinding) -> impl Future<Output = Out<SessionId>> + Send {
+        self.create_with_policy_in_generation(owner, key, fingerprint, session, policy, AdmissionGeneration::INITIAL)
     }
 
     #[rustfmt::skip]
-    fn create_with_agent_in_generation(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId, agent: &str, generation: AdmissionGeneration) -> impl Future<Output = Out<SessionId>> + Send {
-        let (owner, key, fingerprint, session, agent) = (owner.clone(), key.clone(), fingerprint.clone(), session.clone(), agent.to_owned());
-        self.dispatch(move |state| create_session_op(state, &owner, &key, &fingerprint, &session, Some(agent), generation))
+    fn create_with_policy_in_generation(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId, policy: &SessionAgentBinding, generation: AdmissionGeneration) -> impl Future<Output = Out<SessionId>> + Send {
+        let (owner, key, fingerprint, session, policy) = (owner.clone(), key.clone(), fingerprint.clone(), session.clone(), policy.clone());
+        self.dispatch(move |state| create_session_op(state, &owner, &key, &fingerprint, &session, Some(policy), generation))
     }
 
     fn exists(&self, owner: &Owner, session: &SessionId) -> impl Future<Output = Out<bool>> + Send {
@@ -100,23 +100,13 @@ impl Store for PersistentMemory {
         self.read_state(move |tables| Ok(tables.session_kind_of(&owner, &session)))
     }
 
-    fn session_agent(
+    fn session_agent_policy(
         &self,
         owner: &Owner,
         session: &SessionId,
-    ) -> impl Future<Output = Out<Option<String>>> + Send {
+    ) -> impl Future<Output = Out<Option<SessionAgentBinding>>> + Send {
         let (owner, session) = (owner.clone(), session.clone());
-        self.read_state(move |tables| Ok(tables.session_agent_of(&owner, &session)))
-    }
-
-    fn record_session_agent(
-        &self,
-        owner: &Owner,
-        session: &SessionId,
-        agent: &str,
-    ) -> impl Future<Output = Out<()>> + Send {
-        let (owner, session, agent) = (owner.clone(), session.clone(), agent.to_owned());
-        self.dispatch(move |state| record_session_agent_op(state, &owner, &session, agent))
+        self.read_state(move |tables| Ok(tables.session_agent_policy_of(&owner, &session)))
     }
 
     fn close(&self, owner: &Owner, session: &SessionId) -> impl Future<Output = Out<()>> + Send {

@@ -105,17 +105,6 @@ pub(super) fn apply_op(
                 .sessions
                 .push(decode_session(raw).map_err(|_| PersistenceError::Corrupt)?);
         }
-        WalOp::RecordSessionAgent {
-            owner,
-            session,
-            agent,
-        } => {
-            let owner = owner.to_domain().map_err(|_| PersistenceError::Corrupt)?;
-            let sid = SessionId::new(session.clone()).map_err(|_| PersistenceError::Corrupt)?;
-            tables
-                .record_session_agent_for(&owner, &sid, agent.clone())
-                .map_err(|_| PersistenceError::Corrupt)?;
-        }
         WalOp::CloseSession { owner, session } => {
             let owner = owner.to_domain().map_err(|_| PersistenceError::Corrupt)?;
             let sid = SessionId::new(session.clone()).map_err(|_| PersistenceError::Corrupt)?;

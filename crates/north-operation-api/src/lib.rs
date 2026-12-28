@@ -19,7 +19,7 @@ pub use contribution::{OperationContract, OperationContributor, OperationSource}
 pub use error::OperationError;
 pub use north_domain::NorthDomain;
 pub use registrar::{OperationRegistrar, SupervisedWork};
-pub use session_binding::{SessionBinding, SessionBindingContract};
+pub use session_binding::{SessionAgentPolicy, SessionBinding, SessionBindingContract};
 
 pub use raep_ports::{OperationHandler, OperationSpec, RuntimeError, RuntimeFuture};
 pub use raep_types::{

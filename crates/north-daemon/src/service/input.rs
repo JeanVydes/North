@@ -37,6 +37,7 @@ pub(super) fn build_router<S: north_runtime::Store + Send + Sync + 'static>(
     host_deps: (
         Option<crate::wire::TextServices>,
         std::sync::Arc<dyn north_agents::AgentRegistry>,
+        std::sync::Arc<crate::wire::ArtifactStore>,
         std::sync::Arc<crate::wire::OperationGate>,
     ),
     operations: OperationsBundle,
@@ -45,10 +46,10 @@ pub(super) fn build_router<S: north_runtime::Store + Send + Sync + 'static>(
         std::sync::Arc<dyn raep_ports::DurableSessionJournal<north_domain::NorthDomain>>,
     >,
 ) -> Result<axum::Router, super::DaemonError<S::Error>> {
-    let (text, agents, gate) = host_deps;
+    let (text, agents, artifacts, gate) = host_deps;
     let observations =
         crate::wire::Observations::new(owner.clone(), supervisor.observations(), gate.clone());
-    let host = crate::wire::Host::new(owner, supervisor, text, agents, gate)?;
+    let host = crate::wire::Host::new(owner, supervisor, text, agents, artifacts, gate)?;
     crate::wire::prepare(
         endpoint,
         protocol,

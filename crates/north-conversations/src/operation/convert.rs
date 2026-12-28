@@ -4,11 +4,12 @@
 
 use crate::contract::{
     ConversationReceiptWire, ConversationSnapshotWire, EntryEvidenceWire, EntryWire,
-    MessageBoundaryWire, MessageProvenanceWire, ToolDisclosureWire, ToolReferenceWire,
+    ExtensionVisibilityWire, MessageBoundaryWire, MessageProvenanceWire, ToolDisclosureWire,
+    ToolReferenceWire,
 };
 use crate::{
     CommitReceipt, ContentRevision, ConversationId, ConversationSnapshot, ConversationVersion,
-    ItemId, MessageEntry, MessageProvenance, Revision, SegmentId, Sequence,
+    ExtensionVisibility, ItemId, MessageEntry, MessageProvenance, Revision, SegmentId, Sequence,
 };
 use norte_core::Digest;
 use north_operation_api::RuntimeError;
@@ -57,9 +58,17 @@ fn provenance_to_wire(provenance: &MessageProvenance) -> MessageProvenanceWire {
     match provenance {
         MessageProvenance::User => MessageProvenanceWire::User,
         MessageProvenance::Model => MessageProvenanceWire::Model,
-        MessageProvenance::Extension(id) => {
-            MessageProvenanceWire::Extension(id.as_str().to_owned())
-        }
+        MessageProvenance::Extension {
+            extension,
+            visibility,
+        } => MessageProvenanceWire::Extension {
+            extension: extension.as_str().to_owned(),
+            visibility: match visibility {
+                ExtensionVisibility::UserVisible => ExtensionVisibilityWire::UserVisible,
+                ExtensionVisibility::ActivityOnly => ExtensionVisibilityWire::ActivityOnly,
+                ExtensionVisibility::Internal => ExtensionVisibilityWire::Internal,
+            },
+        },
     }
 }
 

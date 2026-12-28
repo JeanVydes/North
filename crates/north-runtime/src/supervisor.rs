@@ -25,8 +25,8 @@ pub use retained::{BehaviorRequest, RetainedReader};
 pub use stream::{SupervisedStream, generate_supervised_stream};
 
 use crate::{
-    Admission, ExecutionId, Fingerprint, Owner, RequestKey, SessionId, SessionKind, Store,
-    Submission,
+    Admission, ExecutionId, Fingerprint, Owner, RequestKey, SessionAgentBinding, SessionId,
+    SessionKind, Store, Submission,
 };
 use errors::store_error;
 use norte_core::ModelRequest;
@@ -183,19 +183,19 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         key: &RequestKey,
         fingerprint: &Fingerprint,
         session: &SessionId,
-        agent: Option<&str>,
+        policy: Option<&SessionAgentBinding>,
     ) -> Supervised<SessionId, S::Error> {
         self.shared.authorize(owner)?;
         if let Some(coordinator) = &self.shared.epoch {
             return coordinator
-                .create_session(&self.shared.store, owner, key, fingerprint, session, agent)
+                .create_session(&self.shared.store, owner, key, fingerprint, session, policy)
                 .await;
         }
-        let id = match agent {
-            Some(agent) => {
+        let id = match policy {
+            Some(policy) => {
                 self.shared
                     .store
-                    .create_with_agent(owner, key, fingerprint, session, agent)
+                    .create_with_policy(owner, key, fingerprint, session, policy)
                     .await
             }
             None => {
@@ -239,19 +239,19 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
             .map_err(store_error)
     }
 
-    /// Reads the concrete agent id bound to an open owned agent session.
+    /// Reads the agent-selection policy bound to an open owned session.
     ///
     /// # Errors
     /// Reports a scope, unsupported-kind or persistence failure, not false absence.
-    pub async fn session_agent(
+    pub async fn session_agent_policy(
         &self,
         owner: &Owner,
         session: &SessionId,
-    ) -> Supervised<Option<String>, S::Error> {
+    ) -> Supervised<Option<SessionAgentBinding>, S::Error> {
         self.shared.authorize(owner)?;
         self.shared
             .store
-            .session_agent(owner, session)
+            .session_agent_policy(owner, session)
             .await
             .map_err(store_error)
     }

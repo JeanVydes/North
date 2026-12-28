@@ -142,10 +142,27 @@ pub enum NorthResourceKind {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum NorthSessionTarget {
-    /// An agent-backed session.
+    /// A fixed session bound to one concrete agent definition.
     Agent(NorthAgentId),
+    /// An interactive workspace session authorized to select among allowed agents.
+    AgentWorkspace(AgentWorkspaceScope),
     /// A service/administrative session without an agent or inference.
     Service,
     /// An extension-resource session.
     Extension(ExtensionResourceRef),
+}
+
+/// Authorized agent-selection scope for an [`NorthSessionTarget::AgentWorkspace`] session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "mode",
+    content = "agents",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum AgentWorkspaceScope {
+    /// Only the listed agent identities may be executed on this session.
+    AllowList(std::collections::BTreeSet<NorthAgentId>),
+    /// Any agent authorized for the authenticated principal may be selected.
+    AllAuthorized,
 }

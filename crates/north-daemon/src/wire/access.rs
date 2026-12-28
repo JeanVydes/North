@@ -63,6 +63,10 @@ impl Access {
                 ResourceRef::Session(_),
             ) => true,
             (
+                Scope::Standard(StandardScope::Observe | StandardScope::Interact),
+                ResourceRef::Extension(ext),
+            ) if ext.kind.as_str() == north_domain::ARTIFACT_EXTENSION_NAME => true,
+            (
                 Scope::Standard(StandardScope::Control),
                 ResourceRef::Domain(NorthResource::Agent(id)),
             ) => self.agents.get(id).is_some(),

@@ -46,7 +46,7 @@ fn create_op(name: &str) -> WalOp {
             key: RequestKey::new(format!("k-{name}")).unwrap(),
             fingerprint: Fingerprint::new("fp").unwrap(),
             open: true,
-            agent: None,
+            policy: None,
             generation: AdmissionGeneration::INITIAL,
             generation_floor: AdmissionGeneration::INITIAL,
         }],
@@ -102,7 +102,7 @@ fn crash_between_checkpoint_rename_and_wal_truncate_reopens_cleanly() {
             key: RequestKey::new(format!("k-{name}")).unwrap(),
             fingerprint: Fingerprint::new("fp").unwrap(),
             open: true,
-            agent: None,
+            policy: None,
             generation: AdmissionGeneration::INITIAL,
             generation_floor: AdmissionGeneration::INITIAL,
         });
@@ -145,7 +145,7 @@ fn compaction_staging_failure_and_stale_tmp_do_not_poison_or_block_reopen() {
             key: RequestKey::new(format!("k-{name}")).unwrap(),
             fingerprint: Fingerprint::new("fp").unwrap(),
             open: true,
-            agent: None,
+            policy: None,
             generation: AdmissionGeneration::INITIAL,
             generation_floor: AdmissionGeneration::INITIAL,
         });

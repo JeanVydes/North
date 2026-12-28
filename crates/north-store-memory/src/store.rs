@@ -3,7 +3,8 @@ use std::{convert::Infallible, num::NonZeroUsize};
 
 use north_runtime::{
     Admission, AdmissionGeneration, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner,
-    RequestKey, Revision, SessionId, SessionKind, Snapshot, State, Store, StoreError, Submission,
+    RequestKey, Revision, SessionAgentBinding, SessionId, SessionKind, Snapshot, State, Store,
+    StoreError, Submission,
 };
 
 use super::{Memory, ResultOf, lock};
@@ -75,14 +76,14 @@ impl Store for Memory {
     }
 
     #[rustfmt::skip]
-    fn create_with_agent(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId, agent: &str) -> impl std::future::Future<Output = ResultOf<SessionId>> + Send {
-        self.create_with_agent_in_generation(owner, key, fingerprint, session, agent, AdmissionGeneration::INITIAL)
+    fn create_with_policy(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId, policy: &SessionAgentBinding) -> impl std::future::Future<Output = ResultOf<SessionId>> + Send {
+        self.create_with_policy_in_generation(owner, key, fingerprint, session, policy, AdmissionGeneration::INITIAL)
     }
 
     #[rustfmt::skip]
-    fn create_with_agent_in_generation(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId, agent: &str, generation: AdmissionGeneration) -> impl std::future::Future<Output = ResultOf<SessionId>> + Send {
-        let agent = agent.to_owned();
-        on_poll(move || lock(&self.state)?.create_with_agent_record(owner, key, fingerprint, session, agent, generation))
+    fn create_with_policy_in_generation(&self, owner: &Owner, key: &RequestKey, fingerprint: &Fingerprint, session: &SessionId, policy: &SessionAgentBinding, generation: AdmissionGeneration) -> impl std::future::Future<Output = ResultOf<SessionId>> + Send {
+        let policy = policy.clone();
+        on_poll(move || lock(&self.state)?.create_with_policy_record(owner, key, fingerprint, session, policy, generation))
     }
     fn exists(
         &self,
@@ -100,22 +101,12 @@ impl Store for Memory {
         on_poll(move || Ok(lock(&self.state)?.session_kind_of(owner, session)))
     }
 
-    fn session_agent(
+    fn session_agent_policy(
         &self,
         owner: &Owner,
         session: &SessionId,
-    ) -> impl std::future::Future<Output = ResultOf<Option<String>>> + Send {
-        on_poll(move || Ok(lock(&self.state)?.session_agent_of(owner, session)))
-    }
-
-    fn record_session_agent(
-        &self,
-        owner: &Owner,
-        session: &SessionId,
-        agent: &str,
-    ) -> impl std::future::Future<Output = ResultOf<()>> + Send {
-        let agent = agent.to_owned();
-        on_poll(move || lock(&self.state)?.record_session_agent_for(owner, session, agent))
+    ) -> impl std::future::Future<Output = ResultOf<Option<SessionAgentBinding>>> + Send {
+        on_poll(move || Ok(lock(&self.state)?.session_agent_policy_of(owner, session)))
     }
     fn close(
         &self,

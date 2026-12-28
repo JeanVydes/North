@@ -1,11 +1,13 @@
 //! Loopback RAEP 3 endpoint. The caller owns execution shutdown and its deadline.
 
 mod access;
+mod artifacts;
 mod gate;
 mod host;
 mod observe;
 
 use access::Access;
+pub(crate) use artifacts::ArtifactStore;
 use axum::{
     Router,
     extract::Request,
@@ -99,6 +101,8 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
     if !address.ip().is_loopback() {
         return Err(WireError::InvalidEndpoint);
     }
+    let artifacts: Arc<ArtifactStore> = Arc::clone(&host.artifacts);
+    let content_transfer: Arc<dyn raep_ports::ContentTransfer<NorthDomain>> = artifacts;
     let runtime = RuntimeBinding::new(
         host.clone(),
         host.clone(),
@@ -107,7 +111,8 @@ pub(crate) fn prepare<S: Store + Send + Sync + 'static>(
         host.clone(),
         host.clone(),
         operations,
-    );
+    )
+    .with_content_transfer(content_transfer);
     let runtime = if host.text.is_some() {
         let name = raep_types::ExtensionName::new(north_selection::EXTENSION)
             .map_err(|_| WireError::Adapter("invalid extension name"))?;

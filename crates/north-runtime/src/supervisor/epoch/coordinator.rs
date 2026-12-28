@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     AdmissionGeneration, ExecutionId, Fingerprint, GenerationWatermarks, Owner, RequestKey,
-    SessionId, Store, StoreError, Submission,
+    SessionAgentBinding, SessionId, Store, StoreError, Submission,
 };
 
 use super::super::{Supervised, SupervisionError, store_error};
@@ -209,7 +209,7 @@ impl GenerationCoordinator {
         key: &RequestKey,
         fingerprint: &Fingerprint,
         session: &SessionId,
-        agent: Option<&str>,
+        policy: Option<&SessionAgentBinding>,
     ) -> Supervised<SessionId, S::Error> {
         let generation = {
             let mut state = self.state.lock().map_err(|_| SupervisionError::Unknown)?;
@@ -226,15 +226,15 @@ impl GenerationCoordinator {
                 state.session_gen
             }
         };
-        let created = match agent {
-            Some(agent) => {
+        let created = match policy {
+            Some(policy) => {
                 store
-                    .create_with_agent_in_generation(
+                    .create_with_policy_in_generation(
                         owner,
                         key,
                         fingerprint,
                         session,
-                        agent,
+                        policy,
                         generation,
                     )
                     .await

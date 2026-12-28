@@ -22,7 +22,7 @@ pub(super) struct PersistedSession {
     key: String,
     fingerprint: String,
     open: bool,
-    agent: Option<String>,
+    policy: Option<String>,
     generation: u64,
     generation_floor: u64,
 }
@@ -95,20 +95,29 @@ pub(super) fn encode_session(s: &Session) -> PersistedSession {
         key: s.key.as_str().to_owned(),
         fingerprint: s.fingerprint.as_str().to_owned(),
         open: s.open,
-        agent: s.agent.clone(),
+        policy: s
+            .policy
+            .as_ref()
+            .map(north_runtime::SessionAgentBinding::encode),
         generation: s.generation.get(),
         generation_floor: s.generation_floor.get(),
     }
 }
 
 pub(super) fn decode_session(raw: &PersistedSession) -> Result<Session, StoreError<()>> {
+    let policy = raw
+        .policy
+        .as_deref()
+        .map(north_runtime::SessionAgentBinding::decode)
+        .transpose()
+        .map_err(|_| StoreError::Corrupt)?;
     Ok(Session {
         owner: raw.owner.to_domain()?,
         id: SessionId::new(raw.id.clone()).map_err(|_| StoreError::Corrupt)?,
         key: RequestKey::new(raw.key.clone()).map_err(|_| StoreError::Corrupt)?,
         fingerprint: Fingerprint::new(raw.fingerprint.clone()).map_err(|_| StoreError::Corrupt)?,
         open: raw.open,
-        agent: raw.agent.clone(),
+        policy,
         generation: AdmissionGeneration::new(raw.generation),
         generation_floor: AdmissionGeneration::new(raw.generation_floor),
     })

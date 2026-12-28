@@ -4,7 +4,7 @@ use super::input::ComposedInput;
 use super::operations::{HostServices, OperationServices};
 use super::{
     Arc, CancellationToken, DaemonError, End, ExtensionSetup, Future, Model, OperationGate,
-    OperationRegistry, RuntimeSettings, ScopeCheck, Store, Supervisor, TcpListener, io, task, wire,
+    OperationRegistry, RuntimeSettings, ScopeCheck, Store, Supervisor, TcpListener, task, wire,
 };
 use north_runtime::Owner;
 /// Run a loopback daemon with operations explicitly supplied by a trusted host.
@@ -80,9 +80,12 @@ pub(super) async fn serve_bound<
     )
     .await?;
     let gate = Arc::new(OperationGate::default());
+    let artifacts = Arc::new(wire::ArtifactStore::default());
     let activation = Arc::new(crate::inference::Activation::new());
     let revoked = CancellationToken::new();
     let retention = input.retention;
+    let blobs_store: Arc<wire::ArtifactStore> = Arc::clone(&artifacts);
+    let blobs: Arc<dyn norte::BlobStore> = blobs_store;
     let prepared = prepare_services(
         &supervisor,
         &owner,
@@ -90,6 +93,7 @@ pub(super) async fn serve_bound<
         activation.clone(),
         revoked.clone(),
         Arc::new(provenance),
+        blobs,
         compose,
     );
     let started = start_host(
@@ -112,7 +116,7 @@ pub(super) async fn serve_bound<
         }
     };
     activation.activate();
-    let host_deps = (text, agents, gate.clone());
+    let host_deps = (text, agents, artifacts, gate.clone());
     let router = super::input::build_router(
         (address, bearer),
         protocol,
@@ -228,6 +232,10 @@ where
     Ok((ops, Box::new(permits), running, text))
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "passes shared artifact store into host inference services"
+)]
 fn prepare_services<S: Store, P>(
     supervisor: &Supervisor<S>,
     owner: &north_runtime::Owner,
@@ -235,6 +243,7 @@ fn prepare_services<S: Store, P>(
     activation: Arc<crate::inference::Activation>,
     revoked: CancellationToken,
     provenance: Arc<crate::inference::provenance::Provenance>,
+    blobs: Arc<dyn norte::BlobStore>,
     compose: impl FnOnce(&Supervisor<S>) -> Result<(OperationRegistry, P), Box<dyn std::error::Error>>,
 ) -> Result<PreparedServices<S, P>, DaemonError<S::Error>> {
     let ops = compose(supervisor).map_err(|_| DaemonError::Composition)?;
@@ -249,6 +258,7 @@ fn prepare_services<S: Store, P>(
             activation,
             revoked,
             provenance,
+            blobs,
         },
     )
     .map_err(|_| DaemonError::Composition)?;
@@ -282,18 +292,4 @@ async fn finish_extensions<E: std::error::Error + 'static>(
         (Ok(()), Ok(())) => Ok(()),
         (Ok(()), Err(error)) => Err(DaemonError::Extensions(Box::new(error))),
     }
-}
-
-// Register synchronously before starting any owned daemon work. The
-// returned future waits on receivers that are already subscribed.
-pub(super) fn shutdown_signal() -> io::Result<impl Future<Output = ()> + Send> {
-    use tokio::signal::unix::{SignalKind, signal};
-    let mut terminate = signal(SignalKind::terminate())?;
-    let mut interrupt = signal(SignalKind::interrupt())?;
-    Ok(async move {
-        tokio::select! {
-            _ = terminate.recv() => (),
-            _ = interrupt.recv() => (),
-        }
-    })
 }

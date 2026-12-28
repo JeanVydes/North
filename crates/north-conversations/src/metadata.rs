@@ -5,7 +5,7 @@ use crate::identity::{ContentRevision, ConversationId, ConversationName, Segment
 use jiff::Timestamp;
 
 /// Physical format version written by this implementation.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Immutable-plus-renameable metadata stored at the head of a segment.
 ///

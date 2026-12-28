@@ -114,7 +114,7 @@ try {
     maxFrameBytes: 1048576,
     connectTimeoutMs: 5000,
   });
-  if (client.domain.name !== "north.domain" || client.domain.version !== "2") {
+  if (client.domain.name !== "north.domain" || client.domain.version !== "3") {
     throw new Error("unexpected domain: " + client.domain.name + "@" + client.domain.version);
   }
 

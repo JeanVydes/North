@@ -11,10 +11,10 @@ use north_domain::{
 type Check<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[test]
-fn identity_is_north_domain_version_2() -> Check {
+fn identity_is_north_domain_version_3() -> Check {
     let identity = NorthDomain::identity()?;
     assert_eq!(identity.name.as_str(), "north.domain");
-    assert_eq!(identity.version.as_str(), "2");
+    assert_eq!(identity.version.as_str(), "3");
     Ok(())
 }
 

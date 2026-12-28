@@ -16,8 +16,8 @@ function frameJson(type: string, payload: Record<string, unknown> = {}, id = "f1
   });
 }
 
-test("NORTH_DOMAIN_IDENTITY matches north.domain@2", () => {
-  assert.deepEqual(NORTH_DOMAIN_IDENTITY, { name: "north.domain", version: "2" });
+test("NORTH_DOMAIN_IDENTITY matches north.domain@3", () => {
+  assert.deepEqual(NORTH_DOMAIN_IDENTITY, { name: "north.domain", version: "3" });
 });
 
 test("parseWasmError converts JSON { kind, message } into NorthWasmError", () => {
@@ -47,7 +47,7 @@ test("createNorthDomainAdapter retries after transient load failure and wraps er
       async connect() {
         return {
           domain_name: "north.domain",
-          domain_version: "2",
+          domain_version: "3",
           async send_request() {
             throw JSON.stringify({ kind: "protocol", message: "invalid request" });
           },
@@ -104,7 +104,7 @@ test("wsHeaders are forwarded through connect_with_headers", async () => {
         capturedHeaders = headersJson;
         return {
           domain_name: "north.domain",
-          domain_version: "2",
+          domain_version: "3",
           async send_request() {
             return "req-1";
           },
@@ -157,7 +157,7 @@ test("explicit post-application confirmation rejects out-of-order, duplicate, an
         seenSignal = signal;
         return {
           domain_name: "north.domain",
-          domain_version: "2",
+          domain_version: "3",
           async send_request() {
             return "req-1";
           },
@@ -228,7 +228,7 @@ test("malformed wire JSON is rejected before returning a delivery", async () => 
       async connect() {
         return {
           domain_name: "north.domain",
-          domain_version: "2",
+          domain_version: "3",
           async send_request() {
             return "req-1";
           },
@@ -277,7 +277,7 @@ test("nextEvent rejects sequenced deliveries while retaining them for nextDelive
       async connect() {
         return {
           domain_name: "north.domain",
-          domain_version: "2",
+          domain_version: "3",
           async send_request() {
             return "req-1";
           },
@@ -358,7 +358,7 @@ test("recovery delivery classifications and backpressure errors stay distinct", 
       async connect() {
         return {
           domain_name: "north.domain",
-          domain_version: "2",
+          domain_version: "3",
           async send_request() {
             return "req-1";
           },

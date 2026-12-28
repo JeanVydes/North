@@ -66,8 +66,13 @@ export interface ExtensionResourceRef {
   readonly id: string;
 }
 
+export type NorthAgentWorkspaceScope =
+  | { readonly mode: "allow_list"; readonly agents: readonly NorthAgentId[] }
+  | { readonly mode: "all_authorized" };
+
 export type NorthSessionTarget =
   | { readonly kind: "agent"; readonly value: NorthAgentId }
+  | { readonly kind: "agent_workspace"; readonly value: NorthAgentWorkspaceScope }
   | { readonly kind: "service" }
   | { readonly kind: "extension"; readonly value: ExtensionResourceRef };
 

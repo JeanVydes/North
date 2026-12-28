@@ -284,8 +284,9 @@ pub(super) fn reserved_host_services() -> Result<
 }
 pub use composed::{CompiledComposition, CompiledExtension, start_composed};
 pub use cookies::run_with_cookies;
+use drain::shutdown_signal;
 pub use durable::run_with_journal;
 use extensions::ExtensionSetup;
 use input::ComposedInput;
 pub use runner::run;
-use runner::{serve_bound, shutdown_signal};
+use runner::serve_bound;

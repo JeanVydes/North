@@ -8,7 +8,7 @@ use std::{error::Error, future::Future, num::NonZeroUsize};
 
 use crate::{
     AdmissionGeneration, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey,
-    Revision, SessionId, SessionKind, Snapshot, Submission,
+    Revision, SessionAgentBinding, SessionId, SessionKind, Snapshot, Submission,
 };
 
 /// Authoritative execution store. Bind each call to the currently authorized
@@ -92,32 +92,32 @@ pub trait Store {
         std::future::ready(Err(StoreError::Unsupported))
     }
 
-    /// Create a session and record agent metadata as one coherent transition.
+    /// Create a session and record agent-selection policy as one coherent transition.
     ///
     /// # Errors
     /// Defaults to [`StoreError::Unsupported`].
-    fn create_with_agent(
+    fn create_with_policy(
         &self,
         _owner: &Owner,
         _key: &RequestKey,
         _fingerprint: &Fingerprint,
         _session: &SessionId,
-        _agent: &str,
+        _policy: &SessionAgentBinding,
     ) -> impl Future<Output = Stored<SessionId, Self::Error>> + Send {
         std::future::ready(Err(StoreError::Unsupported))
     }
 
-    /// Create a session with agent metadata bound to an explicit generation.
+    /// Create a session with agent-selection policy bound to an explicit generation.
     ///
     /// # Errors
     /// Defaults to [`StoreError::Unsupported`].
-    fn create_with_agent_in_generation(
+    fn create_with_policy_in_generation(
         &self,
         _owner: &Owner,
         _key: &RequestKey,
         _fingerprint: &Fingerprint,
         _session: &SessionId,
-        _agent: &str,
+        _policy: &SessionAgentBinding,
         _generation: AdmissionGeneration,
     ) -> impl Future<Output = Stored<SessionId, Self::Error>> + Send {
         std::future::ready(Err(StoreError::Unsupported))
@@ -142,22 +142,12 @@ pub trait Store {
         std::future::ready(Err(StoreError::Unsupported))
     }
 
-    /// Returns the concrete agent id bound to an open owned agent session.
-    fn session_agent(
+    /// Returns the agent-selection policy bound to an open owned session.
+    fn session_agent_policy(
         &self,
         _owner: &Owner,
         _session: &SessionId,
-    ) -> impl Future<Output = Stored<Option<String>, Self::Error>> + Send {
-        std::future::ready(Err(StoreError::Unsupported))
-    }
-
-    /// Records concrete agent metadata for an open owned agent session.
-    fn record_session_agent(
-        &self,
-        _owner: &Owner,
-        _session: &SessionId,
-        _agent: &str,
-    ) -> impl Future<Output = Stored<(), Self::Error>> + Send {
+    ) -> impl Future<Output = Stored<Option<SessionAgentBinding>, Self::Error>> + Send {
         std::future::ready(Err(StoreError::Unsupported))
     }
 
