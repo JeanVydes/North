@@ -27,7 +27,7 @@ fn missing_file_returns_defaults_without_warnings() -> Result<(), Box<dyn std::e
     let missing = temp.path().join("absent/repl.toml");
     let loaded = load_config(&missing)?;
     assert_eq!(loaded.config, ReplConfig::default());
-    assert!(loaded.warnings.is_empty());
+    assert_eq!(loaded.warnings, Vec::<String>::new());
     assert_eq!(loaded.config.version, CONFIG_VERSION);
     Ok(())
 }
@@ -136,7 +136,7 @@ fn atomic_save_sets_private_mode_and_roundtrips() -> Result<(), Box<dyn std::err
 
     let reloaded = load_config(&path)?;
     assert_eq!(reloaded.config, cfg);
-    assert!(reloaded.warnings.is_empty());
+    assert_eq!(reloaded.warnings, Vec::<String>::new());
 
     #[cfg(unix)]
     {
