@@ -181,3 +181,17 @@ Report functional parity (excluding the TUI), architecture maturity, code
 quality, security, performance, integration and guarantee coverage separately.
 Prerequisites are not delivered functionality. Any percentage requires a
 verifiable inventory, denominator, weights, acceptance criteria and evidence.
+
+## Block 5 verification addendum
+
+Cross-repository Block 5 verification (excluding Publication, which requires
+separate explicit authorization) is recorded in
+[block5-verification.md](block5-verification.md) and
+[benchmarks.md](benchmarks.md). That addendum covers the aligned five-repo
+revision graph (`Norte 95bfe9b5`, `ICR 76ddc5d3`, `RAEP 7cd44fcd`,
+`North cd5969b3`, `NorthExtensions` PR #40), security redaction and HTTP/WS
+boundary tests, reproducible release benchmarks and 1,500-cycle longitudinal
+soak, telemetry reuse of `norte-otel` without duplicate layers, reproducible
+configuration profiles, real Rust↔WASM browser interoperability in headless
+Chrome, and full product E2E witnesses (`tests/first_inference.py` and
+`NorthExtensions/scripts/c10_dogfood/run.py`).
