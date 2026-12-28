@@ -7,18 +7,29 @@ rust-version.workspace = true
 publish.workspace = true
 
 [features]
-default = []
-net = ["dep:raep-net"]
+default = ["native", "browser"]
+native = ["dep:raep-net"]
+browser = ["dep:raep-web"]
 
 [dependencies]
 north-domain.workspace = true
 north-selection.workspace = true
 norte-core.workspace = true
 raep-client.workspace = true
-raep-net = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+# Split by target (following Norte's `norte-http` layout): native builds never
+# pull `wasm-bindgen`/`raep-web`, `wasm32-unknown-unknown` builds never pull
+# `tokio`/`reqwest`/`raep-net`, and `--no-default-features` stays transport-free
+# for WASI, edge workers, mobile hosts, and tests injecting a `ClientTransport`.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+raep-net = { workspace = true, optional = true }
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+raep-web = { workspace = true, optional = true }
+web-time = "1"
 
 [lints]
 workspace = true

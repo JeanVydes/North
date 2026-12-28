@@ -1,5 +1,6 @@
 //! Shared in-memory mock carrier for `north-client` contract tests.
 
+use north_client::{ClientTransport, TransportFuture};
 use north_domain::{
     AdvertisedCapability, Attachment, AttachmentId, CapabilitySet, ConnectionId, Control,
     Correlation, Domain, Envelope, Event, EventPosition, ExecutionId, Frame, FrameId, Hello,
@@ -246,3 +247,30 @@ impl Carrier<NorthDomain> for MockCarrier {
 }
 
 impl CancelSafeRead<NorthDomain> for MockCarrier {}
+
+/// Scripted [`ClientTransport`] yielding queued mock carriers or open failures.
+pub struct MockTransport {
+    queue: Mutex<VecDeque<Result<MockCarrier, MockTransportError>>>,
+}
+
+impl MockTransport {
+    pub fn from_results(items: Vec<Result<MockCarrier, MockTransportError>>) -> Self {
+        Self {
+            queue: Mutex::new(VecDeque::from(items)),
+        }
+    }
+}
+
+impl ClientTransport for MockTransport {
+    type Carrier = MockCarrier;
+
+    fn open(&self) -> TransportFuture<'_, Self::Carrier> {
+        let next = self
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .unwrap_or(Err(MockTransportError("mock transport exhausted")));
+        Box::pin(std::future::ready(next))
+    }
+}

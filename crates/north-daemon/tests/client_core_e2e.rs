@@ -8,8 +8,9 @@ use norte_core::{
     ProviderId, no_continuity::NoContinuity,
 };
 use north_client::{
-    ClientConfig, DeliveryItem, ExecutionPhase, ExecutionTracker, MessageAssembler, NorthClient,
-    SubmissionRequest, SystemClock, TrackerLimits, TypedInvocation, transport,
+    ClientConfig, ClientCoreError, DeliveryItem, ExecutionPhase, ExecutionTracker,
+    MessageAssembler, NorthClient, SubmissionRequest, SystemClock, TrackerLimits, TypedInvocation,
+    transports::native::{NativeTransport, NetworkError},
 };
 use north_daemon::{RuntimeSettings, run};
 use north_domain::{
@@ -110,9 +111,21 @@ fn join_text(message: &Message) -> String {
 }
 
 async fn run_cli_consumer(origin: &str, contract: &OperationContractId) -> Check<String> {
-    let carrier = transport::connect_websocket(origin, TOKEN, None).await?;
-    let mut client = NorthClient::connect(carrier, ClientConfig::default(), SystemClock).await?;
+    let transport = NativeTransport::websocket(origin, TOKEN)?;
+    let mut client =
+        NorthClient::connect_with(&transport, ClientConfig::default(), SystemClock).await?;
     assert!(client.discover().await?.operation(contract).is_some());
+    let sse = NativeTransport::http_sse(origin, TOKEN)?;
+    let sse_err = NorthClient::connect_with(&sse, ClientConfig::default(), SystemClock)
+        .await
+        .err()
+        .ok_or("expected north-daemon websocket_only rejection for HTTP+SSE")?;
+    assert!(matches!(
+        sse_err,
+        ClientCoreError::Connect(raep_client::ConnectError::Carrier(NetworkError::Status(
+            404
+        )))
+    ));
     let binding = client.create_session(NorthSessionTarget::Service).await?;
     let out: InvocationOutcome<u32> = client
         .invoke_typed(TypedInvocation::new(
@@ -150,8 +163,9 @@ async fn run_cli_consumer(origin: &str, contract: &OperationContractId) -> Check
 }
 
 async fn run_ui_consumer(origin: &str, allow_ops: &AtomicBool) -> Check<(String, usize)> {
-    let carrier = transport::connect_websocket(origin, TOKEN, None).await?;
-    let mut client = NorthClient::connect(carrier, ClientConfig::default(), SystemClock).await?;
+    let transport = NativeTransport::websocket(origin, TOKEN)?;
+    let mut client =
+        NorthClient::connect_with(&transport, ClientConfig::default(), SystemClock).await?;
     let binding = client.create_session(NorthSessionTarget::Service).await?;
     let exec = client
         .submit(SubmissionRequest::new(Message::user("ui-hello")))
@@ -177,13 +191,8 @@ async fn run_ui_consumer(origin: &str, allow_ops: &AtomicBool) -> Check<(String,
     }
     let session = binding.session;
     let _ = client.detach().await?;
-    let replacement = transport::connect_websocket(origin, TOKEN, None).await?;
     let _ = client
-        .reconnect(
-            replacement,
-            session.clone(),
-            AttachAccess::AcquireController,
-        )
+        .reconnect_with(&transport, session.clone(), AttachAccess::AcquireController)
         .await?;
     allow_ops.store(false, Ordering::SeqCst);
     let contract = OperationContractId {

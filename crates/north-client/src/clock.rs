@@ -1,7 +1,8 @@
-//! Injectable millisecond wall clock for RAEP frame metadata.
+//! Portable millisecond wall clock for RAEP frame metadata.
 //!
-//! Keeping time behind [`ClientClock`] avoids assuming `std::time::SystemTime`
-//! on targets such as `wasm32-unknown-unknown` and makes tests deterministic.
+//! Uses `std::time::SystemTime` on non-browser targets and
+//! `web_time::SystemTime` on `wasm32-unknown-unknown`, while still allowing
+//! callers to inject a custom [`ClientClock`] or deterministic [`FixedClock`].
 
 use std::fmt;
 
@@ -19,16 +20,22 @@ pub trait ClientClock: Send + Sync {
     fn now_millis(&self) -> Result<i64, ClockError>;
 }
 
-/// System wall-clock implementation for native targets.
-#[cfg(not(target_arch = "wasm32"))]
+/// Portable system wall-clock implementation.
+///
+/// Backed by `std::time::SystemTime` on native and WASI targets and by
+/// `web_time::SystemTime` on `wasm32-unknown-unknown`.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemClock;
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ClientClock for SystemClock {
     fn now_millis(&self) -> Result<i64, ClockError> {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         let elapsed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| ClockError)?;
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        let elapsed = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map_err(|_| ClockError)?;
         i64::try_from(elapsed.as_millis()).map_err(|_| ClockError)
     }

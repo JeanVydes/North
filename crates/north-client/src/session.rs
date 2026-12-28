@@ -9,11 +9,12 @@ use crate::clock::ClientClock;
 use crate::config::ClientConfig;
 use crate::delivery::{ConfirmToken, DeliveryItem, EventDelivery};
 use crate::errors::ClientCoreError;
+use crate::port::ClientTransport;
 use north_domain::{
     Attachment, DiscoverRequest, Domain, FrameId, NorthDomain, Request, ResourceRef,
     ResourceRequest, ResourceResult, Response, StreamPosition,
 };
-use raep_client::{CancelSafeRead, Carrier, Client, Handshake};
+use raep_client::{CancelSafeRead, Carrier, Client, ConnectError, Handshake};
 use std::collections::VecDeque;
 
 /// Typed, executor- and presentation-independent North client.
@@ -32,7 +33,26 @@ pub struct NorthClient<C: Carrier<NorthDomain>, K: ClientClock> {
 }
 
 impl<C: Carrier<NorthDomain>, K: ClientClock> NorthClient<C, K> {
-    /// Negotiates a RAEP 3.0 connection for `NorthDomain`.
+    /// Opens a carrier through a [`ClientTransport`] and negotiates a RAEP 3.0
+    /// connection for `NorthDomain`.
+    ///
+    /// # Errors
+    /// Returns [`ClientCoreError::Connect`] if opening the carrier or
+    /// negotiating the session fails, or [`ClientCoreError::DomainIdentity`]
+    /// if the domain identity cannot be constructed.
+    pub async fn connect_with<T: ClientTransport<Carrier = C> + ?Sized>(
+        transport: &T,
+        config: ClientConfig,
+        clock: K,
+    ) -> Result<Self, ClientCoreError<C::Error>> {
+        let carrier = transport
+            .open()
+            .await
+            .map_err(|err| ClientCoreError::Connect(ConnectError::Carrier(err)))?;
+        Self::connect(carrier, config, clock).await
+    }
+
+    /// Negotiates a RAEP 3.0 connection for `NorthDomain`.negotiate
     ///
     /// # Errors
     /// Returns [`ClientCoreError::DomainIdentity`] or [`ClientCoreError::Connect`].

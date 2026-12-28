@@ -3,12 +3,13 @@
 use super::NorthClient;
 use crate::clock::ClientClock;
 use crate::errors::ClientCoreError;
+use crate::port::ClientTransport;
 use north_domain::{
     AttachAccess, AttachRequest, Attachment, AttachmentId, CloseRequest, DetachRequest, FrameId,
     InvocationId, NorthDomain, NorthSessionTarget, Request, Response, SessionId, SessionTarget,
     StreamPosition,
 };
-use raep_client::{Carrier, Unanswered};
+use raep_client::{Carrier, ConnectError, ReconnectError, Unanswered};
 
 impl<C: Carrier<NorthDomain>, K: ClientClock> NorthClient<C, K> {
     /// Creates a new session and acquires controller authority.
@@ -116,6 +117,25 @@ impl<C: Carrier<NorthDomain>, K: ClientClock> NorthClient<C, K> {
             return Err(ClientCoreError::Protocol("expected closed response"));
         };
         Ok(closed)
+    }
+
+    /// Opens a replacement carrier through a [`ClientTransport`] and requests
+    /// reattachment at the last confirmed cursor. Never resubmits ambiguous
+    /// effects automatically.
+    ///
+    /// # Errors
+    /// Returns [`ClientCoreError::Reconnect`] if opening the carrier or
+    /// reconnecting fails, or clock/protocol errors.
+    pub async fn reconnect_with<T: ClientTransport<Carrier = C> + ?Sized>(
+        &mut self,
+        transport: &T,
+        session: SessionId,
+        access: AttachAccess,
+    ) -> Result<Attachment, ClientCoreError<C::Error>> {
+        let carrier = transport.open().await.map_err(|err| {
+            ClientCoreError::Reconnect(ReconnectError::Connect(ConnectError::Carrier(err)))
+        })?;
+        self.reconnect(carrier, session, access).await
     }
 
     /// Replaces the underlying carrier and requests reattachment at the last

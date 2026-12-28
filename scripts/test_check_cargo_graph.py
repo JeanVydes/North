@@ -231,8 +231,16 @@ class CargoGraphTest(unittest.TestCase):
                 self.assertTrue(check(altered))
         altered = graph()
         client_pkg = next(p for p in altered["packages"] if p["id"] == "north-client")
-        client_pkg["features"] = {"default": ["net"], "net": ["dep:raep-net"]}
-        self.assertTrue(any("explicit net feature" in item for item in check(altered)))
+        client_pkg["features"] = {"default": ["native"], "native": ["dep:raep-net"]}
+        self.assertTrue(any("isolate native and browser transports" in item for item in check(altered)))
+        altered = graph()
+        client_pkg = next(p for p in altered["packages"] if p["id"] == "north-client")
+        client_pkg["dependencies"] = [{"name": "raep-net", "optional": True, "target": None}]
+        self.assertTrue(any("optional non-wasm dependency" in item for item in check(altered)))
+        altered = graph()
+        client_pkg = next(p for p in altered["packages"] if p["id"] == "north-client")
+        client_pkg["dependencies"] = [{"name": "raep-web", "optional": False, "target": None}]
+        self.assertTrue(any("optional wasm32-unknown-unknown dependency" in item for item in check(altered)))
         altered = graph()
         client_pkg = next(p for p in altered["packages"] if p["id"] == "north-client")
         client_pkg["dependencies"] = [{"name": "tokio", "optional": False}]

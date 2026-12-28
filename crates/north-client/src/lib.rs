@@ -17,6 +17,11 @@
 //!   bounded early-event preservation, bounded message assembly, and bounded
 //!   execution/interaction tracking.
 //!
+//! Platform transport mirrors Norte's `norte-http` layout: [`ClientTransport`]
+//! is the platform-neutral port, [`transports`] provides target-gated native
+//! (`raep-net`) and browser (`raep-web`) adapters, and `--no-default-features`
+//! keeps the crate transport-free for WASI, edge, mobile, or custom hosts.
+//!
 //! Authority always remains on the North host. Nothing in this crate grants
 //! permissions, bypasses admission, or automatically resubmits indeterminate
 //! effects.
@@ -28,17 +33,14 @@ mod config;
 mod delivery;
 mod errors;
 mod pending;
+mod port;
 mod requests;
 mod session;
-
-#[cfg(feature = "net")]
-pub mod transport;
+pub mod transports;
 
 pub use assembly::{AssembledMessage, MessageAssembler};
 pub use catalog::InstanceCatalog;
-#[cfg(not(target_arch = "wasm32"))]
-pub use clock::SystemClock;
-pub use clock::{ClientClock, ClockError, FixedClock};
+pub use clock::{ClientClock, ClockError, FixedClock, SystemClock};
 pub use config::{
     ClientConfig, DEFAULT_CONFIRM_WINDOW, DEFAULT_MAX_EARLY_BYTES, DEFAULT_MAX_EARLY_EVENTS,
     DEFAULT_MAX_RAW_INPUT_BYTES,
@@ -48,6 +50,7 @@ pub use errors::{AssemblyError, ClientCoreError, ProtocolRejection, RawInputErro
 pub use pending::{
     ExecutionPhase, ExecutionTracker, PendingInteraction, TrackedExecution, TrackerLimits,
 };
+pub use port::{ClientTransport, TransportFuture};
 pub use raep_client::{CancelSafeRead, Carrier, Handshake, Unanswered};
 pub use requests::{RawInvocation, SubmissionRequest, TypedInvocation};
 pub use session::NorthClient;

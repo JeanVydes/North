@@ -1586,9 +1586,11 @@ dependencies = [
  "north-selection",
  "raep-client",
  "raep-net",
+ "raep-web",
  "serde",
  "serde_json",
  "thiserror",
+ "web-time",
 ]
 
 [[package]]

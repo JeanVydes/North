@@ -212,14 +212,23 @@ def check(graph, stock_sqlite=True):
         errors.append("Client core links non-neutral Norte SDK packages: " + ", ".join(sorted(client_norte)))
     client_pkg = packages.get(members.get("north-client"), {})
     if "features" in client_pkg and client_pkg["features"] != {
-        "default": [], "net": ["dep:raep-net"]
+        "default": ["native", "browser"],
+        "native": ["dep:raep-net"],
+        "browser": ["dep:raep-web"],
     }:
-        errors.append("Client core must activate native transport only through explicit net feature")
+        errors.append("Client core must isolate native and browser transports behind explicit features")
     for declared in client_pkg.get("dependencies", []):
         if declared["name"] == "tokio":
             errors.append("Client core must not declare tokio directly")
-        if declared["name"] == "raep-net" and not declared["optional"]:
-            errors.append("Client core must declare raep-net as optional")
+        if declared["name"] == "raep-net" and (
+            not declared["optional"] or declared.get("target") != 'cfg(not(target_family = "wasm"))'
+        ):
+            errors.append("Client core must declare raep-net as optional non-wasm dependency")
+        if declared["name"] == "raep-web" and (
+            not declared["optional"]
+            or declared.get("target") != 'cfg(all(target_arch = "wasm32", target_os = "unknown"))'
+        ):
+            errors.append("Client core must declare raep-web as optional wasm32-unknown-unknown dependency")
     api = closure(members.get("north-extension-api"))
     for forbidden in {"north-runtime", "north-daemon", "north-extension-host", "north-cli", "icr", "raep-types", "raep-client", "raep-server"}:
         if forbidden in api:

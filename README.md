@@ -75,17 +75,24 @@ Wait for `northd: ready http://127.0.0.1:8080` on stderr.
 
 `crates/north-client` is a presentation- and platform-agnostic Client Core. It contains **no** terminal/TTY/PTY code, UI widgets, DOM, theming, agent loops, extension-specific knowledge, or storage backends.
 
-- **Default build (`--no-default-features`):** pure core + `wasm32-unknown-unknown` compatible (zero `tokio`, zero sockets).
-- **Native transport (`--features net`):** adds `north_client::transport::connect_websocket` over `raep-net`.
+Its transport boundary mirrors Norte's `norte-http::HttpTransport` design:
+
+- **`ClientTransport` port:** platform-neutral trait returning a boxed `Send` future so native, browser, WASI, edge, mobile, and test hosts plug in cleanly.
+- **Native (`transports::native`, enabled on non-WASM targets):** `NativeTransport::websocket` and `NativeTransport::http_sse` over `raep-net`.
+- **Browser (`transports::browser`, enabled on `wasm32-unknown-unknown`):** `BrowserTransport::websocket` over `raep-web` (zero `tokio`, `Send` preserved via `spawn_local` + channels).
+- **Custom / transport-free (`--no-default-features`):** zero transport dependencies; implement `ClientTransport` (or pass any `Carrier<NorthDomain>`) directly.
+- **Portable clock:** `SystemClock` uses `std::time::SystemTime` on native/WASI and `web_time::SystemTime` on `wasm32-unknown-unknown`; `FixedClock` supports deterministic tests.
 
 ```rust
 use north_client::{
-    ClientConfig, DeliveryItem, NorthClient, SubmissionRequest, SystemClock, transport,
+    ClientConfig, DeliveryItem, NorthClient, SubmissionRequest, SystemClock,
+    transports::native::NativeTransport,
 };
 use north_domain::{Message, NorthSessionTarget};
 
-let carrier = transport::connect_websocket("http://127.0.0.1:8080", token, None).await?;
-let mut client = NorthClient::connect(carrier, ClientConfig::default(), SystemClock).await?;
+let transport = NativeTransport::websocket("http://127.0.0.1:8080", token)?;
+let mut client =
+    NorthClient::connect_with(&transport, ClientConfig::default(), SystemClock).await?;
 
 let catalog = client.discover().await?;
 let session = client.create_session(NorthSessionTarget::Service).await?;
@@ -101,7 +108,7 @@ client.shutdown().await?;
 ```
 
 What `north-client` provides out of the box:
-- **Session lifecycle:** `create_session`, `attach_session`, `detach`, `close_session`, `reconnect`, `take_unresolved_requests`, `recover_invocation`.
+- **Session lifecycle:** `connect_with`, `create_session`, `attach_session`, `detach`, `close_session`, `reconnect_with`, `take_unresolved_requests`, `recover_invocation`.
 - **Typed & schema-driven calls:** `discover` (`InstanceCatalog`), `read_resource`, `submit`, `invoke_typed<I, O>`, `invoke_raw`, `cancel`, `respond_interaction`, `steer`, `stream_input`.
 - **Safe delivery:** non-`Clone` `ConfirmToken`, bounded early-event buffering, `next_delivery_selectable` (on `CancelSafeRead` carriers), distinct `DeliveryRecovery` states.
 - **Reusable projections:** bounded `MessageAssembler` (reusing `norte_core::StreamAccumulator`) and bounded `ExecutionTracker` (lifecycle, activities, usage, open interactions).
