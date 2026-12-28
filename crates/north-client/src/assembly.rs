@@ -9,7 +9,7 @@ use crate::delivery::EventDelivery;
 use crate::errors::AssemblyError;
 use north_domain::{
     Attachment, Event, ExecutionId, FinishReason, Message, NorthMessageEvent, NorthMessageId,
-    Observed, Role, SessionId, StreamAccumulator, StreamId, StreamLimits, Usage,
+    Observed, Role, SessionId, StreamAccumulator, StreamId, StreamLimits, StreamPosition, Usage,
     encoded_len_limited,
 };
 use std::collections::BTreeMap;
@@ -38,6 +38,7 @@ pub struct MessageAssembler {
     stream: StreamId,
     applied: u64,
     max_open_messages: NonZeroUsize,
+    max_usages: NonZeroUsize,
     remaining_bytes: usize,
     messages: BTreeMap<NorthMessageId, OpenOutput>,
     usages: BTreeMap<ExecutionId, Usage>,
@@ -48,7 +49,7 @@ impl MessageAssembler {
     ///
     /// Resuming mid-message without the prior accumulator state cannot fold
     /// incremental events coherently; rebuild from stream origin or an
-    /// authoritative snapshot instead.
+    /// authoritative snapshot using [`Self::from_snapshot_position`] instead.
     #[must_use]
     pub fn new(
         attachment: &Attachment,
@@ -60,10 +61,51 @@ impl MessageAssembler {
             stream: attachment.stream.clone(),
             applied: 0,
             max_open_messages,
+            max_usages: max_open_messages,
             remaining_bytes: max_bytes.get(),
             messages: BTreeMap::new(),
             usages: BTreeMap::new(),
         }
+    }
+
+    /// Creates an assembler initialized at an authoritative snapshot cursor.
+    ///
+    /// The caller must supply a `position` lying on a clean message boundary:
+    /// subsequent events must strictly follow `position.sequence + 1`, and any
+    /// orphaned mid-message `Stream` or `Closed` event is rejected with
+    /// [`AssemblyError::Lifecycle`].
+    ///
+    /// # Errors
+    /// Returns [`AssemblyError::Stream`] if `position.stream` does not match
+    /// `attachment.stream`.
+    pub fn from_snapshot_position(
+        attachment: &Attachment,
+        position: &StreamPosition,
+        max_open_messages: NonZeroUsize,
+        max_bytes: NonZeroUsize,
+    ) -> Result<Self, AssemblyError> {
+        if position.stream != attachment.stream {
+            return Err(AssemblyError::Stream);
+        }
+        Ok(Self {
+            session: attachment.session.clone(),
+            stream: attachment.stream.clone(),
+            applied: position.sequence.get(),
+            max_open_messages,
+            max_usages: max_open_messages,
+            remaining_bytes: max_bytes.get(),
+            messages: BTreeMap::new(),
+            usages: BTreeMap::new(),
+        })
+    }
+
+    /// Overrides the maximum number of distinct executions whose pending
+    /// [`Usage`] may be retained simultaneously. Defaults to
+    /// `max_open_messages`.
+    #[must_use]
+    pub const fn with_max_usages(mut self, max_usages: NonZeroUsize) -> Self {
+        self.max_usages = max_usages;
+        self
     }
 
     /// Last contiguous stream sequence folded by this assembler.
@@ -78,6 +120,12 @@ impl MessageAssembler {
         self.messages.len()
     }
 
+    /// Number of distinct executions currently holding a pending [`Usage`].
+    #[must_use]
+    pub fn tracked_usages(&self) -> usize {
+        self.usages.len()
+    }
+
     /// Remaining cumulative byte budget across all open messages.
     #[must_use]
     pub fn remaining_bytes(&self) -> usize {
@@ -90,7 +138,8 @@ impl MessageAssembler {
     ///
     /// # Errors
     /// Rejects stream mismatches, gaps, invalid native stream progression,
-    /// and exhausted identity or byte bounds.
+    /// and exhausted identity, usage, or byte bounds. On error, assembler
+    /// state and `applied_sequence` remain unchanged.
     pub fn apply(
         &mut self,
         delivery: &EventDelivery,
@@ -106,6 +155,11 @@ impl MessageAssembler {
         let assembled = match &delivery.envelope.message {
             Event::Message(observed) => self.apply_message(observed)?,
             Event::Usage(observed) => {
+                if !self.usages.contains_key(&observed.execution)
+                    && self.usages.len() >= self.max_usages.get()
+                {
+                    return Err(AssemblyError::Capacity);
+                }
                 self.usages
                     .insert(observed.execution.clone(), observed.value.clone());
                 None
@@ -178,22 +232,25 @@ impl MessageAssembler {
                 Ok(None)
             }
             NorthMessageEvent::Closed(id) => {
-                let owns = self
+                // Validate on a clone before removing the open entry so a
+                // failing `finish()` leaves the assembler completely intact.
+                let finished = self
                     .messages
                     .get(id)
-                    .is_some_and(|out| out.execution == observed.execution);
-                if !owns {
-                    return Err(AssemblyError::Lifecycle);
-                }
-                let output = self.messages.remove(id).ok_or(AssemblyError::Lifecycle)?;
-                self.remaining_bytes = self.remaining_bytes.saturating_add(output.charged);
-                let finished = output.accumulator.finish().map_err(|err| match err {
-                    norte_core::Error::LimitExceeded { .. } => AssemblyError::Capacity,
-                    _ => AssemblyError::Lifecycle,
-                })?;
+                    .filter(|out| out.execution == observed.execution)
+                    .ok_or(AssemblyError::Lifecycle)?
+                    .accumulator
+                    .clone()
+                    .finish()
+                    .map_err(|err| match err {
+                        norte_core::Error::LimitExceeded { .. } => AssemblyError::Capacity,
+                        _ => AssemblyError::Lifecycle,
+                    })?;
+                let removed = self.messages.remove(id).ok_or(AssemblyError::Lifecycle)?;
+                self.remaining_bytes = self.remaining_bytes.saturating_add(removed.charged);
                 let usage = self
                     .usages
-                    .remove(&output.execution)
+                    .remove(&removed.execution)
                     .unwrap_or(finished.usage);
                 Ok(Some(Observed {
                     execution: observed.execution.clone(),
