@@ -104,6 +104,21 @@ pub(super) enum RootCommand {
         #[command(subcommand)]
         command: ServiceSubcommand,
     },
+    /// Open the official interactive North REPL
+    Repl {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        conversation: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        #[arg(long)]
+        theme: Option<String>,
+        #[arg(long = "reduced-motion")]
+        reduced_motion: bool,
+    },
 }
 
 #[derive(clap::Subcommand)]

@@ -26,6 +26,7 @@ const USAGE: &str = "Usage: north discover --endpoint <http[s]://host:port> --to
        north invoke --endpoint <http[s]://host:port> --token-env <NAME> [--resource <kind>] [--follow] <name> <version> <json>
        north events --endpoint <http[s]://host:port> --token-env <NAME> [--after <stream>:<sequence>] [--count <n>] [--execution <id>]
        north cancel --endpoint <http[s]://host:port> --token-env <NAME> --execution <id>
+       north repl [--endpoint <url>] [--token-env <NAME>] [--config <path>] [--session <id>] [--conversation <id>] [--agent <id>] [--model <provider/model|alias>] [--effort <spec>] [--theme <name>] [--reduced-motion]
        north service run --config <path>";
 
 #[derive(Error, Debug)]
@@ -42,6 +43,8 @@ pub(crate) enum Error {
     Deadline,
     #[error("local I/O or daemon startup failed")]
     Local(#[from] io::Error),
+    #[error(transparent)]
+    Repl(#[from] north_cli::repl::app::ReplError),
     #[error(transparent)]
     Communication(#[from] exchange::Error<NetworkError>),
 }
@@ -71,6 +74,14 @@ fn run(action: Action) -> Result<ExitCode, Error> {
     match action {
         Action::Help => writeln!(io::stdout().lock(), "{USAGE}")?,
         Action::Serve(config) => return serve(config),
+        Action::Repl(args) => {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            let res = runtime.block_on(north_cli::repl::run_repl(*args));
+            runtime.shutdown_timeout(Duration::from_secs(1));
+            res?;
+        }
         Action::Remote(remote) => {
             let RemoteAction {
                 endpoint,
@@ -145,7 +156,9 @@ fn main() -> ExitCode {
             match error {
                 Error::Arguments | Error::Prompt | Error::Credential => ExitCode::from(2),
                 Error::Deadline => ExitCode::from(124),
-                Error::Endpoint(_) | Error::Communication(_) | Error::Local(_) => ExitCode::FAILURE,
+                Error::Endpoint(_) | Error::Communication(_) | Error::Local(_) | Error::Repl(_) => {
+                    ExitCode::FAILURE
+                }
             }
         }
     }

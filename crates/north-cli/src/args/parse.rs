@@ -17,6 +17,7 @@ use std::ffi::OsString;
 use std::str::FromStr;
 use std::time::Duration;
 
+#[allow(clippy::too_many_lines, reason = "top-level CLI dispatch")]
 pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Error> {
     let mut tokens = vec![OsString::from("north")];
     tokens.extend(args);
@@ -66,6 +67,28 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Action, Erro
             return Err(Error::Arguments);
         }
         return Ok(Action::Serve(config));
+    }
+    if let RootCommand::Repl {
+        config,
+        conversation,
+        model,
+        effort,
+        theme,
+        reduced_motion,
+    } = cli.command
+    {
+        return Ok(Action::Repl(Box::new(north_cli::repl::ReplLaunchArgs {
+            endpoint,
+            token_env,
+            config_path: config,
+            session,
+            conversation,
+            agent,
+            model,
+            effort,
+            theme,
+            reduced_motion,
+        })));
     }
     let option_values = (session, agent, service, access, print_session, keep_session);
     let options = session_options(option_values)?;
@@ -237,7 +260,7 @@ fn remote_command(
         RootCommand::Cancel { execution } => CommandKind::Cancel(CancelCommand {
             execution: ExecutionId::from_str(&execution).map_err(|_| Error::Arguments)?,
         }),
-        RootCommand::Service { .. } => return Err(Error::Arguments),
+        RootCommand::Service { .. } | RootCommand::Repl { .. } => return Err(Error::Arguments),
     };
     Ok((command, timeout))
 }

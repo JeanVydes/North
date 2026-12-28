@@ -123,6 +123,7 @@ pub(crate) struct RemoteAction {
 pub(crate) enum Action {
     Help,
     Serve(PathBuf),
+    Repl(Box<north_cli::repl::ReplLaunchArgs>),
     Remote(Box<RemoteAction>),
 }
 

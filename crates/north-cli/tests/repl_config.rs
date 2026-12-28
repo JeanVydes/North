@@ -1,0 +1,190 @@
+//! Tests for `north_cli::repl::config`: XDG paths, strict schema v1 parsing,
+//! `serde_ignored` warnings, forbidden secret fields, atomic save, and themes.
+
+use north_cli::repl::config::{
+    CONFIG_VERSION, ConfigError, ReplConfig, ThemeOverrides, load_config, resolve_config_path,
+    resolve_theme, save_config, theme_suggestions,
+};
+use ratatui::style::Color;
+use std::path::Path;
+
+#[test]
+fn explicit_path_override_wins_and_empty_rejected() {
+    let custom = Path::new("/tmp/custom-north-repl.toml");
+    assert_eq!(
+        resolve_config_path(Some(custom)).ok().as_deref(),
+        Some(custom)
+    );
+    assert!(matches!(
+        resolve_config_path(Some(Path::new(""))),
+        Err(ConfigError::MissingConfigDir)
+    ));
+}
+
+#[test]
+fn missing_file_returns_defaults_without_warnings() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let missing = temp.path().join("absent/repl.toml");
+    let loaded = load_config(&missing)?;
+    assert_eq!(loaded.config, ReplConfig::default());
+    assert!(loaded.warnings.is_empty());
+    assert_eq!(loaded.config.version, CONFIG_VERSION);
+    Ok(())
+}
+
+#[test]
+fn valid_v1_config_parses_separate_provider_model_and_reports_unknown_keys()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("repl.toml");
+    std::fs::write(
+        &path,
+        r#"
+version = 1
+extra_root = true
+
+[server]
+url = "http://127.0.0.1:8080"
+auth_env = "NORTH_REPL_TOKEN"
+
+[model]
+default_provider = "acme/edge"
+default_model = "reasoning/alpha"
+
+[reasoning]
+default_effort = "high"
+
+[ui]
+theme = "bone"
+reduced_motion = true
+unknown_ui = 42
+"#,
+    )?;
+    let loaded = load_config(&path)?;
+    assert_eq!(
+        loaded.config.model.default_provider.as_deref(),
+        Some("acme/edge")
+    );
+    assert_eq!(
+        loaded.config.model.default_model.as_deref(),
+        Some("reasoning/alpha")
+    );
+    assert_eq!(loaded.config.ui.theme, "bone");
+    assert!(loaded.config.ui.reduced_motion);
+    assert!(loaded.warnings.iter().any(|w| w.contains("extra_root")));
+    assert!(loaded.warnings.iter().any(|w| w.contains("unknown_ui")));
+    Ok(())
+}
+
+#[test]
+fn raw_bearer_tokens_and_bad_versions_or_urls_are_rejected()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    for (name, body) in [
+        (
+            "secret.toml",
+            "version = 1\n[server]\nurl = \"http://127.0.0.1:8080\"\ntoken = \"sk-secret\"\n",
+        ),
+        (
+            "bearer.toml",
+            "version = 1\n[server]\nbearer_token = \"secret\"\n",
+        ),
+    ] {
+        let path = temp.path().join(name);
+        std::fs::write(&path, body)?;
+        assert!(matches!(
+            load_config(&path),
+            Err(ConfigError::ForbiddenSecret { .. })
+        ));
+    }
+
+    let bad_ver = temp.path().join("ver.toml");
+    std::fs::write(&bad_ver, "version = 9\n")?;
+    assert!(matches!(
+        load_config(&bad_ver),
+        Err(ConfigError::UnsupportedVersion { found: 9 })
+    ));
+
+    let bad_env = temp.path().join("env.toml");
+    std::fs::write(
+        &bad_env,
+        "version = 1\n[server]\nauth_env = \"1BAD-NAME\"\n",
+    )?;
+    assert!(matches!(
+        load_config(&bad_env),
+        Err(ConfigError::InvalidAuthEnv { .. })
+    ));
+
+    let bad_url = temp.path().join("url.toml");
+    std::fs::write(&bad_url, "version = 1\n[server]\nurl = \"ftp://host:1\"\n")?;
+    assert!(matches!(
+        load_config(&bad_url),
+        Err(ConfigError::InvalidUrl { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn atomic_save_sets_private_mode_and_roundtrips() -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("nested/repl.toml");
+    let mut cfg = ReplConfig::default();
+    cfg.server.url = Some("https://north.example:8443".to_owned());
+    cfg.server.auth_env = Some("NORTH_API_TOKEN".to_owned());
+    cfg.ui.theme = "amoled".to_owned();
+    save_config(&path, &cfg)?;
+
+    let reloaded = load_config(&path)?;
+    assert_eq!(reloaded.config, cfg);
+    assert!(reloaded.warnings.is_empty());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    Ok(())
+}
+
+#[test]
+fn builtin_and_custom_themes_resolve_and_validate_hex() -> Result<(), Box<dyn std::error::Error>> {
+    let mut cfg = ReplConfig::default();
+    for name in ["dark", "light", "bone", "amoled"] {
+        assert!(resolve_theme(&cfg.ui, name).is_ok(), "theme {name}");
+    }
+    assert_eq!(
+        resolve_theme(&cfg.ui, "amoled")?.background,
+        Color::Rgb(0, 0, 0)
+    );
+    cfg.ui.themes.insert(
+        "nord".to_owned(),
+        ThemeOverrides {
+            background: Some("#2E3440".to_owned()),
+            primary: Some("#88C0D0".to_owned()),
+            ..ThemeOverrides::default()
+        },
+    );
+    assert!(theme_suggestions(&cfg.ui).contains(&"nord".to_owned()));
+    let custom = resolve_theme(&cfg.ui, "nord")?;
+    assert_eq!(custom.background, Color::Rgb(0x2E, 0x34, 0x40));
+    assert_eq!(custom.primary, Color::Rgb(0x88, 0xC0, 0xD0));
+    assert_eq!(custom.ring, Color::Rgb(0x88, 0xC0, 0xD0));
+
+    cfg.ui.themes.insert(
+        "broken".to_owned(),
+        ThemeOverrides {
+            background: Some("not-a-hex".to_owned()),
+            ..ThemeOverrides::default()
+        },
+    );
+    assert!(matches!(
+        resolve_theme(&cfg.ui, "broken"),
+        Err(ConfigError::InvalidColor { .. })
+    ));
+    assert!(matches!(
+        resolve_theme(&cfg.ui, "missing"),
+        Err(ConfigError::UnknownTheme { .. })
+    ));
+    Ok(())
+}

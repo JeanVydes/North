@@ -1,0 +1,173 @@
+//! Connection, attachment, and strict delivery/ack handling over a single `NorthClient`.
+
+use crate::repl::state::ReplState;
+use north_client::{
+    ClientConfig, ClientCoreError, DeliveryItem, DeliveryRecovery, NorthClient, SystemClock,
+    transports::native::NativeTransport,
+};
+use north_domain::{
+    AdvertisedCapability, AgentWorkspaceScope, ContractVersion, ErrorCode, ExtensionName,
+    InvocationId, InvocationOutcome, NorthDomain, NorthSessionTarget, OperationContractId,
+    ResourceRef, SessionId, StandardCapability, StandardErrorCode,
+};
+use raep_net::{NetworkCarrier, NetworkError};
+use serde::{Serialize, de::DeserializeOwned};
+use std::str::FromStr;
+use thiserror::Error;
+
+/// Single-owner REPL RAEP client wrapper.
+pub struct ReplClient {
+    pub(super) inner: NorthClient<NetworkCarrier<NorthDomain>, SystemClock>,
+    pub(super) session: SessionId,
+}
+
+/// Errors surfaced by [`ReplClient`].
+#[derive(Debug, Error)]
+pub enum ReplClientError {
+    /// Endpoint or bearer configuration error.
+    #[error("endpoint configuration failed: {0}")]
+    Endpoint(#[from] NetworkError),
+    /// Server denied session or operation authority.
+    #[error("authority denied: {0}")]
+    Denied(String),
+    /// RAEP client-core failure.
+    #[error("client error: {0}")]
+    Client(String),
+    /// Operation returned an unexpected asynchronous handle instead of payload.
+    #[error("operation '{0}' returned unexpected async handle")]
+    UnexpectedAsync(&'static str),
+    /// Invalid contract or session identifier.
+    #[error("invalid identifier: {0}")]
+    InvalidId(String),
+    /// Local file I/O error (for attachments).
+    #[error("attachment I/O failed: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+impl From<ClientCoreError<NetworkError>> for ReplClientError {
+    fn from(value: ClientCoreError<NetworkError>) -> Self {
+        match value {
+            ClientCoreError::Rejected(rej)
+                if matches!(
+                    rej.code,
+                    ErrorCode::Standard(
+                        StandardErrorCode::Forbidden | StandardErrorCode::Unauthorized
+                    )
+                ) =>
+            {
+                Self::Denied(format!("{:?}: {}", rej.code, rej.message))
+            }
+            other => Self::Client(other.to_string()),
+        }
+    }
+}
+
+/// Connects to `url` with `bearer` over WebSocket, offering `ContentTransfer`,
+/// and attaches to `existing_session` or a new
+/// `AgentWorkspace(AllAuthorized)` session.
+///
+/// # Errors
+/// Returns [`ReplClientError::Denied`] when the host rejects `AgentWorkspace`
+/// or authentication; never fabricates a fallback session.
+pub async fn connect_and_attach(
+    url: &str,
+    bearer: &str,
+    existing_session: Option<&str>,
+) -> Result<ReplClient, ReplClientError> {
+    let transport = NativeTransport::websocket(url, bearer)?;
+    let config = ClientConfig::default().offer(AdvertisedCapability::Known(
+        StandardCapability::ContentTransfer,
+    ));
+    let mut inner = NorthClient::connect_with(&transport, config, SystemClock).await?;
+    let attachment = match existing_session {
+        Some(raw) => {
+            let sid =
+                SessionId::from_str(raw).map_err(|_| ReplClientError::InvalidId(raw.to_owned()))?;
+            inner
+                .attach_session(sid, north_domain::AttachAccess::AcquireController, None)
+                .await?
+        }
+        None => {
+            inner
+                .create_session(NorthSessionTarget::AgentWorkspace(
+                    AgentWorkspaceScope::AllAuthorized,
+                ))
+                .await?
+        }
+    };
+    Ok(ReplClient {
+        session: attachment.session,
+        inner,
+    })
+}
+
+impl ReplClient {
+    /// Active RAEP session identifier.
+    #[must_use]
+    pub fn session_id(&self) -> &str {
+        self.session.as_str()
+    }
+
+    /// Invokes a synchronous session-scoped operation and decodes its returned DTO.
+    pub(super) async fn invoke_sync<I: Serialize, O: DeserializeOwned>(
+        &mut self,
+        name: &'static str,
+        version: &'static str,
+        input: I,
+    ) -> Result<O, ReplClientError> {
+        let contract = OperationContractId {
+            name: ExtensionName::new(name)
+                .map_err(|_| ReplClientError::InvalidId(name.to_owned()))?,
+            version: ContractVersion::new(version)
+                .map_err(|_| ReplClientError::InvalidId(version.to_owned()))?,
+        };
+        let req = north_client::TypedInvocation {
+            invocation: InvocationId::generate(),
+            contract,
+            resource: ResourceRef::Session(self.session.clone()),
+            input,
+        };
+        match self.inner.invoke_typed::<I, O>(req).await? {
+            InvocationOutcome::Returned(out) => Ok(out),
+            InvocationOutcome::Started(_) => Err(ReplClientError::UnexpectedAsync(name)),
+        }
+    }
+
+    /// Drains one pending RAEP delivery enforcing apply -> `confirm` -> `acknowledge`.
+    /// Cancel-safe for use inside `tokio::select!`.
+    ///
+    /// # Errors
+    /// Returns [`ReplClientError`] if reading, confirming, or acknowledging fails.
+    pub async fn drain_next_event(
+        &mut self,
+        state: &mut ReplState,
+    ) -> Result<bool, ReplClientError> {
+        let Some(item) = self.inner.next_delivery_selectable().await? else {
+            return Ok(false);
+        };
+        match item {
+            DeliveryItem::Event(delivery) => {
+                if matches!(delivery.envelope.message, north_domain::Event::Withheld(_)) {
+                    state.activity_line = Some("server event withheld".to_owned());
+                }
+                self.inner.confirm(delivery.confirm)?;
+                let _ = self.inner.acknowledge().await;
+                Ok(true)
+            }
+            DeliveryItem::Recovery(
+                DeliveryRecovery::Gap { .. }
+                | DeliveryRecovery::ReplayExpired { .. }
+                | DeliveryRecovery::Interrupted,
+            ) => {
+                state.toast = Some("event stream recovery required; refresh state".to_owned());
+                Ok(true)
+            }
+            DeliveryItem::Response { .. } | DeliveryItem::Control(_) => Ok(false),
+        }
+    }
+
+    /// Cleanly detaches and closes the transport connection.
+    pub async fn shutdown(mut self) {
+        let _ = self.inner.shutdown().await;
+    }
+}
