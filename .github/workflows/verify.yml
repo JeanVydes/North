@@ -43,16 +43,17 @@ jobs:
         with:
           toolchain: "1.94.0"
       - run: rustup target add wasm32-unknown-unknown --toolchain 1.94.0
-      - name: Check north-domain and north-domain-wasm for wasm32-unknown-unknown
+      - name: Check north-domain, north-client, and north-domain-wasm for wasm32-unknown-unknown
         working-directory: North
         run: |
           set -euo pipefail
           cargo +1.94.0 check --locked -p north-domain -p north-domain-wasm --target wasm32-unknown-unknown
-          if cargo +1.94.0 tree --locked -p north-domain -p north-domain-wasm --target wasm32-unknown-unknown -e normal -i tokio 2>/dev/null | grep -q 'tokio v'; then
+          cargo +1.94.0 check --locked -p north-client --no-default-features --target wasm32-unknown-unknown
+          if cargo +1.94.0 tree --locked -p north-domain -p north-domain-wasm -p north-client --no-default-features --target wasm32-unknown-unknown -e normal -i tokio 2>/dev/null | grep -q 'tokio v'; then
             echo "ERROR: tokio leaked into wasm32 build" >&2
             exit 1
           fi
-          if cargo +1.94.0 tree --locked -p north-domain -p north-domain-wasm --target wasm32-unknown-unknown -e normal -i tokio-util 2>/dev/null | grep -q 'tokio-util v'; then
+          if cargo +1.94.0 tree --locked -p north-domain -p north-domain-wasm -p north-client --no-default-features --target wasm32-unknown-unknown -e normal -i tokio-util 2>/dev/null | grep -q 'tokio-util v'; then
             echo "ERROR: tokio-util leaked into wasm32 build" >&2
             exit 1
           fi

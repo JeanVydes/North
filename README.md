@@ -1,66 +1,130 @@
 # North
 
-North supervises inference, commits execution state, and enforces host
-authority. It uses Norte SDK for model bindings and inference, ICR for
-reviewed facts, and RAEP 3.0 as its only protocol. It is not a coding agent
-or a migration of Norte Code.
+**A supervised, host-authoritative execution runtime for AI inference and typed operations.**
 
-The embeddable generation supervisor lives in `north-runtime`. It accepts
-native Norte SDK requests and uses the same execution path with Memory and
-with the optional SQLite adapter. The daemon and the sole CLI communicate
-over the official RAEP WebSocket carrier. This slice exposes a text
-projection and the operator-installed model bindings, not every native SDK
-output.
+North runs inference, commits execution state, enforces permissions, and streams structured observations over one protocol (**RAEP 3.0**). It stays intentionally modular: build a CLI, TUI, web app, native app, or automation client on top of the shared **`north-client`** core without reimplementing sessions, streaming, confirmation, or recovery.
 
-See the [architecture](ARCHITECTURE.md), [acceptance gates](docs/acceptance.md),
-[traceability](docs/traceability.md) and [native extensions](docs/extensions.md).
-The three [historical source documents](docs/mandate/) are preserved unchanged.
+> **Status:** Pre-release source repository (`publish = false`, `private: true`). Linux is required for the stock daemon (`northd`) and SQLite provisioning. The client core (`north-client`) is portable across native and `wasm32-unknown-unknown`.
 
-The stock daemon and SQLite provisioning require Linux. The default
-[Memory adapter](crates/north-store-memory/README.md) bounds the number of
-records it retains; its state and receipts do not survive a restart. An
-explicit opt-in `persistent-memory` profile (`[storage] backend = "persistent-memory"`)
-pairs `PersistentMemory` (checksummed WAL + atomic checkpoint) with RAEP's
-separate durable `PersistentJournal` (with a durable observation ACK outbox).
-See [longitudinal reclamation](docs/longitudinal-reclamation.md) and
-[retained results](docs/retained-results.md) for exact boundaries.
+---
 
-For verification, install stable Rust, Rust 1.94.0, Python 3, cargo-deny
-and cargo-machete. Use the [disposable relational services](docs/relational-evidence.md)
-and the native SQLite build flags in the provisioning guide. Run
-`sh scripts/verify.sh` from the repository root. The provider is a local
-SSE fixture; no live provider credentials are needed.
+## Why North?
 
-Start a foreground daemon with `north service run --config <path>`. The
-path is required. The daemon fails if it cannot read that file and does
-not search for another. The name `config.toml` is a convention. Supply
-the daemon's origin explicitly to remote CLI commands. Default `memory`
-mode does not advertise durable RAEP recovery; opt-in `persistent-memory`
-enables both `PersistentMemory` and RAEP's separate `PersistentJournal`.
-Retained behavior results require volatile RAEP admission and are rejected
-fail-closed when a durable journal is active. No package is distributed
-(`private: true` / `publish = false`).
+| Capability | What you get |
+| --- | --- |
+| **Supervised execution** | Atomic admission, compare-and-set state transitions, explicit cancellation, and terminal outcomes (`completed`, `failed`, `cancelled`, `indeterminate`). |
+| **Host-owned authority** | Authentication is never authorization. Every session, resource, binding, and operation is checked on the host before effects run. |
+| **Provider flexibility** | Powered by **Norte SDK** bindings and **ICR** reviewed facts—no vendor lock-in, no duplicated HTTP stacks, no silent fallbacks. |
+| **One protocol everywhere** | **RAEP 3.0** WebSocket (and optional cookie/bearer auth) with explicit post-application confirmation, replay windows, and gap reporting. |
+| **Representation-agnostic client core** | **`north-client`** gives CLI, TUI, web, native, and mobile clients the same session, catalog, invocation, assembly, and recovery primitives. |
+| **Composable extensions** | Optional native Rust extensions (for example coding agent loops, filesystem, shell, JSONL conversations, compaction) compose statically via `northd extensions sync`—never loaded dynamically. |
 
-The file must be UTF-8 TOML, at most 64 KiB, with `[daemon]` and
-`[supervisor]` settings, an optional `[provider]` composition and an optional
-`[raep]` table. The loader rejects unknown keys, invalid settings, and legacy
-JSON. The values in this local fixture example are not production defaults.
+---
 
+## 5-Minute Quick Start
+
+### Prerequisites
+- Linux (for `northd`)
+- Rust **1.94.0** (pinned floor) and Python 3
+- Optional: `cargo-deny` and `cargo-machete` for full verification
+
+### 1. Build the daemon and CLI
+```bash
+cargo +1.94.0 build --locked -p north-daemon -p north-cli
+```
+
+### 2. Create a minimal config (`north.toml`)
 ```toml
 [daemon]
 listen = "127.0.0.1:8080"
 principal = "local-owner"
 scope = "local"
 
+[supervisor]
+parallelism = 2
+recovery_bound = 16
+```
+
+### 3. Start the daemon
+```bash
+export NORTH_DAEMON_TOKEN="$(openssl rand -hex 24)"
+./target/debug/north service run --config ./north.toml
+```
+Wait for `northd: ready http://127.0.0.1:8080` on stderr.
+
+### 4. Inspect and interact with the CLI
+```bash
+# Discover visible agents, operations, capabilities, and limits (no session created)
+./target/debug/north discover --endpoint http://127.0.0.1:8080 --token-env NORTH_DAEMON_TOKEN
+
+# Run a prompt on a service session (requires a configured [daemon.text] + [provider] binding)
+./target/debug/north prompt --endpoint http://127.0.0.1:8080 --token-env NORTH_DAEMON_TOKEN "Hello, North"
+
+# Invoke any discovered operation by exact name, version, and JSON input
+./target/debug/north invoke --endpoint http://127.0.0.1:8080 --token-env NORTH_DAEMON_TOKEN \
+  --follow <name> <version> '{"key":"value"}'
+
+# Stream events from an existing session starting strictly after a cursor
+./target/debug/north events --endpoint http://127.0.0.1:8080 --token-env NORTH_DAEMON_TOKEN \
+  --session <session-id> --after <stream-id>:<sequence>
+```
+
+---
+
+## Building Your Own Client (`north-client`)
+
+`crates/north-client` is a presentation- and platform-agnostic Client Core. It contains **no** terminal/TTY/PTY code, UI widgets, DOM, theming, agent loops, extension-specific knowledge, or storage backends.
+
+- **Default build (`--no-default-features`):** pure core + `wasm32-unknown-unknown` compatible (zero `tokio`, zero sockets).
+- **Native transport (`--features net`):** adds `north_client::transport::connect_websocket` over `raep-net`.
+
+```rust
+use north_client::{
+    ClientConfig, DeliveryItem, NorthClient, SubmissionRequest, SystemClock, transport,
+};
+use north_domain::{Message, NorthSessionTarget};
+
+let carrier = transport::connect_websocket("http://127.0.0.1:8080", token, None).await?;
+let mut client = NorthClient::connect(carrier, ClientConfig::default(), SystemClock).await?;
+
+let catalog = client.discover().await?;
+let session = client.create_session(NorthSessionTarget::Service).await?;
+let exec = client.submit(SubmissionRequest::new(Message::user("Hi"))).await?;
+
+while let Some(item) = client.next_delivery().await? {
+    if let DeliveryItem::Event(ev) = item {
+        // Render or fold `ev.envelope` however your client chooses.
+        client.confirm(ev.confirm)?; // Explicit single-use post-application ACK token
+    }
+}
+client.shutdown().await?;
+```
+
+What `north-client` provides out of the box:
+- **Session lifecycle:** `create_session`, `attach_session`, `detach`, `close_session`, `reconnect`, `take_unresolved_requests`, `recover_invocation`.
+- **Typed & schema-driven calls:** `discover` (`InstanceCatalog`), `read_resource`, `submit`, `invoke_typed<I, O>`, `invoke_raw`, `cancel`, `respond_interaction`, `steer`, `stream_input`.
+- **Safe delivery:** non-`Clone` `ConfirmToken`, bounded early-event buffering, `next_delivery_selectable` (on `CancelSafeRead` carriers), distinct `DeliveryRecovery` states.
+- **Reusable projections:** bounded `MessageAssembler` (reusing `norte_core::StreamAccumulator`) and bounded `ExecutionTracker` (lifecycle, activities, usage, open interactions).
+
+---
+
+## Configuration & Storage Profiles
+
+`north.toml` must be UTF-8 TOML (≤ 64 KiB). Unknown keys and legacy JSON are rejected before startup.
+
+| Profile | `[storage]` block | Guarantees |
+| --- | --- | --- |
+| **Memory (default)** | Omit or `backend = "memory"` | Fast, bounded, volatile process-local state. Does not advertise durable RAEP recovery. |
+| **Persistent Memory** | `backend = "persistent-memory"`, `path = "/private/0700/dir"` | Checksummed WAL + atomic checkpoint paired with RAEP's separate `PersistentJournal` (durable ACK outbox). Retained behavior results fail closed (`Unsupported`). |
+| **SQLite (optional)** | `backend = "sqlite"`, `path = "/abs/sealed.db"` | Requires `--features north-daemon/stock-sqlite` and a pre-provisioned sealed database ([guide](crates/north-daemon/SEAORM-SQLITE.md)). |
+
+### Adding model providers & agents
+```toml
 [daemon.text]
 binding = "text"
 
 [agents]
 directory = "/absolute/agents"
-
-[supervisor]
-parallelism = 2
-recovery_bound = 16
 
 [provider]
 registry = { path = "/absolute/icr/registry", digest = "<64 lowercase hex>" }
@@ -68,8 +132,6 @@ activation_limit = 4
 
 [provider.deployments.upstream]
 service = "https://api.openai.com/v1"
-proxy = "http://127.0.0.1:9000/v1"
-authority = "local"
 authentication = { scheme = "bearer" }
 credential_env = "OPENAI_API_KEY"
 
@@ -78,161 +140,68 @@ offering = "openai/gpt-6.3-astra"
 surface = "openai/chat-completions"
 deployment = "upstream"
 conditions = { execution = [{ mode = "stream" }] }
+
+[raep]
+replay_events = 1024
+effect_tasks = 16
 ```
 
-The optional `[raep]` table accepts positive integers `replay_events` (default
-1024 retained events per protocol stream) and `effect_tasks` (default 16
-concurrent RAEP effect tasks per server). The separate replay-byte ceiling
-can bind earlier; neither value changes inference-event limits, execution
-capacity or permissions. RAEP validates its effective limits before provider
-or storage startup. The daemon announces Ready only after assembling the
-actual protocol server and authenticated carrier; this is not a guarantee
-that a later request will be admitted.
+- **Bindings:** either resolve from an immutable **ICR** registry or supply a complete explicit operator declaration (`provider`, `wire`, `model`, `route`, `capabilities`).
+- **Extension grants:** extensions receive no model access by default; grant exact aliases with `[extension_grants."<id>"] bindings = ["..."]`.
+- **Per-execution selection:** `north prompt --binding <alias>` selects an installed binding for one execution (still authorized by the host).
+- **Direct inference vs. agents:** `north prompt` / `submit` run only on service sessions. Agent sessions carry their configured kind and run via an explicit extension operation (such as Agent Loop).
 
-`daemon.listen` must be a loopback socket; the typed principal and scope
-identify the daemon's sole owner. Credentials come from the named environment
-variable and `NORTH_DAEMON_TOKEN`, not the file.
+---
 
-There is one binding path. `[provider]` names one immutable ICR dataset by
-absolute path and verified digest; each `bindings` entry names an offering, a
-surface and a `deployments` entry. North resolves the contract, reconciles it
-with the operator's commitment and materializes the native Norte SDK types;
-there is no separate explicit mode. A binding may instead declare `provider`,
-`wire`, `model`, `route` and `capabilities` (plus `quirks`) without ICR
-coordinates, for a service the registry describes or does not: equal
-coordinates never prove deployment identity, so a complete operator
-declaration is admitted on its own. When ICR coordinates are present, an
-explicitly declared property takes precedence over the corresponding ICR
-knowledge, an omitted property uses it, and a property both omit stays
-unknown; a property required to execute fails with a typed error instead. An
-identity override means the resolved contract's capabilities, quirks and base
-URL no longer describe the effective service, so they are not carried over.
-Precedence is per property: the service base URL is ICR evidence while its
-contract still applies and `deployments.<name>.service` must commit to that
-same service (a trailing slash is not a different service); `proxy` is a
-separate transport relocation for a gateway, private endpoint or witness and
-does not change the evidenced identity; the authentication mechanism and its
-credential reference are operator configuration because ICR carries neither.
-`authentication` accepts `{ scheme = "none" }` (no credential reference),
-`{ scheme = "bearer" }` and `{ scheme = "header", name = "..." }`; `query` and
-`aws_sig_v4` are rejected explicitly before any request exists. A deployment
-may also list `cache = ["explicit"]` to authorize host-marked prompt-cache
-boundaries for that deployment; the resolved capabilities must also declare
-the explicit mechanism, and neither fact alone grants it.
-`activation_limit` bounds how many deployments and bindings one host activates.
-`[daemon.text]` names the optional stock text inference binding; it no longer
-carries an agent descriptor. Stock `Submit` and `north prompt` are the direct
-text-inference primitive and run only on service sessions. `[agents]
-directory` points to the standard Agents TOML tree (`config.toml`,
-`agents/*.toml`, `prompts/`); without it the daemon discovers no agents.
-Agents can be discovered and used for sessions without inference. A session
-created for an agent records that kind and is never silently routed through
-the stock text service: agent behavior is executed by the Agent Loop
-extension's explicit operation. Any installed binding may be selected per
-execution (`north prompt --binding <alias>`); the selection grants nothing
-and the effective binding is authorized before admission. It chooses a
-binding for one execution and is not conversational continuity. A binding
-that does not resolve, an unknown deployment reference, a mismatched service
-or an unavailable credential stops startup before Ready.
+## Security & Credentials
 
-Native extensions may consume the host inference services
-`north.inference.catalog` and `north.inference.execute` when their manifests
-declare them. Which installed bindings each extension may use is explicit
-operator authority, keyed by canonical extension identity:
+- `daemon.listen` must be a **loopback** socket.
+- Secrets never live in `north.toml`, URLs, logs, or deployment fingerprints.
+- Supply the daemon bearer token via `NORTH_DAEMON_TOKEN` and provider keys via uppercase `<PROVIDER>_API_KEY` env vars (max 128 bytes, ASCII uppercase/digits/underscore).
+- Supported deployment auth schemes: `none`, `bearer`, and `header`. `query` and `aws_sig_v4` are rejected explicitly.
+- Host-marked prompt caching requires both `cache = ["explicit"]` on the deployment and matching resolved capabilities.
 
-```toml
-[extension_grants."example.consumer"]
-bindings = ["primary", "secondary"]
+---
+
+## CLI Exit Codes
+
+| Code | Meaning |
+| --- | --- |
+| `0` | Success |
+| `1` | Transport failure, host rejection, or indeterminate execution |
+| `2` | Invalid arguments, prompt, or credential |
+| `124` | Overall deadline expired |
+
+All remote commands accept `--session <id>`, `--access controller|observe|replace:<attachment-id>`, `--offer <extension-name>`, `--print-session`, and `--keep-session`.
+
+---
+
+## Ecosystem Map
+
+| Repository | Responsibility |
+| --- | --- |
+| **Norte** | Native provider SDK, messages, streaming, tools, transports, and `norte-otel` telemetry. |
+| **ICR** | Immutable capability registry, offerings, resolution, and provenance. |
+| **RAEP** | Generic remote protocol, sessions, receipts, replay, authority, and client/server carriers. |
+| **North** (this repo) | Runtime supervision, standard domains, daemon, CLI, `north-client`, storage adapters. |
+| **NorthExtensions** | Optional native extensions (Agent Loop, filesystem, shell/PTY, JSONL conversations, compaction). |
+
+---
+
+## Verification
+
+Run the full verification gate from the repository root:
+```bash
+sh scripts/verify.sh
 ```
+The built-in verification witnesses use a deterministic local SSE fixture—no live provider credentials required.
 
-Absence of a grant authorizes nothing; the grant never changes the extension
-alias and never grants a binding that is not installed.
+---
 
-Both supervisor fields are required integers. `parallelism` (1–32) sets a
-separate limit for each of inference, behavior, and cancellation. The
-shared inference and behavior admission queue has that same capacity.
-`recovery_bound` (from `parallelism` through 1024) limits how many of the
-owner's nonterminal executions can be reconciled at startup. If more are
-pending, startup fails rather than reconciling a partial set.
+## Documentation
 
-Omit `[storage]` to select Memory. If the table is present, `backend` is
-required. For Memory, set only `backend = "memory"`. For SQLite, build
-with `north-daemon/stock-sqlite`, set `backend = "sqlite"`, and supply an
-absolute `path` to the [provisioned, sealed
-database](crates/north-daemon/SEAORM-SQLITE.md). Startup rejects invalid or
-unsupported storage rather than falling back to Memory. PostgreSQL and
-MySQL are not stock daemon options.
-
-Run `north discover --endpoint <origin> --token-env NORTH_DAEMON_TOKEN`
-to print the authenticated RAEP discovery result as one JSON line without
-creating a session or starting inference. The environment variable holds
-the bearer token. The daemon discovers the agents configured through
-`[agents] directory` and exposes no operations unless a host composes them.
-A trusted Linux host can instead compose the experimental
-`north_daemon::run` with its own model, store, RAEP registry and scoped
-grants. See the [embedding boundary](docs/extensibility-signatures.md).
-A visible contract is not permission to invoke it.
-
-The CLI is extension-agnostic: it knows only RAEP agents, resources,
-attachments and operation contracts returned by discovery. It never names a
-particular extension or operation. The generic commands are:
-
-```text
-north invoke   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
-                 [--resource session|server|agent:<id>|execution:<id>|message:<id>|extension:<kind>:<id>]
-                 [--follow] <name> <version> <json>
-north submit   --endpoint <origin> --token-env <NAME> [--session <id>] [--service]
-                 [--binding <alias>] <text>
-north events   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
-                 [--after <stream>:<sequence>] [--count <n>] [--execution <id>]
-north cancel   --endpoint <origin> --token-env <NAME> [--session <id>] [--agent <id>]
-                 --execution <id>
-north prompt   --endpoint <origin> --token-env <NAME> [--session <id>] [--service]
-                 [--binding <alias>] <text>
-```
-
-`invoke` accepts any discovered `Immediate` or `Asynchronous` operation and a JSON
-input matching its discovered schema. A returned value is printed as one JSON
-line; an asynchronous operation prints `{"started":"<execution>"}`. With
-`--follow`, the CLI keeps consuming the RAEP event stream for that execution
-and prints every event envelope as JSON until a terminal event. `events`
-prints delivered RAEP event envelopes as JSON lines and stops on `--count`, on
-the terminal event of `--execution`, or at transport end. `cancel` sends the
-protocol `Cancel` request for a RAEP execution and prints the protocol
-response. `submit` admits a message and prints `{"execution":"<id>"}` without
-consuming events; `events --session <id>` can then observe them.
-
-All remote commands accept `--session <id>` to reattach to an existing RAEP
-session instead of creating one. Commands that create sessions accept
-`--agent <id>` to select one discovered agent; `prompt` and `submit` use a
-service session by default and reject `--agent`, because direct text inference
-does not execute an agent definition. `--access controller|observe|replace:<attachment-id>` selects the
-reattach access mode; `--offer <extension-name>` negotiates an arbitrary RAEP
-extension mechanism. `--print-session` writes
-`north: session <id> attachment <id> stream <id>` to stderr; `--keep-session`
-leaves a newly created session open instead of closing it at exit.
-`events --session <id> --after <stream>:<sequence>` requests replay strictly
-after an explicit stream position and attaches as an observer when reattaching.
-Resource selection uses the protocol `ResourceRef` kinds, never
-extension-specific names.
-
-The CLI exits `0` on success, `2` for invalid arguments, prompt or credential,
-`124` when the overall deadline expires, and `1` for communication, rejection or
-indeterminate execution failures. All operation-specific meaning, including
-which operation to invoke and which JSON fields it accepts, comes from the
-`DiscoveryResult` printed by `north discover`.
-
-### API key references
-
-Only the trusted daemon owner selects an endpoint and its API key reference in
-the startup configuration. For credential-bearing mechanisms (bearer or key
-header), set `credential_env` to the uppercase provider name followed by
-`_API_KEY`, for example `SUBQ_API_KEY` for `subq`. References begin with an ASCII letter, contain only uppercase ASCII
-letters, digits and underscores, and are limited to 128 bytes including the
-suffix. Protect this file: the owner explicitly grants that exact lookup for
-the configured deployment. SDK provider IDs may contain slashes or hyphens;
-the host never normalizes them into environment variable names. ICR records,
-remote requests and extension capabilities do not grant such access.
-Neither credentials nor their references
-belong in deployment fingerprints. This convention is not an authentication
-contract for OAuth, SigV4 or temporary credentials.
+- [Architecture](ARCHITECTURE.md) · [Boundaries](docs/boundaries.md) · [Traceability](docs/traceability.md)
+- [Acceptance ledger](docs/acceptance.md) · [Block 5 verification](docs/block5-verification.md) · [Benchmarks](docs/benchmarks.md)
+- [Storage correction](docs/storage-correction.md) · [Longitudinal reclamation](docs/longitudinal-reclamation.md) · [Retained results](docs/retained-results.md)
+- [Native extensions](docs/extensions.md) · [Embedding boundary](docs/extensibility-signatures.md) · [SQLite provisioning](crates/north-daemon/SEAORM-SQLITE.md)
+- [Historical mandate documents](docs/mandate/) (preserved unchanged) · [Relational evidence](docs/relational-evidence.md)

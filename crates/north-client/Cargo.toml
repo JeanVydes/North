@@ -1,0 +1,24 @@
+[package]
+name = "north-client"
+description = "Representation- and platform-agnostic Client Core for North over RAEP 3.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+default = []
+net = ["dep:raep-net"]
+
+[dependencies]
+north-domain.workspace = true
+north-selection.workspace = true
+norte-core.workspace = true
+raep-client.workspace = true
+raep-net = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

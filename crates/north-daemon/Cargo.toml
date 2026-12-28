@@ -52,6 +52,7 @@ url.workspace = true
 north-store-sql = { path = "../north-store-sql", version = "=0.1.0", features = ["sqlite-secure"], optional = true }
 
 [dev-dependencies]
+north-client = { workspace = true, features = ["net"] }
 norte = { workspace = true, features = ["otel"] }
 opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace", "metrics"] }
 opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["metrics", "testing", "spec_unstable_metrics_views"] }

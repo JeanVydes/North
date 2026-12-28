@@ -10,7 +10,7 @@ from check_cargo_graph import ICR_SOURCE, NORTE_REV, NORTE_SOURCE, RAEP_SOURCE, 
 
 def graph():
     references = {
-        "north-cli": None, "north-runtime": None, "north-domain": None,
+        "north-cli": None, "north-client": None, "north-runtime": None, "north-domain": None,
         "north-record-codec": None, "north-daemon": None,
         "north-selection": None, "north-extension-api": None,
         "north-extension-host": None, "north-inference-api": None,
@@ -26,6 +26,7 @@ def graph():
         "codec-check": REGISTRY,
     }
     edges = {"north-cli": ["raep-client", "raep-net", "north-domain", "north-selection", "codec-check"],
+             "north-client": ["raep-client", "north-domain", "north-selection"],
              "north-daemon": ["north-runtime", "north-domain", "norte", "icr", "raep-http", "raep-server", "north-selection", "north-extension-api", "north-extension-host", "north-inference-api"],
              "north-extension-host": ["north-extension-api"],
              "icr": ["norte-types"], "north-runtime": ["norte-core"],
@@ -210,6 +211,32 @@ class CargoGraphTest(unittest.TestCase):
                 errors = check(altered)
                 self.assertIn(f"Concrete dependency reached runtime: {name}", errors)
                 self.assertIn(f"Concrete storage reached CLI: {name}", errors)
+
+    def test_client_core_cannot_link_host_storage_or_required_transport(self):
+        for forbidden in (
+            "north-daemon",
+            "north-runtime",
+            "north-cli",
+            "north-store-memory",
+            "norte-openai",
+        ):
+            with self.subTest(forbidden=forbidden):
+                altered = graph()
+                if not any(p["id"] == forbidden for p in altered["packages"]):
+                    altered["packages"].append({"id": forbidden, "name": forbidden, "source": NORTE_SOURCE})
+                    altered["resolve"]["nodes"].append({"id": forbidden, "deps": []})
+                client = next(n for n in altered["resolve"]["nodes"] if n["id"] == "north-client")
+                client["deps"].append({"pkg": forbidden, "name": f"alias_{forbidden}",
+                                       "dep_kinds": [{"kind": None, "target": None}]})
+                self.assertTrue(check(altered))
+        altered = graph()
+        client_pkg = next(p for p in altered["packages"] if p["id"] == "north-client")
+        client_pkg["features"] = {"default": ["net"], "net": ["dep:raep-net"]}
+        self.assertTrue(any("explicit net feature" in item for item in check(altered)))
+        altered = graph()
+        client_pkg = next(p for p in altered["packages"] if p["id"] == "north-client")
+        client_pkg["dependencies"] = [{"name": "tokio", "optional": False}]
+        self.assertTrue(any("must not declare tokio" in item for item in check(altered)))
 
 
 if __name__ == "__main__":
