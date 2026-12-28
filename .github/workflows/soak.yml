@@ -1,0 +1,41 @@
+name: Prolonged longitudinal soak
+on:
+  workflow_dispatch:
+    inputs:
+      cycles:
+        description: "Lifecycle cycles per backend"
+        required: false
+        default: "1500"
+  schedule:
+    - cron: "0 6 * * 0"
+permissions:
+  contents: read
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: stable
+      - name: Run prolonged release soak
+        env:
+          NORTH_SOAK_CYCLES: ${{ inputs.cycles || '1500' }}
+        run: |
+          set -euo pipefail
+          {
+            echo "sha=$(git rev-parse HEAD)"
+            echo "cycles=$NORTH_SOAK_CYCLES"
+            echo "rustc=$(rustc --version)"
+            echo "uname=$(uname -a)"
+            cargo test --release --locked -p north-store-memory \
+              --test soak_bounded soak_prolonged_rss_stability -- --ignored --nocapture
+          } | tee soak-report.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: north-soak-report
+          path: soak-report.txt
+          retention-days: 30

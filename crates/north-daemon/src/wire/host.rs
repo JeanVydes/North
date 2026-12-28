@@ -57,7 +57,7 @@ impl<S: Store> Host<S> {
     }
 }
 
-pub(super) fn failure<E>(error: &SupervisionError<E>) -> RuntimeError {
+pub(super) fn failure<E: std::fmt::Display>(error: &SupervisionError<E>) -> RuntimeError {
     use SupervisionError as E;
     match error {
         E::Missing => RuntimeError::NotFound,
@@ -72,10 +72,20 @@ pub(super) fn failure<E>(error: &SupervisionError<E>) -> RuntimeError {
         E::Retired => RuntimeError::Conflict {
             reason: "admission generation retired".into(),
         },
-        E::Closed | E::Limit => RuntimeError::Failed {
-            message: "admission unavailable".into(),
-            retryable: false,
-        },
+        E::Closed => {
+            eprintln!("northd: supervision error kind=closed");
+            RuntimeError::Failed {
+                message: "admission unavailable: shutting down".into(),
+                retryable: false,
+            }
+        }
+        E::Limit => {
+            eprintln!("northd: supervision error kind=capacity_limit");
+            RuntimeError::Failed {
+                message: "admission unavailable: capacity exhausted".into(),
+                retryable: true,
+            }
+        }
         E::CancellationLimit => RuntimeError::Failed {
             message: "cancellation was not accepted: capacity exhausted".into(),
             retryable: false,
@@ -84,15 +94,28 @@ pub(super) fn failure<E>(error: &SupervisionError<E>) -> RuntimeError {
             message: "cancellation was not accepted: shutting down".into(),
             retryable: false,
         },
-        E::Corrupt
-        | E::Unknown
-        | E::Store(_)
+        E::Corrupt => {
+            eprintln!("northd: supervision error kind=corrupt");
+            RuntimeError::OutcomeUnknown {
+                message: "state could not be confirmed".into(),
+            }
+        }
+        E::Store(inner) => {
+            eprintln!("northd: supervision error kind=store detail={inner}");
+            RuntimeError::OutcomeUnknown {
+                message: "state could not be confirmed".into(),
+            }
+        }
+        E::Unknown
         | E::Task(_)
         | E::Inference(_)
         | E::ObservationLimit
-        | E::IncompleteInference => RuntimeError::OutcomeUnknown {
-            message: "state could not be confirmed".into(),
-        },
+        | E::IncompleteInference => {
+            eprintln!("northd: supervision error kind=indeterminate");
+            RuntimeError::OutcomeUnknown {
+                message: "state could not be confirmed".into(),
+            }
+        }
     }
 }
 

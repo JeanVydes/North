@@ -45,9 +45,18 @@ pub(super) fn resolve_storage(storage: StorageSettings) -> Result<ResolvedStorag
         StorageSettings::Memory {} => Ok(ResolvedStorage::Memory),
         StorageSettings::PersistentMemory { path, journal_path } => {
             let dir = checked_private_dir(&path)?;
-            let (journal_dir, explicit_journal) = match journal_path {
-                Some(custom) => (checked_private_dir(&custom)?, true),
-                None => (dir.join("raep-journal"), false),
+            let (journal_dir, explicit_journal) = if let Some(custom) = journal_path {
+                let custom = checked_private_dir(&custom)?;
+                if custom == dir {
+                    return Err(ConfigError::Directory);
+                }
+                (custom, true)
+            } else {
+                let default_journal = dir.join("raep-journal");
+                if fs::symlink_metadata(&default_journal).is_ok() {
+                    check_private_dir(&default_journal)?;
+                }
+                (default_journal, false)
             };
             Ok(ResolvedStorage::PersistentMemory {
                 dir,

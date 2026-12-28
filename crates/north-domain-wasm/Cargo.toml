@@ -17,7 +17,7 @@ futures-channel = { version = "0.3", default-features = false, features = ["std"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 north-domain.workspace = true
 raep-types.workspace = true
-raep-web = { git = "https://github.com/JeanVydes/RAEP", rev = "7cd44fcd61a0c5eef5947d3859ceac7e2beec274", version = "=0.2.0" }
+raep-web = { git = "https://github.com/JeanVydes/RAEP", rev = "431789e63a08ce81c03c59f4d57a1fb0addc1c8f", version = "=0.2.0" }
 serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen = "0.2"

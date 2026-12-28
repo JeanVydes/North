@@ -149,12 +149,18 @@ impl WalStorage {
         self.poisoned
     }
 
-    /// Phase 1 (encode) + Phase 2 (poison-before-write/sync). On any write or
-    /// sync failure the writer remains poisoned so callers cannot proceed on
-    /// stale in-memory state until reopened and reconciled.
+    #[cfg(test)]
+    pub(super) fn set_next_seq(&mut self, seq: u64) {
+        self.next_seq = seq;
+    }
+
+    /// Phase 1 (encode + bounds check) + Phase 2 (poison-before-write/sync).
+    /// On any write or sync failure the writer remains poisoned so callers
+    /// cannot proceed on stale in-memory state until reopened and reconciled.
     pub(super) fn append_durable(&mut self, op: WalOp) -> Result<(), PersistenceError> {
         self.ensure_healthy()?;
         let seq = self.next_seq;
+        let next_seq = seq.checked_add(1).ok_or(PersistenceError::Corrupt)?;
         let payload = serde_json::to_vec(&op).map_err(|_| PersistenceError::Corrupt)?;
         let frame = WalFrame {
             format_version: FORMAT_VERSION,
@@ -175,7 +181,7 @@ impl WalStorage {
         }
         self.wal.sync_all()?;
         self.poisoned = false;
-        self.next_seq = seq.checked_add(1).ok_or(PersistenceError::Corrupt)?;
+        self.next_seq = next_seq;
         self.wal_ops = self.wal_ops.saturating_add(1);
         Ok(())
     }
@@ -236,6 +242,39 @@ impl WalStorage {
             .append(true)
             .open(&wal_path)?;
         self.wal_ops = 0;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sequence_exhaustion_fails_before_any_durable_write() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("wal-seq-max-{}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        let (mut wal, _) = WalStorage::open(dir.clone())?;
+        let wal_path = dir.join(WAL_FILE);
+        let before = fs::metadata(&wal_path)?.len();
+        wal.set_next_seq(u64::MAX);
+        let err = wal.append_durable(WalOp::CloseSession {
+            owner: PersistedOwner {
+                principal: "p".into(),
+                scope: "s".into(),
+            },
+            session: "sess-max".into(),
+        });
+        assert!(matches!(err, Err(PersistenceError::Corrupt)));
+        assert!(!wal.is_poisoned());
+        assert_eq!(fs::metadata(&wal_path)?.len(), before);
+        drop(wal);
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }

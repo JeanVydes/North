@@ -18,7 +18,12 @@ The three [historical source documents](docs/mandate/) are preserved unchanged.
 
 The stock daemon and SQLite provisioning require Linux. The default
 [Memory adapter](crates/north-store-memory/README.md) bounds the number of
-records it retains. Its state and receipts do not survive a restart.
+records it retains; its state and receipts do not survive a restart. An
+explicit opt-in `persistent-memory` profile (`[storage] backend = "persistent-memory"`)
+pairs `PersistentMemory` (checksummed WAL + atomic checkpoint) with RAEP's
+separate durable `PersistentJournal` (with a durable observation ACK outbox).
+See [longitudinal reclamation](docs/longitudinal-reclamation.md) and
+[retained results](docs/retained-results.md) for exact boundaries.
 
 For verification, install stable Rust, Rust 1.94.0, Python 3, cargo-deny
 and cargo-machete. Use the [disposable relational services](docs/relational-evidence.md)
@@ -29,9 +34,12 @@ SSE fixture; no live provider credentials are needed.
 Start a foreground daemon with `north service run --config <path>`. The
 path is required. The daemon fails if it cannot read that file and does
 not search for another. The name `config.toml` is a convention. Supply
-the daemon's origin explicitly to remote CLI commands. This slice does
-not advertise durable RAEP recovery or protected controller responses.
-No package is distributed.
+the daemon's origin explicitly to remote CLI commands. Default `memory`
+mode does not advertise durable RAEP recovery; opt-in `persistent-memory`
+enables both `PersistentMemory` and RAEP's separate `PersistentJournal`.
+Retained behavior results require volatile RAEP admission and are rejected
+fail-closed when a durable journal is active. No package is distributed
+(`private: true` / `publish = false`).
 
 The file must be UTF-8 TOML, at most 64 KiB, with `[daemon]` and
 `[supervisor]` settings, an optional `[provider]` composition and an optional

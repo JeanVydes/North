@@ -12,25 +12,22 @@ pub mod protocol;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod abort;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod connect;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod driver;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod errors;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod wasm {
-    use super::abort::{AbortRaceError, race_abort};
-    use super::driver::{CONFIRM_WINDOW, Command, drive_client};
-    use super::errors::{connect_error, js_error, web_error_kind};
+    use super::connect::connect_inner;
+    use super::driver::Command;
+    use super::errors::js_error;
     use futures_channel::{mpsc, oneshot};
     use futures_util::SinkExt;
-    use north_domain::{ClientId, Domain, Envelope, FrameId, Negotiate, NorthDomain, Request};
-    use raep_client::Client;
-    use raep_web::{BrowserCarrier, Limits};
-    use std::time::Duration;
+    use north_domain::{Envelope, FrameId, Request};
     use wasm_bindgen::prelude::*;
     use web_sys::AbortSignal;
-
-    const COMMAND_QUEUE_CAPACITY: usize = 16;
 
     /// One classified frame or recovery state delivered by
     /// `NorthWasmClient::next_frame`.
@@ -100,6 +97,20 @@ mod wasm {
         domain_version: String,
     }
 
+    impl NorthWasmClient {
+        pub(super) fn from_parts(
+            cmd_tx: mpsc::Sender<Command>,
+            domain_name: String,
+            domain_version: String,
+        ) -> Self {
+            Self {
+                cmd_tx,
+                domain_name,
+                domain_version,
+            }
+        }
+    }
+
     #[wasm_bindgen]
     impl NorthWasmClient {
         /// Opens a cookie-authenticated browser WebSocket to a North daemon and
@@ -118,43 +129,33 @@ mod wasm {
             connect_timeout_ms: Option<u32>,
             signal: Option<AbortSignal>,
         ) -> Result<NorthWasmClient, JsValue> {
-            let mut limits = Limits::default();
-            if let Some(bytes) = max_frame_bytes {
-                limits.max_frame_bytes = usize::try_from(bytes)
-                    .map_err(|_| js_error("configuration", "max_frame_bytes out of range"))?;
-            }
-            if let Some(ms) = connect_timeout_ms {
-                limits.connect_timeout = Duration::from_millis(u64::from(ms));
-            }
-            let identity = NorthDomain::identity()
-                .map_err(|_| js_error("configuration", "invalid NorthDomain identity"))?;
-            let connect_fut = async {
-                let carrier = BrowserCarrier::<NorthDomain>::connect(ws_url, limits)
-                    .await
-                    .map_err(|err| js_error(web_error_kind(&err), &err.to_string()))?;
-                let offer = Negotiate {
-                    client: ClientId::generate(),
-                    domain: identity.clone(),
-                    capabilities: Vec::new(),
-                };
-                Client::connect(carrier, offer, CONFIRM_WINDOW)
-                    .await
-                    .map_err(|err| connect_error(&err))
-            };
-            let client = match race_abort(signal, connect_fut).await {
-                Ok(result) => result?,
-                Err(AbortRaceError::Aborted) => {
-                    return Err(js_error("interrupted", "connection aborted"));
-                }
-                Err(AbortRaceError::Listener(msg)) => return Err(js_error("protocol", &msg)),
-            };
-            let (cmd_tx, cmd_rx) = mpsc::channel(COMMAND_QUEUE_CAPACITY);
-            wasm_bindgen_futures::spawn_local(drive_client(client, cmd_rx));
-            Ok(Self {
-                cmd_tx,
-                domain_name: identity.name.as_str().to_owned(),
-                domain_version: identity.version.as_str().to_owned(),
-            })
+            connect_inner(ws_url, max_frame_bytes, connect_timeout_ms, None, signal).await
+        }
+
+        /// Opens a WebSocket with an allowlisted JSON object of upgrade headers
+        /// (`cookie`, `origin`, `authorization`) for Node.js >= 22 runtimes.
+        ///
+        /// # Errors
+        ///
+        /// Rejects with a JSON-encoded `{ kind, message }` error string on
+        /// invalid headers, invalid URL/limits, abort, transport error,
+        /// timeout, or domain mismatch.
+        #[wasm_bindgen]
+        pub async fn connect_with_headers(
+            ws_url: String,
+            max_frame_bytes: Option<u32>,
+            connect_timeout_ms: Option<u32>,
+            headers_json: Option<String>,
+            signal: Option<AbortSignal>,
+        ) -> Result<NorthWasmClient, JsValue> {
+            connect_inner(
+                ws_url,
+                max_frame_bytes,
+                connect_timeout_ms,
+                headers_json,
+                signal,
+            )
+            .await
         }
 
         /// Negotiated domain name (`north.domain`).

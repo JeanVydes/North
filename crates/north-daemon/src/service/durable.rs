@@ -73,12 +73,40 @@ pub(super) async fn open_persistent_pair(
 > {
     let (store, journal) = tokio::task::spawn_blocking(
         move || -> Result<_, Box<dyn std::error::Error + Send + Sync>> {
-            if !explicit_journal && !journal_dir.exists() {
-                std::fs::create_dir(&journal_dir)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&journal_dir, std::fs::Permissions::from_mode(0o700))?;
+            if !explicit_journal {
+                match std::fs::symlink_metadata(&journal_dir) {
+                    Ok(meta) => {
+                        if !meta.is_dir()
+                            || journal_dir
+                                .canonicalize()
+                                .map_err(|_| std::io::Error::other("invalid journal directory"))?
+                                != journal_dir
+                        {
+                            return Err(std::io::Error::other("unsafe default journal path").into());
+                        }
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            if meta.permissions().mode() & 0o077 != 0 {
+                                return Err(std::io::Error::other(
+                                    "default journal directory permissions must be 0700",
+                                )
+                                .into());
+                            }
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                        std::fs::create_dir(&journal_dir)?;
+                        #[cfg(unix)]
+                        {
+                            use std::os::unix::fs::PermissionsExt;
+                            std::fs::set_permissions(
+                                &journal_dir,
+                                std::fs::Permissions::from_mode(0o700),
+                            )?;
+                        }
+                    }
+                    Err(err) => return Err(err.into()),
                 }
             }
             let store = PersistentMemory::open(&dir, Some(limits))?;
