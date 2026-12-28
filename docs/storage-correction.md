@@ -46,9 +46,13 @@ with an empty store.
 
 Remote daemon use requires secure provisioning, credential and TLS
 validation, and an explicit recovery policy for stranded ownership.
-Independently witness durable admission at SDK entry. Domain restart and
-live replay do not prove safe recovery of a prepared RAEP submission before
-North admission. Durable RAEP recovery remains disabled.
+Independently witness durable admission at SDK entry. Historical note:
+through `64db129`, durable RAEP recovery was disabled; Block 4.1 (`North #104`
+and `RAEP #22`) later added opt-in `persistent-memory` pairing
+`PersistentMemory` with RAEP's separate `PersistentJournal` and durable
+observation ACK outbox. See [longitudinal-reclamation.md](longitudinal-reclamation.md)
+and [retained-results.md](retained-results.md) for current durable boundaries
+(retained behavior results remain explicitly rejected with a durable journal).
 
 ## Historical baseline
 

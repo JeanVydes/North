@@ -1,4 +1,4 @@
-//! Loopback cookie-auth daemon used exclusively by `tests/wasm_interop.py`.
+//! Loopback cookie/bearer daemon used by `tests/wasm_interop.py` and `tests/wasm_node_interop.py`.
 #![cfg(target_os = "linux")]
 
 use std::{net::SocketAddr, num::NonZeroUsize, time::Duration};
@@ -14,7 +14,6 @@ use north_domain::{Scope, StandardScope};
 use north_operation_api::{OperationRegistry, ScopeCheck};
 use north_runtime::{Owner, PrincipalId, ScopeId};
 use north_store_memory::Memory;
-use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 struct StreamModel(ModelRef, GenerationCapabilities);
@@ -30,7 +29,29 @@ impl Model for StreamModel {
     fn continuity(&self) -> &dyn ContinuityAdapter {
         &NoContinuity
     }
-    async fn stream(&self, _: ModelRequest) -> norte_core::Result<ModelStream> {
+    async fn stream(&self, req: ModelRequest) -> norte_core::Result<ModelStream> {
+        let slow = req.messages.iter().any(|m| {
+            m.parts.iter().any(
+                |p| matches!(p, norte_core::Part::Text(t) if t.text.contains("slow-wasm-cancel")),
+            )
+        });
+        if slow {
+            let items: Vec<norte_core::Result<StreamEvent>> = (0..40)
+                .map(|i| {
+                    Ok(StreamEvent::TextDelta {
+                        index: 0,
+                        text: format!("chunk-{i} "),
+                    })
+                })
+                .chain(std::iter::once(Ok(StreamEvent::Finish(FinishReason::Stop))))
+                .collect();
+            let stream = futures_util::stream::unfold(items.into_iter(), |mut iter| async move {
+                let next = iter.next()?;
+                tokio::time::sleep(Duration::from_millis(80)).await;
+                Some((next, iter))
+            });
+            return Ok(Box::pin(stream));
+        }
         Ok(Box::pin(futures_util::stream::iter(vec![
             Ok(StreamEvent::TextDelta {
                 index: 0,
@@ -51,28 +72,27 @@ fn allow_discover(check: &ScopeCheck) -> bool {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let origin = std::env::var("NORTH_WASM_ORIGIN")?;
     let bearer = std::env::var("NORTH_DAEMON_TOKEN")?;
     let listen: SocketAddr = std::env::var("NORTH_WASM_LISTEN")
         .unwrap_or_else(|_| "127.0.0.1:0".to_owned())
         .parse()?;
-    let listener = TcpListener::bind(listen).await?;
-    let addr = listener.local_addr()?;
-    drop(listener);
+    let cookie_policy = match std::env::var("NORTH_WASM_ORIGIN") {
+        Ok(origin) if !origin.is_empty() => Some(CookieSessionPolicy::new(
+            DEFAULT_COOKIE_NAME,
+            [origin],
+            CookieSecurity::LoopbackHttp,
+            NonZeroUsize::new(8).unwrap_or(NonZeroUsize::MIN),
+            Duration::from_secs(300),
+        )?),
+        _ => None,
+    };
     let settings = RuntimeSettings {
-        listen: addr,
+        listen,
         bearer,
         owner: Owner::new(PrincipalId::new("wasm")?, ScopeId::new("interop")?),
-        parallelism: NonZeroUsize::new(2).unwrap_or(NonZeroUsize::MIN),
+        parallelism: NonZeroUsize::new(4).unwrap_or(NonZeroUsize::MIN),
         recovery_bound: NonZeroUsize::new(8).unwrap_or(NonZeroUsize::MIN),
     };
-    let policy = CookieSessionPolicy::new(
-        DEFAULT_COOKIE_NAME,
-        [origin],
-        CookieSecurity::LoopbackHttp,
-        NonZeroUsize::new(4).unwrap_or(NonZeroUsize::MIN),
-        Duration::from_secs(300),
-    )?;
     let model = StreamModel(
         ModelRef::new(ProviderId::new("wasm")?, ModelId::new("echo")?),
         GenerationCapabilities::default(),
@@ -96,7 +116,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         model,
         [1; 32],
         agents,
-        Some(policy),
+        cookie_policy,
         stop.cancelled_owned(),
         |_| Ok((OperationRegistry::new(8, 1024, 1024), allow_discover)),
     )

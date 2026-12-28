@@ -1,4 +1,4 @@
-//! Block 5 reproducible TOML configuration profile tests driving the real `northd` binary.
+//! Block 5 reproducible TOML configuration profile tests with real SIGTERM graceful shutdown.
 #![cfg(target_os = "linux")]
 
 use std::{
@@ -17,7 +17,7 @@ fn set_mode_0700(dir: &Path) -> Check {
     Ok(())
 }
 
-fn spawn_and_expect_ready(toml_path: &Path) -> Check {
+fn spawn_expect_ready_and_sigterm(toml_path: &Path) -> Check {
     let mut child = Command::new(env!("CARGO_BIN_EXE_northd"))
         .args(["--config", toml_path.to_str().ok_or("utf8")?])
         .env("NORTH_DAEMON_TOKEN", TOKEN)
@@ -27,11 +27,18 @@ fn spawn_and_expect_ready(toml_path: &Path) -> Check {
     let stderr = child.stderr.take().ok_or("stderr")?;
     let mut line = String::new();
     BufReader::new(stderr).read_line(&mut line)?;
-    let _ = child.kill();
-    let _ = child.wait();
     assert!(
         line.starts_with("northd: ready http://127.0.0.1:"),
         "got {line:?}"
+    );
+    let pid = child.id().to_string();
+    let kill_status = Command::new("kill").args(["-TERM", &pid]).status()?;
+    assert!(kill_status.success(), "SIGTERM failed for pid {pid}");
+    let status = child.wait()?;
+    assert!(
+        status.success(),
+        "expected clean exit 0 after SIGTERM for {}, got {status:?}",
+        toml_path.display()
     );
     Ok(())
 }
@@ -67,7 +74,7 @@ fn valid_reproducible_profiles_reach_ready_and_shutdown_cleanly() -> Check {
         &mem_cfg,
         "[daemon]\nlisten = \"127.0.0.1:0\"\nprincipal = \"p\"\nscope = \"s\"\n[supervisor]\nparallelism = 2\nrecovery_bound = 8\n",
     )?;
-    spawn_and_expect_ready(&mem_cfg)?;
+    spawn_expect_ready_and_sigterm(&mem_cfg)?;
 
     // 2. PersistentMemory with default <path>/raep-journal.
     let pm_dir = root.path().join("pm-default");
@@ -81,7 +88,7 @@ fn valid_reproducible_profiles_reach_ready_and_shutdown_cleanly() -> Check {
             pm_dir.display()
         ),
     )?;
-    spawn_and_expect_ready(&pm_cfg)?;
+    spawn_expect_ready_and_sigterm(&pm_cfg)?;
     assert!(pm_dir.join("raep-journal").is_dir());
 
     // 3. PersistentMemory with explicit journal_path and [generation] policy.
@@ -100,7 +107,7 @@ fn valid_reproducible_profiles_reach_ready_and_shutdown_cleanly() -> Check {
             j_dir.display()
         ),
     )?;
-    spawn_and_expect_ready(&custom_cfg)?;
+    spawn_expect_ready_and_sigterm(&custom_cfg)?;
     assert!(!custom_dir.join("raep-journal").exists());
     assert!(j_dir.join("journal.lock").exists());
     Ok(())
@@ -111,7 +118,6 @@ fn invalid_profiles_fail_closed() -> Check {
     let root = tempfile::tempdir()?;
     set_mode_0700(root.path())?;
 
-    // World-readable persistent-memory directory.
     let open_dir = root.path().join("open");
     std::fs::create_dir(&open_dir)?;
     std::fs::set_permissions(&open_dir, std::fs::Permissions::from_mode(0o755))?;
@@ -125,7 +131,6 @@ fn invalid_profiles_fail_closed() -> Check {
     )?;
     expect_failure(&c1, Some(TOKEN))?;
 
-    // Relative persistent-memory path.
     let c2 = root.path().join("rel.toml");
     std::fs::write(
         &c2,
@@ -133,7 +138,6 @@ fn invalid_profiles_fail_closed() -> Check {
     )?;
     expect_failure(&c2, Some(TOKEN))?;
 
-    // Non-loopback listen address.
     let c3 = root.path().join("non_loopback.toml");
     std::fs::write(
         &c3,
@@ -141,7 +145,6 @@ fn invalid_profiles_fail_closed() -> Check {
     )?;
     expect_failure(&c3, Some(TOKEN))?;
 
-    // Weak bearer and missing bearer.
     let c4 = root.path().join("mem.toml");
     std::fs::write(
         &c4,
@@ -150,7 +153,6 @@ fn invalid_profiles_fail_closed() -> Check {
     expect_failure(&c4, Some("short"))?;
     expect_failure(&c4, None)?;
 
-    // Unknown section.
     let c5 = root.path().join("unknown.toml");
     std::fs::write(
         &c5,

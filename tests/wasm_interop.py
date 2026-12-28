@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-"""Real Rust <-> compiled WASM interoperability witness for North + RAEP.
+"""Real Rust <-> public TypeScript SDK <-> WASM browser interop witness.
 
-Builds `north-domain-wasm` for `wasm32-unknown-unknown`, generates `wasm-bindgen`
-glue, runs `@north/domain` unit tests, launches a real loopback cookie-auth
-`northd` example behind a same-origin HTTP+WebSocket proxy, and executes the
-compiled WASM client inside headless Google Chrome.
+Exercises the FULL public path inside headless Google Chrome:
+  RaepClient.connect() -> createNorthDomainAdapter() -> north-domain-wasm -> northd
+
+Transpiles `@raep/client` and `@north/domain` TypeScript sources on the fly with
+Node's built-in `stripTypeScriptTypes` (zero npm installs) so Chrome loads the
+exact authoritative SDK files without duplicating them.
 """
-import functools
 import http.client
 import json
 import mimetypes
@@ -19,21 +20,45 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+RAEP_CLIENT_SRC = Path(
+    os.environ.get("RAEP_CLIENT_DIR", str(ROOT.parent / "Raep/packages/raep-client/src"))
+)
+NORTH_DOMAIN_SRC = ROOT / "packages/north-domain/src"
 TOKEN = "north-wasm-interop-fixture-token-000001"
 CHROME = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
 
+STRIP_JS = r"""
+import { stripTypeScriptTypes } from "node:module";
+import fs from "node:fs";
+import path from "node:path";
+const [raepDir, northDir, outDir] = process.argv.slice(1);
+for (const [sub, srcDir] of [["raep", raepDir], ["north", northDir]]) {
+  const dest = path.join(outDir, sub);
+  fs.mkdirSync(dest, { recursive: true });
+  for (const name of fs.readdirSync(srcDir)) {
+    if (!name.endsWith(".ts")) continue;
+    const raw = fs.readFileSync(path.join(srcDir, name), "utf8");
+    const stripped = stripTypeScriptTypes(raw, { mode: "strip" })
+      .replaceAll('from "./errors.ts"', 'from "./errors.js"')
+      .replaceAll('from "./types.ts"', 'from "./types.js"')
+      .replaceAll('from "./generated.ts"', 'from "./generated.js"')
+      .replaceAll('from "./index.ts"', 'from "./index.js"')
+      .replaceAll('from "@raep/client"', 'from "../raep/index.js"');
+    fs.writeFileSync(path.join(dest, name.replace(/\.ts$/, ".js")), stripped);
+  }
+}
+"""
+
 HTML = r"""<!doctype html>
-<html><head><meta charset="utf-8"><title>North WASM Interop</title></head>
+<html><head><meta charset="utf-8"><title>North Public SDK WASM Interop</title></head>
 <body><pre id="result">PENDING</pre>
 <script type="module">
 const out = document.getElementById("result");
 let step = "init";
-let seen = [];
 const setResult = async (obj) => {
   out.textContent = JSON.stringify(obj);
   try {
@@ -46,97 +71,121 @@ const setResult = async (obj) => {
 };
 window.addEventListener("unhandledrejection", (e) => setResult({ ok: false, step, error: "unhandledrejection: " + String(e.reason) }));
 try {
-  // 1. Wrong bearer must fail with 401 before opening any WebSocket.
-  const bad = await fetch("/raep/v3/session", {
-    method: "POST",
-    credentials: "include",
-    headers: { authorization: "Bearer wrong-token-value-1234567890" },
-  });
-  if (bad.status !== 401) throw new Error("expected 401 for bad bearer, got " + bad.status);
+  const { RaepClient, RaepClientError, closeCookieSession } = await import("/sdk/raep/index.js");
+  const { createNorthDomainAdapter, NorthWasmError } = await import("/sdk/north/index.js");
 
-  // 2. Valid bearer mints HttpOnly; SameSite=Strict session cookie.
-  const mint = await fetch("/raep/v3/session", {
-    method: "POST",
-    credentials: "include",
-    headers: { authorization: "Bearer __TOKEN__" },
+  const adapter = createNorthDomainAdapter(async () => {
+    const mod = await import("/pkg/north_domain_wasm.js");
+    return { ...mod, default: () => mod.default("/pkg/north_domain_wasm_bg.wasm") };
   });
-  if (mint.status !== 201) throw new Error("expected 201 for cookie mint, got " + mint.status);
-  const mintBody = await mint.json();
-  if (typeof mintBody.expires_at_millis !== "number") throw new Error("missing expires_at_millis");
 
-  // 3. Load real compiled wasm-bindgen module and connect via cookie-only WS URL.
-  const mod = await import("/pkg/north_domain_wasm.js");
-  await mod.default("/pkg/north_domain_wasm_bg.wasm");
-  const wsUrl = "ws://" + location.host + "/raep/v3/ws";
-  const client = await mod.NorthWasmClient.connect(wsUrl, 1048576, 5000);
-  if (client.domain_name !== "north.domain" || client.domain_version !== "2") {
-    throw new Error("unexpected domain: " + client.domain_name + "@" + client.domain_version);
+  // 1. Pre-aborted AbortSignal must reject before minting or opening WS.
+  step = "pre-abort";
+  const ac = new AbortController();
+  ac.abort();
+  let abortOk = false;
+  try {
+    await RaepClient.connect({ endpoint: location.origin, token: "__TOKEN__", domain: adapter, signal: ac.signal });
+  } catch (err) {
+    abortOk = err instanceof NorthWasmError || err instanceof RaepClientError || err?.name === "AbortError";
+  }
+  if (!abortOk) throw new Error("expected abort error");
+
+  // 2. Wrong bearer must fail with 401 unauthorized via RaepClient.connect.
+  step = "bad-bearer";
+  let bad401 = false;
+  try {
+    await RaepClient.connect({
+      endpoint: location.origin,
+      token: "wrong-token-value-1234567890",
+      domain: adapter,
+    });
+  } catch (err) {
+    bad401 = err instanceof RaepClientError && err.kind === "unauthorized" && err.status === 401;
+  }
+  if (!bad401) throw new Error("expected 401 unauthorized");
+
+  // 3. Full public path: RaepClient.connect -> createNorthDomainAdapter -> WASM -> northd.
+  step = "connect";
+  const client = await RaepClient.connect({
+    endpoint: location.origin,
+    token: "__TOKEN__",
+    domain: adapter,
+    maxFrameBytes: 1048576,
+    connectTimeoutMs: 5000,
+  });
+  if (client.domain.name !== "north.domain" || client.domain.version !== "2") {
+    throw new Error("unexpected domain: " + client.domain.name + "@" + client.domain.version);
   }
 
+  // Strictly parse and handle BEFORE confirming any sequenced delivery.
   const nextResponse = async (reqId) => {
     while (true) {
-      const f = await client.next_frame();
-      if (!f) throw new Error("closed waiting for response " + reqId);
-      const kind = f.kind;
-      const json = f.frame_json;
-      const ack = f.ack_token;
-      if (kind === "deliver" && ack) await client.confirm_processed(ack);
-      if (!json) continue;
-      const parsed = JSON.parse(json);
-      if (parsed.header?.metadata?.request === reqId) {
-        return parsed.message;
+      const delivery = await client.nextDelivery();
+      if (!delivery) throw new Error("closed waiting for response " + reqId);
+      const frame = delivery.event;
+      const isMatch = frame.header?.metadata?.request === reqId;
+      const msg = frame.message;
+      if (delivery.ackToken !== undefined) {
+        await client.confirmProcessed(delivery.ackToken);
       }
+      if (isMatch) return msg;
     }
   };
 
-  // 4. Discover, Attach (Create), Submit, receive streamed deltas + terminal, FIFO ACK.
   step = "discover";
-  const dId = await client.send_request(JSON.stringify({ type: "request.discover", payload: {} }));
+  const dId = await client.sendRequest({ type: "request.discover", payload: {} });
   const dResp = await nextResponse(dId);
-  if (dResp.type !== "response.discovery") throw new Error("expected response.discovery, got " + JSON.stringify(dResp));
-  if (!dResp.payload?.agents?.length) throw new Error("expected at least one agent in discovery: " + JSON.stringify(dResp));
-  const agentId = dResp.payload.agents[0].agent.id;
-  if (agentId !== "north") throw new Error("expected north agent in discovery, got " + agentId);
+  if (dResp.type !== "response.discovery") throw new Error("expected response.discovery: " + JSON.stringify(dResp));
+  if (dResp.payload.agents[0]?.agent?.id !== "north") throw new Error("missing north agent");
 
   step = "attach";
-  const aId = await client.send_request(JSON.stringify({
+  const aId = await client.sendRequest({
     type: "request.attach",
     payload: {
       after: null,
       target: { create: { kind: "service" } },
       access: "acquire_controller",
-      invocation: "inv-wasm-attach-1",
+      invocation: "inv-chrome-attach-1",
     },
-  }));
+  });
   const aResp = await nextResponse(aId);
-  if (aResp.type !== "response.attached") throw new Error("expected response.attached, got " + JSON.stringify(aResp));
+  if (aResp.type !== "response.attached") throw new Error("expected response.attached: " + JSON.stringify(aResp));
   const attachment = aResp.payload.attachment;
 
   step = "submit";
-  const sId = await client.send_request(JSON.stringify({
+  const sId = await client.sendRequest({
     type: "request.submit",
     payload: {
       attachment,
-      invocation: "inv-wasm-submit-1",
-      message: { role: "user", parts: [{ type: "text", text: "ping from chrome wasm" }] },
+      invocation: "inv-chrome-submit-1",
+      message: { role: "user", parts: [{ type: "text", text: "ping from chrome public sdk" }] },
     },
-  }));
+  });
   const sResp = await nextResponse(sId);
-  if (sResp.type !== "response.accepted") throw new Error("expected response.accepted, got " + JSON.stringify(sResp));
+  if (sResp.type !== "response.accepted") throw new Error("expected response.accepted: " + JSON.stringify(sResp));
   const execId = sResp.payload.execution;
 
   step = "events";
   let text = "";
   let ackCount = 0;
+  let checkedOutOfOrder = false;
   let sawTerminal = false;
   while (!sawTerminal) {
-    const f = await client.next_frame();
-    if (!f) throw new Error("closed before terminal");
-    if (f.kind === "deliver") {
-      if (!f.ack_token) throw new Error("deliver missing ack_token");
-      const parsed = JSON.parse(f.frame_json);
-      const ev = parsed.message;
-      seen.push(ev?.type);
+    const delivery = await client.nextDelivery();
+    if (!delivery) throw new Error("closed before terminal");
+    if (delivery.ackToken !== undefined) {
+      if (!checkedOutOfOrder) {
+        checkedOutOfOrder = true;
+        let badAckRejected = false;
+        try {
+          await client.confirmProcessed("999999");
+        } catch (err) {
+          badAckRejected = err instanceof NorthWasmError && err.kind === "protocol";
+        }
+        if (!badAckRejected) throw new Error("expected invalid ackToken rejection");
+      }
+      const ev = delivery.event.message;
       if (ev?.type === "event.message" && ev.payload?.execution === execId) {
         const val = ev.payload?.value;
         if (val?.kind === "stream" && val?.payload?.event === "text_delta") {
@@ -152,18 +201,48 @@ try {
           sawTerminal = true;
         }
       }
-      await client.confirm_processed(f.ack_token);
+      await client.confirmProcessed(delivery.ackToken);
       ackCount += 1;
-    } else if (f.kind === "gap" || f.kind === "replay_expired" || f.kind === "interrupted") {
-      throw new Error("unexpected recovery state: " + f.kind);
     }
   }
-  step = "close";
+  if (text !== "hello-from-wasm") throw new Error("unexpected text: " + JSON.stringify(text));
+
+  // 4. Slow stream + explicit cancellation.
+  step = "cancel";
+  const slowId = await client.sendRequest({
+    type: "request.submit",
+    payload: {
+      attachment,
+      invocation: "inv-chrome-slow-1",
+      message: { role: "user", parts: [{ type: "text", text: "slow-wasm-cancel" }] },
+    },
+  });
+  const slowResp = await nextResponse(slowId);
+  if (slowResp.type !== "response.accepted") throw new Error("expected slow accepted");
+  const slowExec = slowResp.payload.execution;
+  const cId = await client.sendRequest({
+    type: "request.cancel",
+    payload: { attachment, invocation: "inv-chrome-cancel-1", execution: slowExec },
+  });
+  const cResp = await nextResponse(cId);
+  if (cResp.type !== "response.cancellation_requested") {
+    throw new Error("expected cancellation_requested: " + JSON.stringify(cResp));
+  }
+
+  // 5. Revoke live cookie session via DELETE /raep/v3/session.
+  step = "revoke";
+  await closeCookieSession(location.origin);
   await client.close();
-  if (text !== "hello-from-wasm") throw new Error("unexpected streamed text: " + JSON.stringify(text));
-  await setResult({ ok: true, domain: client.domain_name + "@" + client.domain_version, text, ackCount });
+
+  await setResult({
+    ok: true,
+    domain: client.domain.name + "@" + client.domain.version,
+    text,
+    ackCount,
+    checkedOutOfOrder,
+  });
 } catch (err) {
-  await setResult({ ok: false, step, seen, error: String(err && err.stack ? err.stack : err) });
+  await setResult({ ok: false, step, error: String(err && err.stack ? err.stack : err) });
 }
 </script></body></html>
 """
@@ -190,7 +269,7 @@ def pipe_sockets(a: socket.socket, b: socket.socket):
                 pass
 
 
-def make_proxy_handler(pkg_dir: Path, upstream_port: int, html_bytes: bytes, done: threading.Event, result_box: list):
+def make_proxy_handler(pkg_dir: Path, sdk_dir: Path, upstream_port: int, html_bytes: bytes, done: threading.Event, result_box: list):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -205,6 +284,31 @@ def make_proxy_handler(pkg_dir: Path, upstream_port: int, html_bytes: bytes, don
             self.end_headers()
             self.wfile.write(data)
 
+        def _forward_http(self, method: str):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length else b""
+            conn = http.client.HTTPConnection("127.0.0.1", upstream_port, timeout=10)
+            fwd = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection")}
+            fwd["Host"] = f"127.0.0.1:{upstream_port}"
+            conn.request(method, self.path, body=body, headers=fwd)
+            resp = conn.getresponse()
+            data = resp.read()
+            self.send_response(resp.status)
+            for k, v in resp.getheaders():
+                if k.lower() in ("transfer-encoding", "connection", "content-length"):
+                    continue
+                self.send_header(k, v)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+            conn.close()
+
+        def do_DELETE(self):
+            if self.path.startswith("/raep/v3/"):
+                return self._forward_http("DELETE")
+            self._serve_bytes(404, "text/plain", b"not found")
+
         def do_POST(self):
             if self.path == "/__result":
                 length = int(self.headers.get("Content-Length", "0"))
@@ -213,48 +317,32 @@ def make_proxy_handler(pkg_dir: Path, upstream_port: int, html_bytes: bytes, don
                 done.set()
                 return self._serve_bytes(204, "text/plain", b"")
             if self.path.startswith("/raep/v3/"):
-                length = int(self.headers.get("Content-Length", "0"))
-                body = self.rfile.read(length) if length else b""
-                conn = http.client.HTTPConnection("127.0.0.1", upstream_port, timeout=10)
-                fwd = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "connection")}
-                fwd["Host"] = f"127.0.0.1:{upstream_port}"
-                conn.request("POST", self.path, body=body, headers=fwd)
-                resp = conn.getresponse()
-                data = resp.read()
-                self.send_response(resp.status)
-                for k, v in resp.getheaders():
-                    if k.lower() in ("transfer-encoding", "connection", "content-length"):
-                        continue
-                    self.send_header(k, v)
-                self.send_header("Content-Length", str(len(data)))
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.wfile.write(data)
-                conn.close()
-                return
+                return self._forward_http("POST")
             self._serve_bytes(404, "text/plain", b"not found")
 
         def do_GET(self):
-            if self.path == "/" or self.path == "/index.html":
+            if self.path in ("/", "/index.html"):
                 return self._serve_bytes(200, "text/html; charset=utf-8", html_bytes)
             if self.path.startswith("/pkg/"):
-                name = Path(self.path[len("/pkg/"):]).name
-                target = pkg_dir / name
+                target = pkg_dir / Path(self.path[len("/pkg/"):]).name
                 if target.is_file():
-                    ctype = "application/wasm" if name.endswith(".wasm") else (
-                        "text/javascript; charset=utf-8" if name.endswith(".js") else
-                        (mimetypes.guess_type(name)[0] or "application/octet-stream")
+                    ctype = "application/wasm" if target.suffix == ".wasm" else (
+                        "text/javascript; charset=utf-8" if target.suffix == ".js" else
+                        (mimetypes.guess_type(target.name)[0] or "application/octet-stream")
                     )
                     return self._serve_bytes(200, ctype, target.read_bytes())
                 return self._serve_bytes(404, "text/plain", b"missing asset")
+            if self.path.startswith("/sdk/"):
+                rel = self.path[len("/sdk/"):].lstrip("/")
+                target = (sdk_dir / rel).resolve()
+                if target.is_file() and sdk_dir.resolve() in target.parents:
+                    return self._serve_bytes(200, "text/javascript; charset=utf-8", target.read_bytes())
+                return self._serve_bytes(404, "text/plain", b"missing sdk")
             if self.path.startswith("/raep/v3/ws") and self.headers.get("Upgrade", "").lower() == "websocket":
                 upstream = socket.create_connection(("127.0.0.1", upstream_port), timeout=10)
                 raw = [f"GET {self.path} HTTP/1.1\r\n"]
                 for k, v in self.headers.items():
-                    if k.lower() == "host":
-                        raw.append(f"Host: 127.0.0.1:{upstream_port}\r\n")
-                    else:
-                        raw.append(f"{k}: {v}\r\n")
+                    raw.append(f"Host: 127.0.0.1:{upstream_port}\r\n" if k.lower() == "host" else f"{k}: {v}\r\n")
                 raw.append("\r\n")
                 upstream.sendall("".join(raw).encode("latin-1"))
                 self.connection.setblocking(True)
@@ -271,6 +359,9 @@ def main() -> int:
     if not CHROME:
         print("ERROR: headless chrome/chromium not found", file=sys.stderr)
         return 2
+    if not RAEP_CLIENT_SRC.is_dir():
+        print(f"ERROR: missing RAEP client dir: {RAEP_CLIENT_SRC}", file=sys.stderr)
+        return 2
     subprocess.run(["node", "--test", str(ROOT / "packages/north-domain/tests/adapter.test.ts")], check=True)
     subprocess.run(
         ["cargo", "+1.94.0", "build", "--locked", "-p", "north-domain-wasm", "--release", "--target", "wasm32-unknown-unknown"],
@@ -285,14 +376,14 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="north-wasm-interop-") as tmp:
         pkg_dir = Path(tmp) / "pkg"
-        subprocess.run(
-            ["wasm-bindgen", "--target", "web", "--out-dir", str(pkg_dir), str(wasm_path)],
-            check=True,
-        )
-        # Pick proxy port first so Origin matches the page served to Chrome.
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            proxy_port = s.getsockname()[1]
+        sdk_dir = Path(tmp) / "sdk"
+        subprocess.run(["wasm-bindgen", "--target", "web", "--out-dir", str(pkg_dir), str(wasm_path)], check=True)
+        subprocess.run(["node", "--input-type=module", "-e", STRIP_JS, str(RAEP_CLIENT_SRC), str(NORTH_DOMAIN_SRC), str(sdk_dir)], check=True)
+
+        done = threading.Event()
+        result_box = []
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_proxy_handler(pkg_dir, sdk_dir, 0, b"", done, result_box))
+        proxy_port = httpd.server_address[1]
         origin = f"http://127.0.0.1:{proxy_port}"
 
         env = {**os.environ, "NORTH_WASM_ORIGIN": origin, "NORTH_DAEMON_TOKEN": TOKEN, "NORTH_WASM_LISTEN": "127.0.0.1:0"}
@@ -304,11 +395,8 @@ def main() -> int:
                 raise RuntimeError(f"daemon failed to start: {ready_line!r} stderr={daemon.stderr.read()!r}")
             upstream_port = int(m.group(1))
             html_bytes = HTML.replace("__TOKEN__", TOKEN).encode("utf-8")
-            done = threading.Event()
-            result_box = []
-            httpd = ThreadingHTTPServer(("127.0.0.1", proxy_port), make_proxy_handler(pkg_dir, upstream_port, html_bytes, done, result_box))
-            thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-            thread.start()
+            httpd.RequestHandlerClass = make_proxy_handler(pkg_dir, sdk_dir, upstream_port, html_bytes, done, result_box)
+            threading.Thread(target=httpd.serve_forever, daemon=True).start()
             chrome = None
             try:
                 user_data = Path(tmp) / "chrome-profile"
@@ -320,14 +408,14 @@ def main() -> int:
                     ],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 )
-                if not done.wait(timeout=25):
+                if not done.wait(timeout=30):
                     raise RuntimeError(f"timed out waiting for browser result; chrome_rc={chrome.poll()}")
                 result_text = result_box[0]
                 print("WASM_INTEROP_RESULT:", result_text)
                 payload = json.loads(result_text)
                 if not payload.get("ok"):
                     raise RuntimeError(f"WASM interop failed: {payload}")
-                print(f"PASS: Rust<->WASM Chrome interop ok (domain={payload['domain']}, text={payload['text']}, ackCount={payload['ackCount']})")
+                print(f"PASS: Public SDK Chrome interop ok (domain={payload['domain']}, text={payload['text']}, ackCount={payload['ackCount']})")
                 return 0
             finally:
                 if chrome is not None:

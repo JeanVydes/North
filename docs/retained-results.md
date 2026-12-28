@@ -37,6 +37,10 @@ and reauthorizes each replay before reading the host result. It does not
 store a second result body. The transport checks authority again at handoff.
 A replay with missing or expired host evidence never executes the operation.
 This mode requires volatile RAEP admission and is rejected with a journal.
+That fail-closed boundary is exercised end to end against `PersistentJournal`
+by `crates/north-daemon/tests/retained_durable_boundary.rs`, which asserts
+`StandardErrorCode::Unsupported` before any handler execution. Durable
+retained results remain unsupported by contract.
 
 ## Producer and receipt
 

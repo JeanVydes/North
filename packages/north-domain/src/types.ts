@@ -1,56 +1,57 @@
 /**
- * TypeScript contract types mirroring `crates/north-domain/src/` (`north.domain@2`).
- *
- * All outbound payloads are still strictly validated in Rust by
- * `north_domain::Request` inside `north-domain-wasm` before reaching the wire.
+ * Re-exports canonical generated `north.domain@2` types and defines WASM error helpers.
  */
-
-export type NorthAgentId = string;
-export type NorthMessageId = string;
-
-export interface NorthAgent {
-  readonly id: NorthAgentId;
-  readonly name: string;
-  readonly description: string | null;
-}
-
-export type NorthResource =
-  | { readonly kind: "agent"; readonly resource: NorthAgentId }
-  | { readonly kind: "message"; readonly resource: NorthMessageId };
-
-export type NorthResourceKind = "agent" | "message";
-
-export interface ExtensionResourceRef {
-  readonly kind: string;
-  readonly id: string;
-}
-
-export type NorthSessionTarget =
-  | { readonly kind: "agent"; readonly value: NorthAgentId }
-  | { readonly kind: "service" }
-  | { readonly kind: "extension"; readonly value: ExtensionResourceRef };
-
-export type NorthInteractionRequest =
-  | { readonly kind: "approval"; readonly payload: Record<string, unknown> }
-  | { readonly kind: "input"; readonly payload: Record<string, unknown> }
-  | { readonly kind: "extension"; readonly payload: Record<string, unknown> };
-
-export type NorthInteractionAnswer =
-  | { readonly kind: "approval"; readonly payload: boolean }
-  | { readonly kind: "input"; readonly payload: Record<string, unknown> }
-  | { readonly kind: "extension"; readonly payload: Record<string, unknown> };
-
-export type NorthMessageEvent =
-  | { readonly kind: "opened"; readonly payload: NorthMessageId }
-  | { readonly kind: "stream"; readonly payload: Record<string, unknown> }
-  | { readonly kind: "closed"; readonly payload: NorthMessageId };
-
-export type NorthActivity =
-  | { readonly kind: "generating" }
-  | { readonly kind: "reasoning" }
-  | { readonly kind: "tool_execution"; readonly detail: string }
-  | { readonly kind: "awaiting_interaction" }
-  | { readonly kind: "extension"; readonly detail: string };
+export {
+  GENERATED_NORTH_DOMAIN_IDENTITY,
+  isNorthFrame,
+} from "./generated.ts";
+export type {
+  ExtensionResourceRef,
+  NorthActivity,
+  NorthAgent,
+  NorthAgentDescriptor,
+  NorthAgentId,
+  NorthAttachAccess,
+  NorthAttachment,
+  NorthAttachmentId,
+  NorthCallId,
+  NorthDiscoveryResult,
+  NorthErrorCode,
+  NorthEvent,
+  NorthExecutionAccepted,
+  NorthExecutionId,
+  NorthExecutionLifecycle,
+  NorthExecutionObservation,
+  NorthExecutionOutcome,
+  NorthExtensionPart,
+  NorthFrame,
+  NorthFrameHeader,
+  NorthInteractionAnswer,
+  NorthInteractionId,
+  NorthInteractionRequest,
+  NorthInvocationId,
+  NorthMessage,
+  NorthMessageEvent,
+  NorthMessageId,
+  NorthOperationContractId,
+  NorthPart,
+  NorthProtocolError,
+  NorthRaepSessionTarget,
+  NorthReplayGap,
+  NorthRequest,
+  NorthResource,
+  NorthResourceKind,
+  NorthResourceRef,
+  NorthResponse,
+  NorthRole,
+  NorthSessionId,
+  NorthSessionTarget,
+  NorthStandardErrorCode,
+  NorthStreamEvent,
+  NorthStreamId,
+  NorthStreamPosition,
+  NorthTextPart,
+} from "./generated.ts";
 
 export type NorthWasmErrorKind =
   | "configuration"

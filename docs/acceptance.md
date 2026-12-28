@@ -188,10 +188,13 @@ Cross-repository Block 5 verification (excluding Publication, which requires
 separate explicit authorization) is recorded in
 [block5-verification.md](block5-verification.md) and
 [benchmarks.md](benchmarks.md). That addendum covers the aligned five-repo
-revision graph (`Norte 95bfe9b5`, `ICR 76ddc5d3`, `RAEP 7cd44fcd`,
-`North cd5969b3`, `NorthExtensions` PR #40), security redaction and HTTP/WS
-boundary tests, reproducible release benchmarks and 1,500-cycle longitudinal
-soak, telemetry reuse of `norte-otel` without duplicate layers, reproducible
-configuration profiles, real Rust↔WASM browser interoperability in headless
-Chrome, and full product E2E witnesses (`tests/first_inference.py` and
-`NorthExtensions/scripts/c10_dogfood/run.py`).
+revision graph (`Norte 95bfe9b5`, `ICR 76ddc5d3`, `RAEP eefb8b48` PR #23,
+`North` PR #105, `NorthExtensions` PR #40), B3-01/B3-03/B3-04/B3-05 and
+B4-01/B4-02 remediations, security redaction and journal/HTTP/WS boundary
+tests, reproducible release benchmarks and 1,500-cycle longitudinal soak
+(`.github/workflows/soak.yml`), telemetry reuse of `norte-otel` without
+duplicate layers, reproducible `SIGTERM` configuration profiles, Rust↔WASM
+TS codegen and Node/Chrome public-SDK interoperability, and full product E2E
+witnesses (`tests/first_inference.py` and
+`NorthExtensions/scripts/c10_dogfood/run.py` using deterministic local
+fixtures). Durable retained results remain unsupported by contract.
