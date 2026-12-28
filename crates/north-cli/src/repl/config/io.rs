@@ -137,9 +137,7 @@ pub fn save_config(path: &Path, config: &ReplConfig) -> Result<(), ConfigError> 
 #[cfg(unix)]
 fn existing_unix_mode(path: &Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path)
-        .map(|meta| meta.permissions().mode() & 0o777)
-        .unwrap_or(0o600)
+    fs::metadata(path).map_or(0o600, |meta| meta.permissions().mode() & 0o777)
 }
 
 #[cfg(not(unix))]
