@@ -36,7 +36,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: JeanVydes/RAEP
-          ref: eefb8b4852f9e251e3e5087d79175af035d79415
+          ref: 431789e63a08ce81c03c59f4d57a1fb0addc1c8f
           path: Raep
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2

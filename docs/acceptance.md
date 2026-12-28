@@ -188,9 +188,11 @@ Cross-repository Block 5 verification (excluding Publication, which requires
 separate explicit authorization) is recorded in
 [block5-verification.md](block5-verification.md) and
 [benchmarks.md](benchmarks.md). That addendum covers the aligned five-repo
-revision graph (`Norte 95bfe9b5`, `ICR 76ddc5d3`, `RAEP eefb8b48` PR #23,
-`North` PR #105, `NorthExtensions` PR #40), B3-01/B3-03/B3-04/B3-05 and
-B4-01/B4-02 remediations, security redaction and journal/HTTP/WS boundary
+revision graph (`Norte 95bfe9b5`, `ICR 76ddc5d3`, `RAEP 431789e6` merged PR #23,
+`North` PR #105, `NorthExtensions` PR #40), B3-01/B3-02/B3-03/B3-04/B3-05 and
+B4-01/B4-02 remediations (including `recovery_matrix.rs` for recovery without
+checkpoint, gap reporting, unconfirmed drop redelivery, and restart replay
+without re-admission), security redaction and journal/HTTP/WS boundary
 tests, reproducible release benchmarks and 1,500-cycle longitudinal soak
 (`.github/workflows/soak.yml`), telemetry reuse of `norte-otel` without
 duplicate layers, reproducible `SIGTERM` configuration profiles, Rust↔WASM
