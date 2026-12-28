@@ -220,13 +220,20 @@ impl MessageAssembler {
                     .ok_or(AssemblyError::Lifecycle)?;
                 let charge = encoded_len_limited(event, self.remaining_bytes)
                     .map_err(|_| AssemblyError::Capacity)?;
-                output
-                    .accumulator
-                    .apply(event.clone())
-                    .map_err(|err| match err {
-                        norte_core::Error::LimitExceeded { .. } => AssemblyError::Capacity,
-                        _ => AssemblyError::Lifecycle,
-                    })?;
+                // Stage `ToolCallDone` on a clone because the pinned SDK version
+                // removes the partial before validating tool name and JSON arguments.
+                if matches!(event, north_domain::StreamEvent::ToolCallDone { .. }) {
+                    let mut staged = output.accumulator.clone();
+                    staged
+                        .apply(event.clone())
+                        .map_err(|err| map_stream_error(&err))?;
+                    output.accumulator = staged;
+                } else {
+                    output
+                        .accumulator
+                        .apply(event.clone())
+                        .map_err(|err| map_stream_error(&err))?;
+                }
                 output.charged = output.charged.saturating_add(charge);
                 self.remaining_bytes = self.remaining_bytes.saturating_sub(charge);
                 Ok(None)
@@ -242,10 +249,7 @@ impl MessageAssembler {
                     .accumulator
                     .clone()
                     .finish()
-                    .map_err(|err| match err {
-                        norte_core::Error::LimitExceeded { .. } => AssemblyError::Capacity,
-                        _ => AssemblyError::Lifecycle,
-                    })?;
+                    .map_err(|err| map_stream_error(&err))?;
                 let removed = self.messages.remove(id).ok_or(AssemblyError::Lifecycle)?;
                 self.remaining_bytes = self.remaining_bytes.saturating_add(removed.charged);
                 let usage = self
@@ -262,5 +266,12 @@ impl MessageAssembler {
                 }))
             }
         }
+    }
+}
+
+fn map_stream_error(error: &norte_core::Error) -> AssemblyError {
+    match error {
+        norte_core::Error::LimitExceeded { .. } => AssemblyError::Capacity,
+        _ => AssemblyError::Lifecycle,
     }
 }
