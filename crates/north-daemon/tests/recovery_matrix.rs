@@ -117,6 +117,49 @@ async fn same_client_fresh_client_and_unconfirmed_drop_redeliver_without_readmis
     outcome
 }
 
+async fn submit_keeping_early_events(
+    client: &mut raep_client::Client<
+        north_domain::NorthDomain,
+        raep_net::NetworkCarrier<north_domain::NorthDomain>,
+    >,
+    request: Request,
+) -> Result<
+    (
+        north_domain::ExecutionAccepted,
+        Vec<(u64, raep_client::Processed<north_domain::NorthDomain>)>,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let id = client
+        .send(north_domain::Envelope::new(
+            north_domain::FrameId::generate(),
+            0,
+            (),
+            request,
+        ))
+        .await?;
+    let mut early = Vec::new();
+    let acc = loop {
+        let item = client.receive().await?.ok_or("eof before accepted")?;
+        match item.frame.clone() {
+            north_domain::Frame::Response(resp) => {
+                assert_eq!(resp.header.metadata.request, id);
+                let Response::Accepted(accepted) = resp.message else {
+                    return Err("expected accepted".into());
+                };
+                break accepted;
+            }
+            north_domain::Frame::Event(_) => {
+                if let raep_client::Delivery::Deliver { sequence } = item.delivery {
+                    early.push((sequence, item));
+                }
+            }
+            _ => {}
+        }
+    };
+    Ok((acc, early))
+}
+
 #[tokio::test]
 async fn fresh_client_without_checkpoint_replays_or_reports_explicit_gap() -> Check {
     // Subcase A: unreclaimed stream replays from sequence 1 with after: None.
@@ -131,7 +174,7 @@ async fn fresh_client_without_checkpoint_replays_or_reports_explicit_gap() -> Ch
             None,
         )
         .await?;
-        let Response::Accepted(acc) = send_req(
+        let (acc, early) = submit_keeping_early_events(
             &mut c1,
             Request::Submit(SubmitRequest {
                 attachment: b1.attachment.clone(),
@@ -139,10 +182,7 @@ async fn fresh_client_without_checkpoint_replays_or_reports_explicit_gap() -> Ch
                 message: Message::user("no-checkpoint"),
             }),
         )
-        .await?
-        else {
-            return Err("expected accepted".into());
-        };
+        .await?;
         let mut fresh_unreclaimed = connect_as(daemon.addr, ClientId::generate(), false).await?;
         let _ = attach_expect(
             &mut fresh_unreclaimed,
@@ -156,7 +196,12 @@ async fn fresh_client_without_checkpoint_replays_or_reports_explicit_gap() -> Ch
         fresh_unreclaimed.shutdown().await?;
 
         // Subcase B: confirm seq 1, flush ACK, and detach so seq 1 is reclaimed; after: None reports gap.
-        let (first_seq, p1, _) = next_event(&mut c1).await?;
+        let (first_seq, p1) = if let Some(first) = early.into_iter().next() {
+            first
+        } else {
+            let (seq, item, _) = next_event(&mut c1).await?;
+            (seq, item)
+        };
         assert_eq!(first_seq, 1);
         c1.confirm_processed(&p1)?;
         assert!(c1.acknowledge_confirmed(0).await?.is_some());
