@@ -81,10 +81,7 @@ fn raw_bearer_tokens_and_bad_versions_or_urls_are_rejected()
 -> Result<(), Box<dyn std::error::Error>> {
     let temp = tempfile::tempdir()?;
     for (name, body) in [
-        (
-            "secret.toml",
-            "version = 1\n[server]\nurl = \"http://127.0.0.1:8080\"\ntoken = \"sk-secret\"\n",
-        ),
+        ("root_secret.toml", "version = 1\ntoken = \"sk-secret\"\n"),
         (
             "bearer.toml",
             "version = 1\n[server]\nbearer_token = \"secret\"\n",
@@ -96,6 +93,18 @@ fn raw_bearer_tokens_and_bad_versions_or_urls_are_rejected()
             load_config(&path),
             Err(ConfigError::ForbiddenSecret { .. })
         ));
+    }
+
+    for (name, body) in [
+        ("empty_token.toml", "version = 1\n[server]\ntoken = \"\"\n"),
+        (
+            "space_token.toml",
+            "version = 1\n[server]\ntoken = \"has space\"\n",
+        ),
+    ] {
+        let path = temp.path().join(name);
+        std::fs::write(&path, body)?;
+        assert!(matches!(load_config(&path), Err(ConfigError::InvalidToken)));
     }
 
     let bad_ver = temp.path().join("ver.toml");
@@ -186,5 +195,56 @@ fn builtin_and_custom_themes_resolve_and_validate_hex() -> Result<(), Box<dyn st
         resolve_theme(&cfg.ui, "missing"),
         Err(ConfigError::UnknownTheme { .. })
     ));
+    Ok(())
+}
+
+#[test]
+fn server_token_fallback_roundtrips_redacts_and_yields_to_env()
+-> Result<(), Box<dyn std::error::Error>> {
+    let secret = "fallback-repl-token-0123456789abcdef";
+    let temp = tempfile::tempdir()?;
+    let path = temp.path().join("repl.toml");
+    std::fs::write(
+        &path,
+        format!(
+            "version = 1\n[server]\nurl = \"http://127.0.0.1:8080\"\nauth_env = \"NORTH_CLIENT_TOKEN\"\ntoken = \"{secret}\"\n"
+        ),
+    )?;
+    let loaded = load_config(&path)?;
+    assert_eq!(loaded.config.server.token.as_deref(), Some(secret));
+    let dbg = format!("{:?}", loaded.config);
+    assert!(!dbg.contains(secret), "secret leaked in Debug: {dbg}");
+    assert!(dbg.contains("[REDACTED]"));
+
+    let saved = temp.path().join("saved/repl.toml");
+    save_config(&saved, &loaded.config)?;
+    let reloaded = load_config(&saved)?;
+    assert_eq!(reloaded.config.server.token.as_deref(), Some(secret));
+
+    let args = north_cli::repl::ReplLaunchArgs::default();
+    assert_eq!(
+        north_cli::repl::app::resolve_bearer_with(&args, &loaded.config.server, |_| None),
+        Ok(secret.to_owned())
+    );
+    assert_eq!(
+        north_cli::repl::app::resolve_bearer_with(&args, &loaded.config.server, |k| {
+            (k == "NORTH_CLIENT_TOKEN").then(|| "env-wins".to_owned())
+        }),
+        Ok("env-wins".to_owned())
+    );
+    let cli_args = north_cli::repl::ReplLaunchArgs {
+        token_env: Some("EXPLICIT_ENV".to_owned()),
+        ..north_cli::repl::ReplLaunchArgs::default()
+    };
+    assert!(
+        north_cli::repl::app::resolve_bearer_with(&cli_args, &loaded.config.server, |_| None)
+            .is_err()
+    );
+    assert_eq!(
+        north_cli::repl::app::resolve_bearer_with(&cli_args, &loaded.config.server, |k| {
+            (k == "EXPLICIT_ENV").then(|| "cli-env-wins".to_owned())
+        }),
+        Ok("cli-env-wins".to_owned())
+    );
     Ok(())
 }

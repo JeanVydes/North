@@ -119,3 +119,61 @@ fn bounded_read_accepts_exact_size_only() -> Result<(), ConfigError> {
     ));
     Ok(())
 }
+
+#[test]
+fn daemon_token_is_fallback_only_and_validated() -> Result<(), ConfigError> {
+    let fallback_token = "fallback-daemon-token-0123456789abcdef";
+    let env_token = "override-daemon-token-0123456789abcdef";
+    let with_token = r#"
+[daemon]
+listen = "127.0.0.1:0"
+principal = "fixture"
+scope = "fixture"
+token = "fallback-daemon-token-0123456789abcdef"
+
+[supervisor]
+parallelism = 1
+recovery_bound = 8
+"#;
+    let settings = read_settings(with_token.as_bytes())?;
+    assert_eq!(settings.daemon.token.as_deref(), Some(fallback_token));
+    assert_eq!(
+        resolve_daemon_bearer(
+            Err(std::env::VarError::NotPresent),
+            settings.daemon.token.clone()
+        )?,
+        fallback_token
+    );
+    assert_eq!(
+        resolve_daemon_bearer(Ok(env_token.to_owned()), settings.daemon.token)?,
+        env_token
+    );
+    assert!(matches!(
+        resolve_daemon_bearer(Err(std::env::VarError::NotPresent), None),
+        Err(ConfigError::Credential)
+    ));
+    assert!(matches!(
+        resolve_daemon_bearer(
+            Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+                "bad"
+            ))),
+            Some(fallback_token.to_owned())
+        ),
+        Err(ConfigError::Credential)
+    ));
+
+    let bad = RuntimeSettings {
+        listen: "127.0.0.1:0".parse().map_err(|_| ConfigError::Invalid)?,
+        bearer: "too short".to_owned(),
+        owner: Owner::new(
+            PrincipalId::new("fixture").map_err(|_| ConfigError::Invalid)?,
+            ScopeId::new("fixture").map_err(|_| ConfigError::Invalid)?,
+        ),
+        parallelism: NonZeroUsize::MIN,
+        recovery_bound: NonZeroUsize::MIN,
+    };
+    let err = bad.validate().err().ok_or(ConfigError::Invalid)?;
+    assert!(matches!(err, ConfigError::Credential));
+    assert!(!err.to_string().contains("too short"));
+    Ok(())
+}

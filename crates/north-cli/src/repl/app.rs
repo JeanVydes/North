@@ -70,26 +70,64 @@ pub fn bootstrap_state(args: &ReplLaunchArgs) -> Result<(ReplState, PathBuf), Re
     Ok((state, config_path))
 }
 
+/// Resolves the bearer credential, preferring CLI `--token-env` and configured
+/// `server.auth_env` before falling back to `server.token`.
+///
+/// # Errors
+/// Returns a redacted diagnostic string when no usable bearer token is available.
+pub fn resolve_bearer(
+    args: &ReplLaunchArgs,
+    server: &super::config::ServerConfig,
+) -> Result<String, String> {
+    resolve_bearer_with(args, server, |name| std::env::var(name).ok())
+}
+
+/// Deterministic credential resolution helper using a caller-supplied env lookup.
+///
+/// # Errors
+/// Returns a redacted diagnostic string when no usable bearer token is available.
+pub fn resolve_bearer_with<F>(
+    args: &ReplLaunchArgs,
+    server: &super::config::ServerConfig,
+    lookup: F,
+) -> Result<String, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if let Some(cli_env) = &args.token_env {
+        return lookup(cli_env)
+            .filter(|val| !val.is_empty())
+            .ok_or_else(|| format!("missing bearer token in ${cli_env}"));
+    }
+    let env_name = server.auth_env.as_deref().unwrap_or("NORTH_TOKEN");
+    if let Some(val) = lookup(env_name).filter(|val| !val.is_empty()) {
+        return Ok(val);
+    }
+    if let Some(fallback) = &server.token {
+        return Ok(fallback.clone());
+    }
+    Err(format!(
+        "missing bearer token (set ${env_name} or server.token in repl.toml)"
+    ))
+}
+
 /// Connects `ReplClient` and hydrates catalog, conversation, and compaction state.
 pub async fn connect_initial(state: &mut ReplState, args: &ReplLaunchArgs) -> Option<ReplClient> {
     let url = args
         .endpoint
         .clone()
         .or_else(|| state.config.server.url.clone());
-    let auth_env = args
-        .token_env
-        .clone()
-        .or_else(|| state.config.server.auth_env.clone())
-        .unwrap_or_else(|| "NORTH_TOKEN".to_owned());
     let Some(url) = url else {
         state.conversation.status = SessionStatus::Disconnected;
         state.toast = Some("no server URL configured (--endpoint or repl.toml)".to_owned());
         return None;
     };
-    let Ok(bearer) = std::env::var(&auth_env) else {
-        state.conversation.status =
-            SessionStatus::Error(format!("missing bearer token in ${auth_env}"));
-        return None;
+    let bearer = match resolve_bearer(args, &state.config.server) {
+        Ok(val) => val,
+        Err(msg) => {
+            state.conversation.status = SessionStatus::Error(msg);
+            return None;
+        }
     };
     state.conversation.status = SessionStatus::Connecting;
     let target_session =

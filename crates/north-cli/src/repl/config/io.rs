@@ -16,8 +16,7 @@ pub struct ConfigLoadResult {
     pub warnings: Vec<String>,
 }
 
-const FORBIDDEN_SECRET_KEYS: [&str; 6] = [
-    "server.token",
+const FORBIDDEN_SECRET_KEYS: [&str; 5] = [
     "server.bearer",
     "server.bearer_token",
     "server.api_key",
@@ -48,6 +47,11 @@ pub fn validate_config(config: &ReplConfig) -> Result<(), ConfigError> {
         return Err(ConfigError::InvalidAuthEnv {
             name: env_name.clone(),
         });
+    }
+    if let Some(token) = &config.server.token
+        && (token.is_empty() || token.len() > 256 || !token.bytes().all(|b| b.is_ascii_graphic()))
+    {
+        return Err(ConfigError::InvalidToken);
     }
     if let Some(url) = &config.server.url {
         let ok = (url.starts_with("http://") || url.starts_with("https://"))

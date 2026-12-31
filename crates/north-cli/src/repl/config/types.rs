@@ -16,12 +16,17 @@ pub enum ConfigError {
         /// Version integer found in the file.
         found: u32,
     },
-    /// Raw bearer secret field is forbidden in `repl.toml`.
-    #[error("repl.toml must never store raw credentials ('{key}'); use server.auth_env")]
+    /// Unsupported raw credential key in `repl.toml`.
+    #[error(
+        "unsupported raw credential key ('{key}') in repl.toml; use server.auth_env or fallback server.token"
+    )]
     ForbiddenSecret {
         /// Forbidden field path detected during parsing.
         key: String,
     },
+    /// Invalid fallback token value in `server.token`.
+    #[error("invalid server.token in repl.toml (expected 1..=256 visible ASCII bytes)")]
+    InvalidToken,
     /// Invalid environment variable name in `server.auth_env`.
     #[error("invalid server.auth_env environment variable name: '{name}'")]
     InvalidAuthEnv {
@@ -100,8 +105,8 @@ impl Default for ReplConfig {
     }
 }
 
-/// Remote North daemon connection preferences (never stores bearer tokens).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Remote North daemon connection preferences (prefer `auth_env`; `token` is fallback only).
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerConfig {
     /// HTTP(S) origin of the North daemon, e.g. `http://127.0.0.1:8080`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,6 +114,19 @@ pub struct ServerConfig {
     /// Environment variable holding the bearer token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_env: Option<String>,
+    /// Optional fallback bearer token used only when no CLI `--token-env` or env var is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
+impl std::fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("url", &self.url)
+            .field("auth_env", &self.auth_env)
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 /// Session and agent defaults.
