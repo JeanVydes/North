@@ -21,6 +21,7 @@ use crate::repl::command::Suggestion;
 use crate::repl::config::ReplConfig;
 use crate::repl::precedence::{CatalogSnapshot, PrecedenceLayers};
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 /// Active modal/overlay displayed above the transcript.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -91,10 +92,20 @@ pub struct ReplState {
     pub activity_line: Option<String>,
     /// Active transient toast message.
     pub toast: Option<String>,
+    /// Timestamp when the current toast was set (for auto-dismiss).
+    pub toast_set_at: Option<Instant>,
     /// Active modal overlay.
     pub overlay: ActiveOverlay,
     /// Known session IDs observed during this run (for `/session` completion).
     pub known_sessions: Vec<String>,
+    /// Prompt history for `Up`/`Down` recall.
+    pub input_history: Vec<String>,
+    /// Current cursor inside `input_history` (`None` when editing fresh draft).
+    pub history_cursor: Option<usize>,
+    /// Timestamp of the last idle `Ctrl+C` press for double-press exit.
+    pub last_ctrl_c: Option<Instant>,
+    /// Animation tick counter for smooth spinner/pulse frames.
+    pub anim_frame: usize,
     /// Whether the event loop should exit cleanly.
     pub should_exit: bool,
 }
@@ -145,10 +156,36 @@ impl ReplState {
             scroll_from_bottom: 0,
             activity_line: None,
             toast: None,
+            toast_set_at: None,
             overlay: ActiveOverlay::None,
             known_sessions: Vec::new(),
+            input_history: Vec::new(),
+            history_cursor: None,
+            last_ctrl_c: None,
+            anim_frame: 0,
             should_exit: false,
         }
+    }
+
+    /// Sets a transient toast notification and stamps its creation time.
+    pub fn set_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some(msg.into());
+        self.toast_set_at = Some(Instant::now());
+    }
+
+    /// Records a submitted line into bounded prompt history.
+    pub fn record_history(&mut self, line: &str) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.input_history.last().map(String::as_str) != Some(trimmed) {
+            if self.input_history.len() >= 100 {
+                let _ = self.input_history.remove(0);
+            }
+            self.input_history.push(trimmed.to_owned());
+        }
+        self.history_cursor = None;
     }
 
     /// Appends a transcript entry only when provenance visibility allows main display.
@@ -179,6 +216,51 @@ impl ReplState {
                 block.expanded = !block.expanded;
                 return true;
             }
+        }
+        false
+    }
+
+    /// Toggles all reasoning blocks in the transcript and live execution.
+    pub fn toggle_all_reasoning(&mut self) -> bool {
+        let mut any_collapsed = false;
+        let mut count = 0usize;
+        if let Some(exec) = &self.execution {
+            for b in &exec.reasoning {
+                count = count.saturating_add(1);
+                if !b.expanded {
+                    any_collapsed = true;
+                }
+            }
+        }
+        for entry in &self.transcript {
+            for b in &entry.reasoning {
+                count = count.saturating_add(1);
+                if !b.expanded {
+                    any_collapsed = true;
+                }
+            }
+        }
+        if count == 0 {
+            return false;
+        }
+        if let Some(exec) = &mut self.execution {
+            for b in &mut exec.reasoning {
+                b.expanded = any_collapsed;
+            }
+        }
+        for entry in &mut self.transcript {
+            for b in &mut entry.reasoning {
+                b.expanded = any_collapsed;
+            }
+        }
+        true
+    }
+
+    /// Toggles collapsed/expanded state on the latest tool card.
+    pub fn toggle_latest_tool(&mut self) -> bool {
+        if let Some((_, card)) = self.tools.iter_mut().next_back() {
+            card.expanded = !card.expanded;
+            return true;
         }
         false
     }

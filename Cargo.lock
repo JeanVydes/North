@@ -1776,6 +1776,7 @@ dependencies = [
  "north-client",
  "north-domain",
  "north-selection",
+ "pulldown-cmark",
  "raep-client",
  "raep-net",
  "raep-types",
@@ -1788,6 +1789,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
+ "unicode-width 0.2.0",
 ]
 
 [[package]]
@@ -2326,6 +2328,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "98498feb02bb59e43915480cf71e8e2f2fa2e787c29705f563aab7b4a7916263"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "unicase",
 ]
 
 [[package]]

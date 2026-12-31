@@ -12,11 +12,13 @@ mod catalog;
 mod compaction;
 mod connection;
 mod conversations;
+mod observe;
 mod shell;
 mod wire;
 mod wire_events;
 
-pub use agent_loop::apply_observe_page;
+pub use agent_loop::SubmitReceipt;
 pub use connection::{ReplClient, ReplClientError, connect_and_attach};
+pub use observe::apply_observe_page;
 pub use wire::CatalogWireResponse;
 pub use wire_events::{CompactionResult, ObservePageWire, RunOutcomeWire, ShellQueryResponse};

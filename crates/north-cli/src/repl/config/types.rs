@@ -129,6 +129,63 @@ impl std::fmt::Debug for ServerConfig {
     }
 }
 
+/// Policy for messages submitted while an execution is actively streaming.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StreamingDeliveryPolicy {
+    /// Inject into the active execution at its next valid boundary.
+    #[default]
+    Steer,
+    /// Queue the message for the next turn boundary.
+    #[serde(alias = "enqueue")]
+    Queue,
+    /// Cancel the active execution and run this message as its replacement.
+    Interrupt,
+}
+
+impl StreamingDeliveryPolicy {
+    /// Short display label stored in `repl.toml` and shown in the footer.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Steer => "steer",
+            Self::Queue => "queue",
+            Self::Interrupt => "interrupt",
+        }
+    }
+
+    /// Exact wire value expected by `north.agent-loop.execute@0.3.0`.
+    #[must_use]
+    pub const fn wire_value(self) -> &'static str {
+        match self {
+            Self::Steer => "steer",
+            Self::Queue => "enqueue",
+            Self::Interrupt => "interrupt",
+        }
+    }
+
+    /// Parses a user-supplied delivery mode token.
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.to_ascii_lowercase().as_str() {
+            "steer" | "steering" => Some(Self::Steer),
+            "queue" | "enqueue" => Some(Self::Queue),
+            "interrupt" => Some(Self::Interrupt),
+            _ => None,
+        }
+    }
+
+    /// Cycles `Steer -> Queue -> Interrupt -> Steer`.
+    #[must_use]
+    pub const fn cycle(self) -> Self {
+        match self {
+            Self::Steer => Self::Queue,
+            Self::Queue => Self::Interrupt,
+            Self::Interrupt => Self::Steer,
+        }
+    }
+}
+
 /// Session and agent defaults.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionConfig {
@@ -141,6 +198,9 @@ pub struct SessionConfig {
     /// Optional default agent ID (never silently picks first in list).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_agent: Option<String>,
+    /// Policy for prompts sent while a turn is streaming (`steer`, `queue`, `interrupt`).
+    #[serde(default)]
+    pub delivery: StreamingDeliveryPolicy,
 }
 
 /// Model defaults preserving independent provider and model identities.

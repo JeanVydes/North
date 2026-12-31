@@ -40,6 +40,7 @@ pub(crate) enum WireError {
 pub(crate) struct Limits {
     replay_events: Option<NonZeroUsize>,
     effect_tasks: Option<NonZeroUsize>,
+    receipts_per_session: Option<NonZeroUsize>,
 }
 
 impl Limits {
@@ -48,7 +49,8 @@ impl Limits {
         let count = |n| NonZeroUsize::new(n).unwrap_or(NonZeroUsize::MIN);
         config.connection.connections = count(32);
         config.admission.sessions = count(32);
-        config.admission.receipts_per_session = count(128);
+        config.admission.receipts_per_session =
+            self.receipts_per_session.unwrap_or_else(|| count(4096));
         config.admission.executions_per_session = count(8);
         config.admission.effect_tasks = self.effect_tasks.unwrap_or_else(|| count(16));
         config.admission.observation_tasks = count(32);

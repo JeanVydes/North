@@ -223,6 +223,26 @@ fn slash_commands_parse_reject_unsupported_and_suggest_contextually()
     assert_eq!(parse_slash_command("/clear")?, Some(SlashCommand::Clear));
     assert_eq!(parse_slash_command("/help")?, Some(SlashCommand::Help));
     assert_eq!(parse_slash_command("/exit")?, Some(SlashCommand::Exit));
+    assert_eq!(
+        parse_slash_command("/delivery")?,
+        Some(SlashCommand::DeliveryShow)
+    );
+    assert_eq!(
+        parse_slash_command("/delivery queue")?,
+        Some(SlashCommand::DeliverySet(
+            north_cli::repl::config::StreamingDeliveryPolicy::Queue
+        ))
+    );
+    assert_eq!(
+        parse_slash_command("/delivery interrupt")?,
+        Some(SlashCommand::DeliverySet(
+            north_cli::repl::config::StreamingDeliveryPolicy::Interrupt
+        ))
+    );
+    assert!(matches!(
+        parse_slash_command("/delivery bogus"),
+        Err(CommandParseError::InvalidArgs { .. })
+    ));
 
     assert!(matches!(
         parse_slash_command("/fork"),
@@ -255,5 +275,10 @@ fn slash_commands_parse_reject_unsupported_and_suggest_contextually()
         agent_sugs.first().map(|s| s.value.as_str()),
         Some("/agent beta")
     );
+    let deliv_sugs = suggest_arguments("/delivery ", Some(&cat), None, &ui, &[]);
+    assert_eq!(deliv_sugs.len(), 3);
+    assert!(deliv_sugs.iter().any(|s| s.value == "/delivery steer"));
+    assert!(deliv_sugs.iter().any(|s| s.value == "/delivery queue"));
+    assert!(deliv_sugs.iter().any(|s| s.value == "/delivery interrupt"));
     Ok(())
 }

@@ -19,6 +19,7 @@ use thiserror::Error;
 pub struct ReplClient {
     pub(super) inner: NorthClient<NetworkCarrier<NorthDomain>, SystemClock>,
     pub(super) session: SessionId,
+    pub(super) use_loop_query: bool,
 }
 
 /// Errors surfaced by [`ReplClient`].
@@ -98,6 +99,7 @@ pub async fn connect_and_attach(
     Ok(ReplClient {
         session: attachment.session,
         inner,
+        use_loop_query: true,
     })
 }
 

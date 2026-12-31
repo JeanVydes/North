@@ -10,5 +10,5 @@ pub use paths::resolve_config_path;
 pub use theme::{ThemeName, resolve_theme, theme_suggestions};
 pub use types::{
     CONFIG_VERSION, ConfigError, ModelConfig, ReasoningConfig, ReplConfig, ServerConfig,
-    SessionConfig, ThemeOverrides, UiConfig,
+    SessionConfig, StreamingDeliveryPolicy, ThemeOverrides, UiConfig,
 };

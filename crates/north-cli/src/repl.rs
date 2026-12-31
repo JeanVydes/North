@@ -6,6 +6,7 @@ pub mod command;
 pub mod config;
 pub mod event_loop;
 pub mod input;
+pub mod keybinds;
 pub mod precedence;
 pub mod state;
 pub mod ui;

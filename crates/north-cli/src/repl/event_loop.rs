@@ -1,11 +1,11 @@
-//! Demand-driven terminal event loop (<= 60fps when animating) with signal-safe restore.
+//! Demand-driven terminal event loop with decoupled animation & observation polling.
 
 use super::ReplLaunchArgs;
 use super::app::{ReplError, bootstrap_state, connect_initial, handle_submit};
-use super::client::apply_observe_page;
+use super::client::{ReplClientError, apply_observe_page};
 use super::input::{ReplAction, handle_key};
 use super::state::ReplState;
-use super::ui::{build_tree, render_state};
+use super::ui::render_state;
 use crossterm::event::{self, Event};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -14,10 +14,13 @@ use crossterm::terminal::{
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::io::{self, Stdout};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-const ACTIVE_FRAME: Duration = Duration::from_millis(16);
-const IDLE_POLL: Duration = Duration::from_millis(120);
+const ANIMATION_TICK: Duration = Duration::from_millis(50);
+const IDLE_POLL: Duration = Duration::from_millis(60);
+const OBSERVE_INTERVAL: Duration = Duration::from_millis(200);
+const TOAST_TTL: Duration = Duration::from_secs(5);
+const MAX_OBSERVE_ERRORS: u8 = 5;
 
 /// RAII terminal guard restoring raw mode, alternate screen, and cursor on every exit path.
 struct TerminalGuard;
@@ -54,16 +57,19 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
     terminal.clear()?;
 
     let mut dirty = true;
+    let mut last_observe = Instant::now();
+    let mut observe_errors: u8 = 0;
+
     while !state.should_exit {
         if dirty {
             draw(&mut terminal, &state)?;
             dirty = false;
         }
         let animating = state.execution.is_some() && !state.config.ui.reduced_motion;
-        let wait = if animating { ACTIVE_FRAME } else { IDLE_POLL };
+        let wait = if animating { ANIMATION_TICK } else { IDLE_POLL };
         tokio::select! {
             _ = tokio::signal::ctrl_c() => {
-                handle_cancel_or_exit(&mut client, &mut state).await;
+                handle_cancel_signal(&mut client, &mut state).await;
                 dirty = true;
             }
             res = async {
@@ -78,42 +84,48 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
                 }
             }
             () = tokio::time::sleep(wait) => {
-                if let Some(conn) = client.as_mut()
-                    && let Some(exec) = state.execution.as_ref()
+                if let Some(set_at) = state.toast_set_at
+                    && set_at.elapsed() >= TOAST_TTL
                 {
-                    let exec_id = exec.execution_id.clone();
-                    let after = exec.cursor;
-                    if let Ok(page) = conn.observe_execution(&exec_id, after, 32).await
-                        && !page.events.is_empty()
-                    {
-                        apply_observe_page(&mut state, page);
-                        dirty = true;
-                    }
+                    state.toast = None;
+                    state.toast_set_at = None;
+                    dirty = true;
                 }
                 if animating {
-                    let size = terminal.size().unwrap_or_default();
-                    let area = ratatui::layout::Rect::new(0, 0, size.width, size.height);
-                    let mut tree = build_tree(&state, area);
-                    let report = tree.tick_report(wait);
-                    if report.redraw {
+                    state.anim_frame = state.anim_frame.wrapping_add(1);
+                    dirty = true;
+                }
+                if state.execution.is_some() && last_observe.elapsed() >= OBSERVE_INTERVAL {
+                    last_observe = Instant::now();
+                    if poll_execution(&mut client, &mut state, &mut observe_errors).await {
                         dirty = true;
                     }
                 }
-                if event::poll(Duration::ZERO)?
-                    && let Event::Key(key) = event::read()?
-                {
-                    match handle_key(&mut state, key) {
-                        ReplAction::None => {}
-                        ReplAction::Redraw => dirty = true,
-                        ReplAction::Submit(line) => {
-                            handle_submit(&mut client, &mut state, &config_path, &line).await;
-                            dirty = true;
-                        }
-                        ReplAction::CancelOrExit => {
-                            handle_cancel_or_exit(&mut client, &mut state).await;
-                            dirty = true;
-                        }
-                        ReplAction::Exit => state.should_exit = true,
+                while event::poll(Duration::ZERO)? {
+                    match event::read()? {
+                        Event::Key(key) => match handle_key(&mut state, key) {
+                            ReplAction::None => {}
+                            ReplAction::Redraw => dirty = true,
+                            ReplAction::Submit(line) => {
+                                state.record_history(&line);
+                                handle_submit(&mut client, &mut state, &config_path, &line).await;
+                                last_observe = Instant::now()
+                                    .checked_sub(OBSERVE_INTERVAL)
+                                    .unwrap_or_else(Instant::now);
+                                observe_errors = 0;
+                                dirty = true;
+                            }
+                            ReplAction::CancelOrExit => {
+                                handle_cancel_signal(&mut client, &mut state).await;
+                                dirty = true;
+                            }
+                            ReplAction::Exit => state.should_exit = true,
+                        },
+                        Event::Resize(_, _) => dirty = true,
+                        _ => {}
+                    }
+                    if state.should_exit {
+                        break;
                     }
                 }
             }
@@ -126,6 +138,49 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
     Ok(())
 }
 
+async fn poll_execution(
+    client: &mut Option<super::client::ReplClient>,
+    state: &mut ReplState,
+    observe_errors: &mut u8,
+) -> bool {
+    let (Some(conn), Some(exec)) = (client.as_mut(), state.execution.as_ref()) else {
+        return false;
+    };
+    let exec_id = exec.execution_id.clone();
+    let after = exec.cursor;
+    match conn.observe_execution(&exec_id, after, 128).await {
+        Ok(page) => {
+            *observe_errors = 0;
+            if !page.events.is_empty() || page.termination.is_some() {
+                apply_observe_page(state, page);
+                if state.execution.is_none()
+                    && let Some(conv_id) = state.conversation.conversation_id.clone()
+                    && let Ok(Some(next_id)) = conn.active_execution(&conv_id).await
+                {
+                    state.execution = Some(super::state::ActiveExecutionState::new(next_id));
+                }
+                return true;
+            }
+            false
+        }
+        Err(ReplClientError::Denied(msg)) => {
+            state.execution = None;
+            state.set_toast(format!("observe denied: {msg}"));
+            *observe_errors = 0;
+            true
+        }
+        Err(err) => {
+            *observe_errors = observe_errors.saturating_add(1);
+            if *observe_errors >= MAX_OBSERVE_ERRORS {
+                state.execution = None;
+                state.set_toast(format!("stream lost: {err}"));
+                *observe_errors = 0;
+            }
+            true
+        }
+    }
+}
+
 fn draw(terminal: &mut Terminal<CrosstermBackend<Stdout>>, state: &ReplState) -> io::Result<()> {
     terminal.draw(|frame| {
         let area = frame.area();
@@ -134,13 +189,13 @@ fn draw(terminal: &mut Terminal<CrosstermBackend<Stdout>>, state: &ReplState) ->
     Ok(())
 }
 
-async fn handle_cancel_or_exit(
+async fn handle_cancel_signal(
     client: &mut Option<super::client::ReplClient>,
     state: &mut ReplState,
 ) {
     if let (Some(conn), Some(exec)) = (client.as_mut(), state.execution.as_ref()) {
         let _ = conn.cancel_execution(&exec.execution_id).await;
-        state.toast = Some("cancellation requested".to_owned());
+        state.set_toast("cancellation requested");
     } else {
         state.should_exit = true;
     }

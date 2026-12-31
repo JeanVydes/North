@@ -23,6 +23,10 @@ pub enum SlashCommand {
     EffortShow,
     /// Override the effective reasoning effort.
     EffortSet(String),
+    /// Show the active streaming delivery policy.
+    DeliveryShow,
+    /// Set and persist the streaming delivery policy (`steer`, `queue`, `interrupt`).
+    DeliverySet(crate::repl::config::StreamingDeliveryPolicy),
     /// Invoke `north.compaction.compact@0.1.0`.
     Compact,
     /// Toggle or close the diff overlay.
@@ -74,6 +78,10 @@ pub enum CommandParseError {
 /// # Errors
 /// Returns [`CommandParseError`] for unknown, unsupported (`/fork`, `/rewind`),
 /// or malformed slash commands.
+#[allow(
+    clippy::too_many_lines,
+    reason = "exhaustive slash-command grammar parser"
+)]
 pub fn parse_slash_command(input: &str) -> Result<Option<SlashCommand>, CommandParseError> {
     let trimmed = input.trim();
     if !trimmed.starts_with('/') {
@@ -134,6 +142,18 @@ pub fn parse_slash_command(input: &str) -> Result<Option<SlashCommand>, CommandP
                 return Err(CommandParseError::InvalidArgs {
                     command: lower,
                     reason: "expected auto, off, effort level, or budget:<N>",
+                });
+            }
+        }
+        "/delivery" => {
+            if rest.is_empty() {
+                SlashCommand::DeliveryShow
+            } else if let Some(policy) = crate::repl::config::StreamingDeliveryPolicy::parse(rest) {
+                SlashCommand::DeliverySet(policy)
+            } else {
+                return Err(CommandParseError::InvalidArgs {
+                    command: lower,
+                    reason: "expected steer, queue, or interrupt",
                 });
             }
         }

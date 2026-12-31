@@ -78,6 +78,18 @@ fn observe_page_reconciles_streaming_reasoning_tools_budget_and_compaction()
         state.transcript.first().map(|e| e.text.as_str()),
         Some("hello world")
     );
+
+    // Terminal reason with empty events array still finalizes the execution cleanly.
+    let mut empty_term_state = ReplState::new(ReplConfig::default());
+    let mut exec2 = north_cli::repl::state::ActiveExecutionState::new("exec-2".to_owned());
+    exec2.push_text_delta("done");
+    empty_term_state.execution = Some(exec2);
+    let empty_term_raw =
+        r#"{"execution":"exec-2","termination":"completed","next_cursor":2,"events":[]}"#;
+    let empty_term: ObservePageWire = serde_json::from_str(empty_term_raw)?;
+    apply_observe_page(&mut empty_term_state, empty_term);
+    assert!(empty_term_state.execution.is_none());
+    assert_eq!(empty_term_state.transcript.len(), 1);
     Ok(())
 }
 

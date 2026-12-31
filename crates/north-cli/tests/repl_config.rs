@@ -248,3 +248,30 @@ fn server_token_fallback_roundtrips_redacts_and_yields_to_env()
     );
     Ok(())
 }
+
+#[test]
+fn streaming_delivery_policy_defaults_parses_and_roundtrips()
+-> Result<(), Box<dyn std::error::Error>> {
+    use north_cli::repl::config::StreamingDeliveryPolicy;
+    assert_eq!(
+        ReplConfig::default().session.delivery,
+        StreamingDeliveryPolicy::Steer
+    );
+    let temp = tempfile::tempdir()?;
+    for (raw, expected, wire) in [
+        ("steer", StreamingDeliveryPolicy::Steer, "steer"),
+        ("queue", StreamingDeliveryPolicy::Queue, "enqueue"),
+        ("enqueue", StreamingDeliveryPolicy::Queue, "enqueue"),
+        ("interrupt", StreamingDeliveryPolicy::Interrupt, "interrupt"),
+    ] {
+        let p = temp.path().join(format!("{raw}.toml"));
+        std::fs::write(
+            &p,
+            format!("version = 1\n[session]\ndelivery = \"{raw}\"\n"),
+        )?;
+        let loaded = load_config(&p)?;
+        assert_eq!(loaded.config.session.delivery, expected);
+        assert_eq!(loaded.config.session.delivery.wire_value(), wire);
+    }
+    Ok(())
+}

@@ -38,6 +38,11 @@ pub const fn command_items() -> &'static [CommandCatalogItem] {
             summary: "Show or override reasoning effort",
         },
         CommandCatalogItem {
+            name: "/delivery",
+            usage: "/delivery [<steer|queue|interrupt>]",
+            summary: "Show or set streaming delivery policy",
+        },
+        CommandCatalogItem {
             name: "/compact",
             usage: "/compact",
             summary: "Trigger conversation compaction on the host",

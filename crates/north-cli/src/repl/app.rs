@@ -251,11 +251,12 @@ async fn submit_user_prompt(client: &mut Option<ReplClient>, state: &mut ReplSta
         }
     }
     state.attachments.clear();
+    let delivery = state.config.session.delivery;
     match conn
-        .submit_prompt(&conv_id, &selection, text, &uploaded)
+        .submit_prompt(&conv_id, &selection, text, &uploaded, delivery)
         .await
     {
-        Ok(exec_id) => {
+        Ok(receipt) => {
             state.push_entry(TranscriptEntry {
                 id: format!("user-{}", state.transcript.len()),
                 role: TranscriptRole::User,
@@ -264,10 +265,8 @@ async fn submit_user_prompt(client: &mut Option<ReplClient>, state: &mut ReplSta
                 reasoning: Vec::new(),
                 tool_call_ids: Vec::new(),
             });
-            if let Some(id) = exec_id {
-                state.execution = Some(super::state::ActiveExecutionState::new(id));
-            }
+            commands::apply_submit_receipt(state, receipt);
         }
-        Err(err) => state.toast = Some(format!("send failed: {err}")),
+        Err(err) => state.set_toast(format!("send failed: {err}")),
     }
 }

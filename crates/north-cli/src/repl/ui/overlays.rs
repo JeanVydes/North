@@ -1,82 +1,187 @@
-//! Pure modal overlays: command palette, help dialog, diff viewer, notices, and toasts.
+//! Centered rounded modal overlays (`Palette`, `Help`, `Diff`, `Notice`) and wrapped `Toast`.
 
-use crate::repl::command::command_items;
+mod modals;
+
+use super::paint::{draw_rounded_box, paint_line, wrap_plain};
+use crate::repl::input::filtered_palette;
 use crate::repl::state::{ActiveOverlay, ReplState};
-use terminalui::components::commandpalette::{Command, CommandPalette};
-use terminalui::components::dialog::Dialog;
-use terminalui::components::diff::{DiffMode, DiffView};
-use terminalui::components::toast::{Toast, ToastKind};
-use terminalui::{Node, Text, TextStyle, node};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use terminalui::Theme;
+use unicode_width::UnicodeWidthStr;
 
-/// Builds the active overlay node, if any.
-#[must_use]
-pub(super) fn build_overlay(state: &ReplState) -> Option<Node> {
+/// Renders the active modal overlay centered over `area`.
+pub(super) fn render_overlay(state: &ReplState, area: Rect, buf: &mut Buffer, theme: &Theme) {
     match &state.overlay {
-        ActiveOverlay::None => None,
-        ActiveOverlay::Palette { selected, .. } => {
-            let cmds: Vec<Command> = command_items()
-                .iter()
-                .map(|item| Command::new(item.name).detail(item.summary))
-                .collect();
-            let mut palette = CommandPalette::new(cmds);
-            palette.state.open = true;
-            palette.state.highlight = *selected;
-            Some(node("overlay-palette", palette))
+        ActiveOverlay::None => {}
+        ActiveOverlay::Palette { query, selected } => {
+            render_palette(query, *selected, area, buf, theme);
         }
-        ActiveOverlay::Help => {
-            let mut lines = vec![node(
-                "help-title",
-                Text::new("North REPL Commands").with_style(TextStyle::default().bold()),
-            )];
-            for (idx, item) in command_items().iter().enumerate() {
-                lines.push(node(
-                    format!("help-cmd-{idx}"),
-                    Text::new(format!("{} — {}", item.usage, item.summary)),
-                ));
-            }
-            lines.push(node(
-                "help-keys",
-                Text::new(
-                    "Keys: Ctrl+P palette · Ctrl+R reasoning · Ctrl+D diff · Ctrl+C cancel/exit",
-                ),
-            ));
-            let mut dialog = Dialog::new(lines);
-            dialog.state.is_open = true;
-            Some(node("overlay-help", dialog))
-        }
+        ActiveOverlay::Help => modals::render_help(area, buf, theme),
         ActiveOverlay::Diff {
             title,
             old_text,
             new_text,
             split,
-        } => {
-            let mode = if *split {
-                DiffMode::Split
-            } else {
-                DiffMode::Unified
-            };
-            let diff = DiffView::between(old_text, new_text)
-                .with_title(title.clone())
-                .with_mode(mode);
-            let mut dialog = Dialog::new(vec![node("overlay-diff-view", diff)]);
-            dialog.state.is_open = true;
-            Some(node("overlay-diff", dialog))
-        }
+        } => modals::render_diff(title, old_text, new_text, *split, area, buf, theme),
         ActiveOverlay::Notice { title, message } => {
-            let mut dialog = Dialog::with_default_actions()
-                .with_title(title.clone())
-                .with_message(message.clone());
-            dialog.state.is_open = true;
-            Some(node("overlay-notice", dialog))
+            modals::render_notice(title, message, area, buf, theme);
         }
     }
 }
 
-/// Builds a transient toast notification node when present.
-#[must_use]
-pub(super) fn build_toast(state: &ReplState) -> Option<Node> {
-    state
-        .toast
-        .as_deref()
-        .map(|msg| node("toast", Toast::new(ToastKind::Info, msg)))
+/// Renders a top-right wrapped rounded toast notification pill (never clipped to one line).
+pub(super) fn render_toast(state: &ReplState, area: Rect, buf: &mut Buffer, theme: &Theme) {
+    let Some(msg) = state.toast.as_deref() else {
+        return;
+    };
+    if area.width < 18 || area.height < 5 {
+        return;
+    }
+    let max_w = area.width.saturating_sub(4).min(56);
+    let inner_w = usize::from(max_w.saturating_sub(4)).max(1);
+    let lines: Vec<String> = wrap_plain(msg, inner_w).into_iter().take(3).collect();
+    let h = u16::try_from(lines.len().saturating_add(2))
+        .unwrap_or(3)
+        .min(5);
+    let x = area.right().saturating_sub(max_w).saturating_sub(1);
+    let y = area.y.saturating_add(1);
+    let rect = Rect::new(x, y, max_w, h);
+    let is_err = msg.contains("failed") || msg.contains("error") || msg.contains("denied");
+    let color = if is_err {
+        theme.destructive
+    } else {
+        theme.accent
+    };
+    let inner = draw_rounded_box(
+        buf,
+        rect,
+        Style::default().fg(color),
+        theme.secondary,
+        Some(Line::from(Span::styled(
+            if is_err { " Error " } else { " Notice " },
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ))),
+    );
+    for (idx, text) in lines.iter().enumerate() {
+        paint_line(
+            buf,
+            inner.x.saturating_add(1),
+            inner
+                .y
+                .saturating_add(u16::try_from(idx).unwrap_or(u16::MAX)),
+            inner.width.saturating_sub(2),
+            &Line::from(Span::styled(
+                text.clone(),
+                Style::default().fg(theme.foreground).bg(theme.secondary),
+            )),
+        );
+    }
+}
+
+pub(super) fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let width = w.min(area.width.saturating_sub(2)).max(10.min(area.width));
+    let height = h.min(area.height.saturating_sub(2)).max(5.min(area.height));
+    let x = area.x.saturating_add(area.width.saturating_sub(width) / 2);
+    let y = area
+        .y
+        .saturating_add(area.height.saturating_sub(height) / 2);
+    Rect::new(x, y, width, height)
+}
+
+fn render_palette(query: &str, selected: usize, area: Rect, buf: &mut Buffer, theme: &Theme) {
+    let items = filtered_palette(query);
+    let rect = centered(area, 72, 16);
+    let inner = draw_rounded_box(
+        buf,
+        rect,
+        Style::default().fg(theme.primary),
+        theme.background,
+        Some(Line::from(Span::styled(
+            " Command Palette · Ctrl+P ",
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD),
+        ))),
+    );
+    if inner.height < 2 {
+        return;
+    }
+    paint_line(
+        buf,
+        inner.x.saturating_add(1),
+        inner.y,
+        inner.width.saturating_sub(2),
+        &Line::from(vec![
+            Span::styled(
+                "> ",
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                if query.is_empty() {
+                    "Type to filter commands..."
+                } else {
+                    query
+                },
+                Style::default().fg(if query.is_empty() {
+                    theme.muted
+                } else {
+                    theme.foreground
+                }),
+            ),
+        ]),
+    );
+    let sel = selected.min(items.len().saturating_sub(1));
+    let rows = usize::from(inner.height.saturating_sub(2));
+    for (idx, item) in items.iter().take(rows).enumerate() {
+        let active = idx == sel;
+        let bg = if active {
+            theme.secondary
+        } else {
+            theme.background
+        };
+        let y = inner
+            .y
+            .saturating_add(1)
+            .saturating_add(u16::try_from(idx).unwrap_or(u16::MAX));
+        let pad = 16usize.saturating_sub(item.name.width()).max(2);
+        let tail = usize::from(inner.width)
+            .saturating_sub(3)
+            .saturating_sub(item.name.width())
+            .saturating_sub(pad)
+            .saturating_sub(item.summary.width());
+        paint_line(
+            buf,
+            inner.x,
+            y,
+            inner.width,
+            &Line::from(vec![
+                Span::styled(
+                    if active { " ▸ " } else { "   " },
+                    Style::default()
+                        .fg(theme.primary)
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    item.name,
+                    Style::default()
+                        .fg(if active {
+                            theme.primary
+                        } else {
+                            theme.foreground
+                        })
+                        .bg(bg)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+                Span::styled(item.summary, Style::default().fg(theme.muted).bg(bg)),
+                Span::styled(" ".repeat(tail), Style::default().bg(bg)),
+            ]),
+        );
+    }
 }

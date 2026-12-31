@@ -21,6 +21,7 @@ north-client.workspace = true
 north-domain.workspace = true
 north-selection.workspace = true
 norte-core.workspace = true
+pulldown-cmark.workspace = true
 raep-client.workspace = true
 raep-net.workspace = true
 raep-types.workspace = true
@@ -32,6 +33,7 @@ terminalui.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 toml.workspace = true
+unicode-width.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

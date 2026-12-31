@@ -41,6 +41,12 @@ pub struct ObservedEventWire {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
 pub enum LoopEventWire {
+    /// Execution phase transition.
+    PhaseChanged {
+        /// Phase name string.
+        #[serde(default)]
+        phase: String,
+    },
     /// Provisional text delta.
     ProvisionalTextDelta {
         /// Text chunk.

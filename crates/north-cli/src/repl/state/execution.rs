@@ -1,11 +1,15 @@
 //! Live streaming execution state and collapsible reasoning summaries.
 
+use std::time::Instant;
+
 /// High-level execution phase shown in status/spinner indicators.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ExecutionPhaseView {
     /// Preparing request / discovering tools.
     #[default]
     Preparing,
+    /// Streaming reasoning/thinking tokens.
+    Thinking,
     /// Streaming model output.
     Inferring,
     /// Running tool calls.
@@ -22,10 +26,24 @@ impl ExecutionPhaseView {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Preparing => "preparing",
+            Self::Thinking => "thinking",
             Self::Inferring => "streaming",
             Self::ExecutingTools => "tools",
             Self::Retrying => "retrying",
             Self::Cancelling => "cancelling",
+        }
+    }
+
+    /// Maps a host observation phase string to a [`ExecutionPhaseView`].
+    #[must_use]
+    pub fn from_wire(phase: &str) -> Self {
+        match phase.to_ascii_lowercase().as_str() {
+            "thinking" | "reasoning" => Self::Thinking,
+            "inferring" | "streaming" | "generating" => Self::Inferring,
+            "executing-tools" | "executing_tools" | "tools" | "tool" => Self::ExecutingTools,
+            "retrying" => Self::Retrying,
+            "cancelling" | "canceling" => Self::Cancelling,
+            _ => Self::Preparing,
         }
     }
 }
@@ -37,12 +55,12 @@ pub struct ReasoningBlock {
     pub index: u32,
     /// Exposed summary text (redacted chunks never enter this buffer).
     pub text: String,
-    /// Collapsed by default; toggled via keyboard.
+    /// Collapsed by default; toggled via keyboard (`Ctrl+T`).
     pub expanded: bool,
 }
 
 /// Active in-flight execution reconciled from `ObservationEvent` pages.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct ActiveExecutionState {
     /// Host loop execution identifier.
     pub execution_id: String,
@@ -54,6 +72,26 @@ pub struct ActiveExecutionState {
     pub reasoning: Vec<ReasoningBlock>,
     /// Last observation cursor acknowledged locally.
     pub cursor: Option<u64>,
+    /// Monotonic start instant used for live elapsed timers.
+    pub started_at: Instant,
+}
+
+impl PartialEq for ActiveExecutionState {
+    fn eq(&self, other: &Self) -> bool {
+        self.execution_id == other.execution_id
+            && self.phase == other.phase
+            && self.text == other.text
+            && self.reasoning == other.reasoning
+            && self.cursor == other.cursor
+    }
+}
+
+impl Eq for ActiveExecutionState {}
+
+impl Default for ActiveExecutionState {
+    fn default() -> Self {
+        Self::new(String::new())
+    }
 }
 
 impl ActiveExecutionState {
@@ -66,6 +104,19 @@ impl ActiveExecutionState {
             text: String::new(),
             reasoning: Vec::new(),
             cursor: None,
+            started_at: Instant::now(),
+        }
+    }
+
+    /// Elapsed seconds since this execution started, formatted cleanly.
+    #[must_use]
+    pub fn elapsed_label(&self) -> String {
+        let secs = self.started_at.elapsed().as_secs_f32();
+        if secs < 60.0 {
+            format!("{secs:.1}s")
+        } else {
+            let total = self.started_at.elapsed().as_secs();
+            format!("{}m{}s", total / 60, total % 60)
         }
     }
 
@@ -77,7 +128,9 @@ impl ActiveExecutionState {
 
     /// Appends one exposed reasoning summary chunk (collapsed by default).
     pub fn push_reasoning_delta(&mut self, index: u32, delta: &str) {
-        self.phase = ExecutionPhaseView::Inferring;
+        if self.text.is_empty() {
+            self.phase = ExecutionPhaseView::Thinking;
+        }
         if let Some(block) = self.reasoning.iter_mut().find(|b| b.index == index) {
             block.text.push_str(delta);
         } else {

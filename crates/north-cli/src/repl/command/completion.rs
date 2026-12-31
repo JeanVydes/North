@@ -127,6 +127,14 @@ pub fn suggest_arguments(
             }
             out
         }
+        "/delivery" => ["steer", "queue", "interrupt"]
+            .into_iter()
+            .filter(|opt| opt.starts_with(&needle))
+            .map(|opt| Suggestion {
+                value: format!("/delivery {opt}"),
+                detail: "streaming delivery".to_owned(),
+            })
+            .collect(),
         "/diff" => ["latest", "close"]
             .into_iter()
             .filter(|opt| opt.starts_with(&needle))

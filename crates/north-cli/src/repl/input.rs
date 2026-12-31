@@ -1,9 +1,13 @@
-//! Keyboard event translation into high-level REPL actions.
+//! Keyboard event translation powered by [`KeybindRegistry`].
 
-use crate::repl::command::{CommandCatalogItem, command_items, suggest_arguments};
-use crate::repl::precedence::resolve_selection;
+mod helpers;
+
+pub use helpers::{filtered_palette, refresh_suggestions, toggle_latest_diff};
+
+use crate::repl::keybinds::{KeyCommand, KeyContext, KeybindRegistry};
 use crate::repl::state::{ActiveOverlay, ReplState};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use helpers::{accept_palette, accept_suggestion, history_step, smart_cancel, toggle_palette};
 
 /// High-level action produced by one keyboard event.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,214 +18,214 @@ pub enum ReplAction {
     Redraw,
     /// Submit the current composer buffer (slash command or prompt).
     Submit(String),
-    /// Cancel active execution (or exit when idle).
+    /// Cancel active execution (or clear composer / double-press quit).
     CancelOrExit,
-    /// Exit immediately.
+    /// Exit immediately (`Ctrl+Q` / `/exit`).
     Exit,
 }
 
-/// Applies one terminal key event to [`ReplState`] and returns any follow-up action.
+/// Applies one terminal key event using the default [`KeybindRegistry`].
 pub fn handle_key(state: &mut ReplState, key: KeyEvent) -> ReplAction {
+    handle_key_with(state, key, &KeybindRegistry::default_registry())
+}
+
+/// Applies one terminal key event using `registry`.
+pub fn handle_key_with(
+    state: &mut ReplState,
+    key: KeyEvent,
+    registry: &KeybindRegistry,
+) -> ReplAction {
     if key.kind == KeyEventKind::Release {
         return ReplAction::None;
     }
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    if ctrl {
-        return match key.code {
-            KeyCode::Char('c') => ReplAction::CancelOrExit,
-            KeyCode::Char('p') => {
-                toggle_palette(state);
-                ReplAction::Redraw
-            }
-            KeyCode::Char('r') => {
-                let _ = state.toggle_latest_reasoning();
-                ReplAction::Redraw
-            }
-            KeyCode::Char('d') => {
-                toggle_latest_diff(state);
-                ReplAction::Redraw
-            }
-            _ => ReplAction::None,
-        };
+    let context = active_context(state);
+    if let Some(cmd) = registry.resolve(context, key) {
+        return dispatch_command(state, cmd, context, key);
     }
-
-    if !matches!(state.overlay, ActiveOverlay::None) {
-        return handle_overlay_key(state, key);
+    match context {
+        KeyContext::OverlayPalette => handle_palette_text(state, key),
+        KeyContext::Composer | KeyContext::Autocomplete => handle_composer_text(state, key),
+        _ => ReplAction::None,
     }
+}
 
-    match key.code {
-        KeyCode::Enter => {
-            let text = std::mem::take(&mut state.composer);
-            state.suggestions.clear();
-            state.selected_suggestion = 0;
-            if text.trim().is_empty() {
-                ReplAction::Redraw
+fn active_context(state: &ReplState) -> KeyContext {
+    match state.overlay {
+        ActiveOverlay::Palette { .. } => KeyContext::OverlayPalette,
+        ActiveOverlay::Diff { .. } => KeyContext::OverlayDiff,
+        ActiveOverlay::Help | ActiveOverlay::Notice { .. } => KeyContext::OverlayModal,
+        ActiveOverlay::None => {
+            if !state.suggestions.is_empty() && state.composer.trim_start().starts_with('/') {
+                KeyContext::Autocomplete
             } else {
-                ReplAction::Submit(text)
+                KeyContext::Composer
             }
         }
-        KeyCode::Tab => {
-            accept_suggestion(state);
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "exhaustive semantic KeyCommand handler"
+)]
+fn dispatch_command(
+    state: &mut ReplState,
+    cmd: KeyCommand,
+    context: KeyContext,
+    key: KeyEvent,
+) -> ReplAction {
+    match cmd {
+        KeyCommand::Quit => ReplAction::Exit,
+        KeyCommand::SmartCancel => smart_cancel(state),
+        KeyCommand::TogglePalette => {
+            toggle_palette(state);
             ReplAction::Redraw
         }
-        KeyCode::Up => {
-            if state.suggestions.is_empty() {
-                state.scroll_from_bottom = state.scroll_from_bottom.saturating_add(1);
+        KeyCommand::ToggleLatestThinking => {
+            if !state.toggle_latest_reasoning() {
+                state.set_toast("no thinking blocks in this session");
+            }
+            ReplAction::Redraw
+        }
+        KeyCommand::ToggleAllThinking => {
+            if !state.toggle_all_reasoning() {
+                state.set_toast("no thinking blocks in this session");
+            }
+            ReplAction::Redraw
+        }
+        KeyCommand::ToggleLatestTool => {
+            if !state.toggle_latest_tool() {
+                state.set_toast("no tool cards in this session");
+            }
+            ReplAction::Redraw
+        }
+        KeyCommand::ToggleDiff => {
+            toggle_latest_diff(state);
+            ReplAction::Redraw
+        }
+        KeyCommand::ToggleHelp => {
+            state.overlay = if matches!(state.overlay, ActiveOverlay::Help) {
+                ActiveOverlay::None
+            } else {
+                ActiveOverlay::Help
+            };
+            ReplAction::Redraw
+        }
+        KeyCommand::CycleDeliveryMode => {
+            let next = state.config.session.delivery.cycle();
+            state.config.session.delivery = next;
+            state.set_toast(format!("delivery mode: {}", next.as_str()));
+            ReplAction::Redraw
+        }
+        KeyCommand::ClearTranscript => {
+            state.transcript.clear();
+            state.scroll_from_bottom = 0;
+            state.set_toast("viewport cleared (host history preserved)");
+            ReplAction::Redraw
+        }
+        KeyCommand::DismissOverlay => {
+            state.overlay = ActiveOverlay::None;
+            ReplAction::Redraw
+        }
+        KeyCommand::ToggleDiffSplit => {
+            if let ActiveOverlay::Diff { split, .. } = &mut state.overlay {
+                *split = !*split;
+            }
+            ReplAction::Redraw
+        }
+        KeyCommand::AutocompleteClose => {
+            state.suggestions.clear();
+            state.selected_suggestion = 0;
+            ReplAction::Redraw
+        }
+        KeyCommand::AutocompletePrev => {
+            if context == KeyContext::OverlayPalette {
+                if let ActiveOverlay::Palette { selected, .. } = &mut state.overlay {
+                    *selected = selected.saturating_sub(1);
+                }
             } else {
                 state.selected_suggestion = state.selected_suggestion.saturating_sub(1);
             }
             ReplAction::Redraw
         }
-        KeyCode::Down => {
-            if state.suggestions.is_empty() {
-                state.scroll_from_bottom = state.scroll_from_bottom.saturating_sub(1);
+        KeyCommand::AutocompleteNext => {
+            if context == KeyContext::OverlayPalette {
+                if let ActiveOverlay::Palette { query, selected } = &mut state.overlay {
+                    let count = filtered_palette(query).len();
+                    *selected = selected.saturating_add(1).min(count.saturating_sub(1));
+                }
             } else {
                 let max = state.suggestions.len().saturating_sub(1);
                 state.selected_suggestion = state.selected_suggestion.saturating_add(1).min(max);
             }
             ReplAction::Redraw
         }
-        KeyCode::PageUp => {
+        KeyCommand::AutocompleteAccept => accept_suggestion(state, key.code == KeyCode::Enter),
+        KeyCommand::InsertNewline => {
+            state.composer.push('\n');
+            ReplAction::Redraw
+        }
+        KeyCommand::Submit => {
+            if context == KeyContext::OverlayPalette {
+                return accept_palette(state);
+            }
+            let text = std::mem::take(&mut state.composer);
+            state.suggestions.clear();
+            state.selected_suggestion = 0;
+            state.history_cursor = None;
+            state.scroll_from_bottom = 0;
+            if text.trim().is_empty() {
+                ReplAction::Redraw
+            } else {
+                ReplAction::Submit(text)
+            }
+        }
+        KeyCommand::HistoryPrev => history_step(state, true),
+        KeyCommand::HistoryNext => history_step(state, false),
+        KeyCommand::ScrollPageUp => {
             state.scroll_from_bottom = state.scroll_from_bottom.saturating_add(8);
             ReplAction::Redraw
         }
-        KeyCode::PageDown => {
+        KeyCommand::ScrollPageDown => {
             state.scroll_from_bottom = state.scroll_from_bottom.saturating_sub(8);
             ReplAction::Redraw
         }
+        KeyCommand::ScrollBottom => {
+            state.scroll_from_bottom = 0;
+            ReplAction::Redraw
+        }
+    }
+}
+
+fn handle_palette_text(state: &mut ReplState, key: KeyEvent) -> ReplAction {
+    if let ActiveOverlay::Palette { query, selected } = &mut state.overlay {
+        match key.code {
+            KeyCode::Backspace => {
+                let _ = query.pop();
+                *selected = 0;
+            }
+            KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                query.push(ch);
+                *selected = 0;
+            }
+            _ => return ReplAction::None,
+        }
+    }
+    ReplAction::Redraw
+}
+
+fn handle_composer_text(state: &mut ReplState, key: KeyEvent) -> ReplAction {
+    match key.code {
         KeyCode::Backspace => {
             let _ = state.composer.pop();
             refresh_suggestions(state);
             ReplAction::Redraw
         }
-        KeyCode::Esc => {
-            state.composer.clear();
-            state.suggestions.clear();
-            state.selected_suggestion = 0;
-            ReplAction::Redraw
-        }
-        KeyCode::Char(ch) => {
+        KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
             state.composer.push(ch);
             refresh_suggestions(state);
             ReplAction::Redraw
         }
         _ => ReplAction::None,
     }
-}
-
-fn handle_overlay_key(state: &mut ReplState, key: KeyEvent) -> ReplAction {
-    match &mut state.overlay {
-        ActiveOverlay::Palette { selected, .. } => {
-            let count = command_items().len();
-            match key.code {
-                KeyCode::Esc => state.overlay = ActiveOverlay::None,
-                KeyCode::Up => *selected = selected.saturating_sub(1),
-                KeyCode::Down => {
-                    *selected = selected.saturating_add(1).min(count.saturating_sub(1));
-                }
-                KeyCode::Enter => {
-                    let chosen: Option<&CommandCatalogItem> = command_items().get(*selected);
-                    state.overlay = ActiveOverlay::None;
-                    if let Some(item) = chosen {
-                        if matches!(
-                            item.name,
-                            "/compact" | "/clear" | "/help" | "/exit" | "/diff"
-                        ) {
-                            return ReplAction::Submit(item.name.to_owned());
-                        }
-                        state.composer = format!("{} ", item.name);
-                        refresh_suggestions(state);
-                    }
-                }
-                _ => {}
-            }
-            ReplAction::Redraw
-        }
-        ActiveOverlay::Diff { split, .. } => {
-            match key.code {
-                KeyCode::Esc | KeyCode::Char('q') => state.overlay = ActiveOverlay::None,
-                KeyCode::Char('s') => *split = !*split,
-                _ => {}
-            }
-            ReplAction::Redraw
-        }
-        ActiveOverlay::Help | ActiveOverlay::Notice { .. } => {
-            if matches!(key.code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
-                state.overlay = ActiveOverlay::None;
-            }
-            ReplAction::Redraw
-        }
-        ActiveOverlay::None => ReplAction::None,
-    }
-}
-
-fn toggle_palette(state: &mut ReplState) {
-    if matches!(state.overlay, ActiveOverlay::Palette { .. }) {
-        state.overlay = ActiveOverlay::None;
-    } else {
-        state.overlay = ActiveOverlay::Palette {
-            query: String::new(),
-            selected: 0,
-        };
-    }
-}
-
-/// Opens the latest tool edit diff overlay, or closes it when already open.
-pub fn toggle_latest_diff(state: &mut ReplState) {
-    if matches!(state.overlay, ActiveOverlay::Diff { .. }) {
-        state.overlay = ActiveOverlay::None;
-        return;
-    }
-    let found =
-        state
-            .tools
-            .values()
-            .rev()
-            .find_map(|card| match (&card.old_text, &card.new_text) {
-                (Some(old_text), Some(new_text)) => Some((
-                    if card.summary.is_empty() {
-                        card.name.clone()
-                    } else {
-                        card.summary.clone()
-                    },
-                    old_text.clone(),
-                    new_text.clone(),
-                )),
-                _ => None,
-            });
-    if let Some((title, old_text, new_text)) = found {
-        state.overlay = ActiveOverlay::Diff {
-            title,
-            old_text,
-            new_text,
-            split: false,
-        };
-    } else {
-        state.toast = Some("no edit diffs available in this session".to_owned());
-    }
-}
-
-fn accept_suggestion(state: &mut ReplState) {
-    if let Some(suggestion) = state.suggestions.get(state.selected_suggestion) {
-        state.composer.clone_from(&suggestion.value);
-        state.suggestions.clear();
-        state.selected_suggestion = 0;
-    }
-}
-
-/// Recomputes live slash-command suggestions for the current composer text.
-pub fn refresh_suggestions(state: &mut ReplState) {
-    let active_binding = state
-        .catalog
-        .as_ref()
-        .and_then(|cat| resolve_selection(&state.layers, cat).ok())
-        .map(|eff| eff.binding);
-    state.suggestions = suggest_arguments(
-        &state.composer,
-        state.catalog.as_ref(),
-        active_binding.as_ref(),
-        &state.config.ui,
-        &state.known_sessions,
-    );
-    state.selected_suggestion = 0;
 }

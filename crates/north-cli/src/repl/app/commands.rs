@@ -10,6 +10,10 @@ use crate::repl::state::{
 };
 use std::path::Path;
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "exhaustive slash-command dispatch handler"
+)]
 pub(super) async fn handle_command(
     client: &mut Option<ReplClient>,
     state: &mut ReplState,
@@ -78,6 +82,17 @@ pub(super) async fn handle_command(
             }
             None => state.toast = Some(format!("invalid effort '{raw}'")),
         },
+        SlashCommand::DeliveryShow => {
+            state.set_toast(format!(
+                "delivery mode: {}",
+                state.config.session.delivery.as_str()
+            ));
+        }
+        SlashCommand::DeliverySet(policy) => {
+            state.config.session.delivery = policy;
+            let _ = save_config(config_path, &state.config);
+            state.set_toast(format!("delivery mode set to {}", policy.as_str()));
+        }
         SlashCommand::SessionShow => {
             state.toast = Some(format!(
                 "session:{:?} conv:{:?}",
@@ -135,5 +150,47 @@ async fn run_compact(client: &mut Option<ReplClient>, state: &mut ReplState) {
             });
         }
         Err(err) => state.toast = Some(err.to_string()),
+    }
+}
+
+pub(super) fn apply_submit_receipt(
+    state: &mut ReplState,
+    receipt: crate::repl::client::SubmitReceipt,
+) {
+    match receipt.disposition.as_str() {
+        "steered" => {
+            if state.execution.is_none()
+                && let Some(id) = receipt.execution
+            {
+                state.execution = Some(crate::repl::state::ActiveExecutionState::new(id));
+            }
+            state.set_toast("steered into active turn");
+        }
+        "queued" => {
+            state.set_toast("queued for next turn");
+        }
+        "interrupting" => {
+            if let Some(prev) = state.execution.take()
+                && (!prev.text.is_empty() || !prev.reasoning.is_empty())
+            {
+                state.push_entry(TranscriptEntry {
+                    id: prev.execution_id,
+                    role: TranscriptRole::Assistant,
+                    visibility: MessageVisibility::UserVisible,
+                    text: prev.text,
+                    reasoning: prev.reasoning,
+                    tool_call_ids: Vec::new(),
+                });
+            }
+            if let Some(id) = receipt.execution {
+                state.execution = Some(crate::repl::state::ActiveExecutionState::new(id));
+            }
+            state.set_toast("interrupting active turn");
+        }
+        _ => {
+            if let Some(id) = receipt.execution {
+                state.execution = Some(crate::repl::state::ActiveExecutionState::new(id));
+            }
+        }
     }
 }
