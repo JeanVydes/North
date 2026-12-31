@@ -81,11 +81,19 @@ pub(super) async fn handle_command(
             state.set_toast(format!("agent override: {:?}", state.layers.agent_override));
         }
         SlashCommand::AgentSet(agent) => {
-            state.layers.agent_override = Some(agent.clone());
-            if let Some(limit) = seeded_limit(state) {
-                state.budget.seed_limit(limit);
+            if let Some(cat) = state.catalog.as_ref()
+                && !cat.session_policy.allows(&agent)
+            {
+                state.set_toast(format!(
+                    "agent '{agent}' is not permitted by session policy"
+                ));
+            } else {
+                state.layers.agent_override = Some(agent.clone());
+                if let Some(limit) = seeded_limit(state) {
+                    state.budget.seed_limit(limit);
+                }
+                state.set_toast(format!("agent set to {agent}"));
             }
-            state.set_toast(format!("agent set to {agent}"));
         }
         SlashCommand::ModelShow => {
             let label = state

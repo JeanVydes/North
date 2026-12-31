@@ -113,12 +113,37 @@ fn tabs_isolate_overrides_attachments_and_bounds_check_swap() {
     let (idx, created) = state.open_or_focus_tab("conv-2".to_owned(), "second".to_owned(), None);
     assert!(created);
     assert_eq!(idx, 1);
+    assert_eq!(
+        state.conversation.conversation_id.as_deref(),
+        Some("conv-2")
+    );
+    assert_eq!(state.tabs[0].conversation_id, "conv-1");
+    assert_eq!(state.tabs[1].conversation_id, "conv-2");
     assert!(state.layers.agent_override.is_none());
     assert!(state.layers.model_override.is_none());
     assert!(state.layers.effort_override.is_none());
     assert_eq!(state.attachments.len(), 0);
 
+    state.swap_active_with_tab(0);
+    assert_eq!(
+        state.conversation.conversation_id.as_deref(),
+        Some("conv-1")
+    );
+    assert_eq!(state.tabs[0].conversation_id, "conv-1");
+    assert_eq!(state.tabs[1].conversation_id, "conv-2");
+    state.swap_active_with_tab(1);
+    assert_eq!(
+        state.conversation.conversation_id.as_deref(),
+        Some("conv-2")
+    );
+
     assert!(state.switch_to_tab(0));
+    assert_eq!(
+        state.conversation.conversation_id.as_deref(),
+        Some("conv-1")
+    );
+    assert_eq!(state.tabs[0].conversation_id, "conv-1");
+    assert_eq!(state.tabs[1].conversation_id, "conv-2");
     assert_eq!(state.layers.agent_override.as_deref(), Some("coder"));
     assert_eq!(state.attachments.len(), 1);
     assert_eq!(state.transcript.len(), 1);

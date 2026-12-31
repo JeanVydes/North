@@ -70,6 +70,9 @@ impl ReplState {
         let active = self.active_tab;
         self.swap_with_slot(active);
         self.swap_with_slot(idx);
+        if let Some(target_id) = self.tabs.get(idx).map(|t| t.conversation_id.clone()) {
+            self.conversation.conversation_id = Some(target_id);
+        }
         self.active_tab = idx;
     }
 
@@ -77,10 +80,6 @@ impl ReplState {
         let Some(tab) = self.tabs.get_mut(slot) else {
             return;
         };
-        if let Some(conv_id) = self.conversation.conversation_id.as_ref() {
-            tab.conversation_id.clone_from(conv_id);
-        }
-        let slot_id = tab.conversation_id.clone();
         std::mem::swap(&mut tab.transcript, &mut self.transcript);
         std::mem::swap(&mut tab.local_notices, &mut self.local_notices);
         std::mem::swap(
@@ -107,7 +106,6 @@ impl ReplState {
             &mut tab.compactions_applied,
             &mut self.conversation.compactions_applied,
         );
-        self.conversation.conversation_id = Some(slot_id);
     }
 
     /// Focuses an existing tab for `conversation_id`, or opens a new tab.
@@ -191,6 +189,7 @@ impl ReplState {
         self.active_tab = idx;
         if let Some(tab) = self.tabs.get_mut(idx) {
             tab.unread = false;
+            self.conversation.conversation_id = Some(tab.conversation_id.clone());
         }
         self.suggestions.clear();
         self.selected_suggestion = 0;
