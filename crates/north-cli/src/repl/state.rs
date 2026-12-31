@@ -3,6 +3,7 @@
 mod actions;
 mod attachments;
 mod attachments_mime;
+mod attachments_verify;
 mod composer;
 mod context;
 mod conversation;
@@ -22,6 +23,10 @@ pub use attachments::{
 };
 pub use attachments_mime::{
     detect_mime, detect_mime_from_bytes, detect_mime_with_path, validate_attachments_for_binding,
+};
+pub use attachments_verify::{
+    VerifiedAttachmentPayload, prepare_attachments_for_upload, stage_attachment_file,
+    verify_attachment_payload,
 };
 pub use context::{BudgetConfidenceView, ContextBudgetState};
 pub use conversation::{CompactionNotice, ConversationState, SessionStatus};
@@ -82,10 +87,7 @@ pub enum ActiveOverlay {
 }
 
 /// Complete representation-independent REPL state rendered purely by `repl::ui`.
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent UI toggle flags: show_rail, auto-expand defaults, should_exit"
-)]
+#[allow(clippy::struct_excessive_bools, reason = "independent UI toggle flags")]
 #[derive(Clone, Debug)]
 pub struct ReplState {
     /// Loaded and live-mutated configuration.
@@ -116,6 +118,8 @@ pub struct ReplState {
     pub budget: ContextBudgetState,
     /// Staged multimodal attachments awaiting send.
     pub attachments: Vec<AttachmentItem>,
+    /// Uploaded temporary session blob hex IDs queued for best-effort server release.
+    pub pending_blob_releases: Vec<String>,
     /// Visual-only composer draft model with atomic chips, selection, and undo/redo.
     pub draft: ComposerDraft,
     /// Current composer buffer.
@@ -208,6 +212,7 @@ impl ReplState {
             shell_jobs: Vec::new(),
             budget: ContextBudgetState::default(),
             attachments: Vec::new(),
+            pending_blob_releases: Vec::new(),
             draft: ComposerDraft::new(),
             composer: String::new(),
             composer_cursor: 0,
@@ -254,18 +259,11 @@ impl ReplState {
         }
         self.history_cursor = None;
     }
-
     /// Appends a transcript entry only when provenance visibility allows main display.
-    ///
-    /// - `UserVisible`: added to `transcript`.
-    /// - `ActivityOnly`: updates `activity_line`, never pollutes `transcript`.
-    /// - `Internal`: ignored completely.
     pub fn push_entry(&mut self, entry: TranscriptEntry) {
         match entry.visibility {
             MessageVisibility::UserVisible => self.transcript.push(entry),
-            MessageVisibility::ActivityOnly => {
-                self.activity_line = Some(entry.text);
-            }
+            MessageVisibility::ActivityOnly => self.activity_line = Some(entry.text),
             MessageVisibility::Internal => {}
         }
     }

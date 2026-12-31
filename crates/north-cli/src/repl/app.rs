@@ -217,15 +217,36 @@ async fn submit_user_prompt(client: &mut Option<ReplClient>, state: &mut ReplSta
             return;
         }
     };
-    let mut uploaded = Vec::new();
-    for att in &mut state.attachments {
-        match conn.upload_staged_attachment(att).await {
-            Ok(hex) => uploaded.push((att.kind, att.mime, hex)),
-            Err(err) => {
-                state.set_toast(format!("upload failed: {err}"));
-                return;
-            }
+    let payloads = match crate::repl::state::prepare_attachments_for_upload(
+        &state.attachments,
+        &selection.binding,
+    ) {
+        Ok(list) => list,
+        Err(err) => {
+            state.overlay = ActiveOverlay::Notice {
+                title: "Attachment Rejected".to_owned(),
+                message: err.to_string(),
+            };
+            return;
         }
+    };
+    let mut uploaded = Vec::new();
+    for (att, payload) in state.attachments.iter_mut().zip(payloads) {
+        let hex = match payload {
+            Some(verified) => match conn.upload_verified_attachment(att, &verified.bytes).await {
+                Ok(h) => h,
+                Err(err) => {
+                    state.set_toast(format!("upload failed: {err}"));
+                    return;
+                }
+            },
+            None => match &att.stage {
+                crate::repl::state::AttachmentStage::Uploaded { blob_id }
+                | crate::repl::state::AttachmentStage::Persisted { blob_id } => blob_id.clone(),
+                _ => continue,
+            },
+        };
+        uploaded.push((att.kind, att.mime, hex));
     }
     let delivery = state.config.session.delivery;
     match conn
@@ -233,6 +254,9 @@ async fn submit_user_prompt(client: &mut Option<ReplClient>, state: &mut ReplSta
         .await
     {
         Ok(receipt) => {
+            for (_, _, hex) in uploaded {
+                conn.release_uploaded_blob(&hex).await;
+            }
             state.attachments.clear();
             state.push_entry(TranscriptEntry {
                 id: format!("user-{}", state.transcript.len()),

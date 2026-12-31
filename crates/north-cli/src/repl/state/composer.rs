@@ -3,6 +3,26 @@
 use super::{AttachmentItem, ComposerDraft, ReplState};
 
 impl ReplState {
+    fn queue_removed_uploaded_blobs(&mut self, prev: &[AttachmentItem]) {
+        for item in prev {
+            if let super::AttachmentStage::Uploaded { blob_id } = &item.stage {
+                let still_present = self.draft.attachments().iter().any(|cur| {
+                    matches!(&cur.stage, super::AttachmentStage::Uploaded { blob_id: id } if id == blob_id)
+                });
+                if !still_present {
+                    if !self.pending_blob_releases.iter().any(|id| id == blob_id) {
+                        self.pending_blob_releases.push(blob_id.clone());
+                    }
+                    self.draft.reset_uploaded_blob_in_history(blob_id);
+                }
+            }
+        }
+    }
+
+    fn snapshot_attachments(&self) -> Vec<AttachmentItem> {
+        self.draft.attachments().into_iter().cloned().collect()
+    }
+
     /// Synchronizes `composer`, `composer_cursor`, and `attachments` from [`Self::draft`].
     pub fn sync_composer_mirror(&mut self) {
         self.composer = self.draft.expanded_text();
@@ -24,13 +44,17 @@ impl ReplState {
 
     /// Replaces the entire composer draft with plain text and places the cursor at the end.
     pub fn composer_set(&mut self, text: String) {
+        let prev = self.snapshot_attachments();
         self.draft.set_plain_text(text);
+        self.queue_removed_uploaded_blobs(&prev);
         self.sync_composer_mirror();
     }
 
     /// Clears the composer draft, selection, and staged inline attachments.
     pub fn composer_clear(&mut self) {
+        let prev = self.snapshot_attachments();
         self.draft.clear();
+        self.queue_removed_uploaded_blobs(&prev);
         self.sync_composer_mirror();
     }
 
@@ -94,14 +118,18 @@ impl ReplState {
 
     /// Replaces a plain-text byte range inside the composer (used by `@file` completion).
     pub fn composer_replace_range(&mut self, start: usize, end: usize, inserted: &str) {
+        let prev = self.snapshot_attachments();
         self.draft.replace_plain_range(start, end, inserted);
+        self.queue_removed_uploaded_blobs(&prev);
         self.sync_composer_mirror();
     }
 
     /// Deletes the active selection, character, or entire chip before the cursor.
     pub fn composer_backspace(&mut self) -> bool {
+        let prev = self.snapshot_attachments();
         let changed = self.draft.backspace();
         if changed {
+            self.queue_removed_uploaded_blobs(&prev);
             self.sync_composer_mirror();
         }
         changed
@@ -109,8 +137,10 @@ impl ReplState {
 
     /// Deletes the active selection, character, or entire chip at/after the cursor.
     pub fn composer_delete_forward(&mut self) -> bool {
+        let prev = self.snapshot_attachments();
         let changed = self.draft.delete_forward();
         if changed {
+            self.queue_removed_uploaded_blobs(&prev);
             self.sync_composer_mirror();
         }
         changed
@@ -164,8 +194,10 @@ impl ReplState {
 
     /// Deletes the previous whitespace-delimited word or whole chip (`Ctrl+W`).
     pub fn composer_delete_prev_word(&mut self) -> bool {
+        let prev = self.snapshot_attachments();
         let changed = self.draft.delete_prev_word();
         if changed {
+            self.queue_removed_uploaded_blobs(&prev);
             self.sync_composer_mirror();
         }
         changed

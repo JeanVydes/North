@@ -3,7 +3,7 @@
 use super::{ArtifactStore, StoredBlob};
 use async_trait::async_trait;
 use norte::{BlobId, BlobStore, MediaKind, MediaPart, MediaSource, MimeType, Part};
-use north_domain::ArtifactId;
+use north_domain::{ArtifactId, parse_release_resource_id, session_release_tag};
 use raep_ports::RuntimeError;
 use raep_types::{Principal, ResourceId};
 use std::collections::BTreeMap;
@@ -89,6 +89,70 @@ impl ArtifactStore {
         Ok(())
     }
 
+    /// Detaches `(principal, session)` ownership from a validated `rel:<tag>:<blob>` handle.
+    pub(super) fn release_by_resource(
+        &self,
+        principal: &Principal,
+        resource_id: &ResourceId,
+    ) -> Result<ResourceId, RuntimeError> {
+        let (tag, artifact) =
+            parse_release_resource_id(resource_id).ok_or(RuntimeError::NotFound)?;
+        let target_session = {
+            let tables = self.guard();
+            tables
+                .blobs
+                .get(&artifact.blob_id())
+                .and_then(|blob| blob.owners.get(principal))
+                .and_then(|s| {
+                    s.iter()
+                        .find(|sid| session_release_tag(sid) == tag)
+                        .cloned()
+                })
+                .ok_or(RuntimeError::NotFound)?
+        };
+        if !self.release_blob(principal, &target_session, artifact.blob_id()) {
+            return Err(RuntimeError::NotFound);
+        }
+        Ok(resource_id.clone())
+    }
+
+    /// Detaches `(principal, session)` ownership from one finalized blob.
+    ///
+    /// Evicts the underlying bytes only when the blob is neither `host_pinned`
+    /// nor still owned by any other `(principal, session)`.
+    pub(crate) fn release_blob(
+        &self,
+        principal: &Principal,
+        session: &raep_types::SessionId,
+        blob_id: BlobId,
+    ) -> bool {
+        let mut tables = self.guard();
+        let Some((blob_len, evict)) = tables.blobs.get_mut(&blob_id).and_then(|blob| {
+            let sessions = blob.owners.get_mut(principal)?;
+            if !sessions.remove(session) {
+                return None;
+            }
+            if sessions.is_empty() {
+                blob.owners.remove(principal);
+            }
+            let evict = !blob.host_pinned && blob.owners.is_empty();
+            Some((blob.bytes.len(), evict))
+        }) else {
+            return false;
+        };
+        let scope = (principal.clone(), session.clone());
+        if let Some(usage) = tables.sessions.get_mut(&scope) {
+            usage.bytes = usage.bytes.saturating_sub(blob_len);
+            usage.blobs = usage.blobs.saturating_sub(1);
+        }
+        tables.prune_session(&scope);
+        if evict {
+            let _ = tables.blobs.remove(&blob_id);
+            tables.total_bytes = tables.total_bytes.saturating_sub(blob_len);
+        }
+        true
+    }
+
     /// Drops staging transfers and detaches finalized blobs owned by `(principal, session)`.
     pub(crate) fn release_session(&self, principal: &Principal, session: &raep_types::SessionId) {
         let mut tables = self.guard();
@@ -113,6 +177,9 @@ impl ArtifactStore {
             }
             true
         });
+        tables
+            .sessions
+            .remove(&(principal.clone(), session.clone()));
         tables.total_bytes = tables.total_bytes.saturating_sub(reclaimed);
     }
 }

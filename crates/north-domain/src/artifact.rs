@@ -16,6 +16,19 @@ pub const TRANSFER_RESOURCE_PREFIX: &str = "xfer:";
 /// Prefix identifying finalized content-addressed artifact blobs.
 pub const BLOB_RESOURCE_PREFIX: &str = "blob:";
 
+/// Prefix identifying session-scoped finalized-blob release handles.
+///
+/// Format: `rel:<32-hex-session-tag>:<64-hex-blob-id>` (101 ASCII characters,
+/// always within RAEP's 128-character `ResourceId` limit).
+pub const RELEASE_RESOURCE_PREFIX: &str = "rel:";
+
+/// Deterministic 128-bit lowercase hex tag binding a release handle to one session.
+#[must_use]
+pub fn session_release_tag(session: &raep_types::SessionId) -> String {
+    let hex = BlobId::of(session.as_str().as_bytes()).to_hex();
+    hex.get(..32).unwrap_or(&hex).to_owned()
+}
+
 /// Validation error while converting a [`ResourceId`] into an [`ArtifactId`] or transfer handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("invalid north artifact resource identifier")]
@@ -77,6 +90,33 @@ impl ArtifactId {
         let blob = BlobId::from_str(hex).map_err(|_| ArtifactIdError)?;
         Ok(Self(blob))
     }
+
+    /// Encodes a session-scoped release handle for this finalized artifact.
+    ///
+    /// # Errors
+    /// Returns [`ArtifactIdError`] only if RAEP rejects the formatted id.
+    pub fn to_release_resource_id(
+        self,
+        session: &raep_types::SessionId,
+    ) -> Result<ResourceId, ArtifactIdError> {
+        ResourceId::new(format!(
+            "{RELEASE_RESOURCE_PREFIX}{}:{}",
+            session_release_tag(session),
+            self.0.to_hex()
+        ))
+        .map_err(|_| ArtifactIdError)
+    }
+
+    /// Encodes a session-scoped release handle as a RAEP [`ResourceRef`].
+    ///
+    /// # Errors
+    /// Returns [`ArtifactIdError`] if the extension name or id cannot be constructed.
+    pub fn to_release_resource_ref<R>(
+        self,
+        session: &raep_types::SessionId,
+    ) -> Result<ResourceRef<R>, ArtifactIdError> {
+        artifact_resource_ref(self.to_release_resource_id(session)?)
+    }
 }
 
 impl fmt::Display for ArtifactId {
@@ -91,6 +131,28 @@ pub fn is_transfer_resource_id(id: &ResourceId) -> bool {
     id.as_str()
         .strip_prefix(TRANSFER_RESOURCE_PREFIX)
         .is_some_and(|rest| !rest.is_empty())
+}
+
+/// Parses a session-scoped release handle (`rel:<32-hex-tag>:<64-hex-blob>`).
+#[must_use]
+pub fn parse_release_resource_id(id: &ResourceId) -> Option<(&str, ArtifactId)> {
+    let rest = id.as_str().strip_prefix(RELEASE_RESOURCE_PREFIX)?;
+    let (tag, hex) = rest.split_once(':')?;
+    if tag.len() != 32
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return None;
+    }
+    let blob = BlobId::from_str(hex).ok()?;
+    Some((tag, ArtifactId(blob)))
+}
+
+/// Returns whether `id` is a syntactically valid session-scoped release handle.
+#[must_use]
+pub fn is_release_resource_id(id: &ResourceId) -> bool {
+    parse_release_resource_id(id).is_some()
 }
 
 /// Builds a canonical `north.artifact` extension resource reference for an arbitrary id.

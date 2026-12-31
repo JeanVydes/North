@@ -8,9 +8,8 @@ use crate::repl::input::toggle_latest_diff;
 use crate::repl::precedence::{EffortSpec, ModelSelector, resolve_selection};
 use crate::repl::state::{
     ActiveExecutionState, ActiveOverlay, CompactionNotice, MessageVisibility, ReplState,
-    TranscriptEntry, TranscriptRole, stage_attachment,
+    TranscriptEntry, TranscriptRole, stage_attachment_file,
 };
-use std::io::Read;
 use std::path::Path;
 
 fn seeded_limit(state: &ReplState) -> Option<u64> {
@@ -207,35 +206,13 @@ async fn run_compact(client: &mut Option<ReplClient>, state: &mut ReplState) {
 
 fn attach_file(state: &mut ReplState, raw_path: &str) {
     let path = Path::new(raw_path);
-    let meta = match std::fs::metadata(path) {
-        Ok(m) if m.is_file() => m,
-        Ok(_) => {
-            state.set_toast(format!("not a regular file: {raw_path}"));
-            return;
-        }
-        Err(err) => {
-            state.set_toast(format!("cannot read {raw_path}: {err}"));
-            return;
-        }
-    };
-    let mut header = [0u8; 4096];
-    let n = match std::fs::File::open(path).and_then(|mut f| f.read(&mut header)) {
-        Ok(n) => n,
-        Err(err) => {
-            state.set_toast(format!("cannot open {raw_path}: {err}"));
-            return;
-        }
-    };
     let active_binding = state
         .catalog
         .as_ref()
         .and_then(|c| resolve_selection(&state.layers, c).ok())
         .map(|eff| eff.binding);
-    let header_slice = header.get(..n).unwrap_or(&[]);
-    match stage_attachment(
+    match stage_attachment_file(
         path,
-        header_slice,
-        meta.len(),
         state.draft.attachments().len(),
         active_binding.as_ref(),
     ) {

@@ -110,6 +110,7 @@ fn tabs_isolate_overrides_attachments_and_bounds_check_swap() {
         kind: "image",
         mime: "image/png",
         bytes: 42,
+        digest: String::new(),
         stage: AttachmentStage::Staged,
     });
     let (idx, created) = state.open_or_focus_tab("conv-2".to_owned(), "second".to_owned(), None);

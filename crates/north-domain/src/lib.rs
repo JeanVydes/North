@@ -25,7 +25,9 @@ use serde::{Deserialize, Serialize};
 
 pub use artifact::{
     ARTIFACT_EXTENSION_NAME, ArtifactId, ArtifactIdError, BLOB_RESOURCE_PREFIX,
-    TRANSFER_RESOURCE_PREFIX, artifact_resource_ref, is_transfer_resource_id,
+    RELEASE_RESOURCE_PREFIX, TRANSFER_RESOURCE_PREFIX, artifact_resource_ref,
+    is_release_resource_id, is_transfer_resource_id, parse_release_resource_id,
+    session_release_tag,
 };
 pub use encoding::{EncodingError, encoded_len, encoded_len_limited};
 pub use exposure::{expose_message, expose_part, reasoning_exposed};
