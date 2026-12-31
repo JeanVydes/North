@@ -2,6 +2,7 @@
 
 mod actions;
 mod attachments;
+mod composer;
 mod context;
 mod conversation;
 mod execution;
@@ -39,6 +40,13 @@ pub enum ActiveOverlay {
         /// Highlighted row index.
         selected: usize,
     },
+    /// Interactive session switcher modal open.
+    Sessions {
+        /// Current filter query.
+        query: String,
+        /// Highlighted row index.
+        selected: usize,
+    },
     /// Help reference overlay open.
     Help,
     /// Diff viewer overlay open for a tool edit.
@@ -62,6 +70,10 @@ pub enum ActiveOverlay {
 }
 
 /// Complete representation-independent REPL state rendered purely by `repl::ui`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent UI toggle flags: show_rail, auto-expand defaults, should_exit"
+)]
 #[derive(Clone, Debug)]
 pub struct ReplState {
     /// Loaded and live-mutated configuration.
@@ -90,6 +102,12 @@ pub struct ReplState {
     pub attachments: Vec<AttachmentItem>,
     /// Current composer buffer.
     pub composer: String,
+    /// Byte offset of the editing cursor inside [`Self::composer`].
+    pub composer_cursor: usize,
+    /// Whether the collapsible side inspector rail is shown on wide terminals.
+    pub show_rail: bool,
+    /// Text queued for OSC 52 clipboard output (set by `/copy` command).
+    pub pending_copy: Option<String>,
     /// Current live suggestions derived from composer text.
     pub suggestions: Vec<Suggestion>,
     /// Selected suggestion index.
@@ -171,6 +189,9 @@ impl ReplState {
             budget: ContextBudgetState::default(),
             attachments: Vec::new(),
             composer: String::new(),
+            composer_cursor: 0,
+            show_rail: true,
+            pending_copy: None,
             suggestions: Vec::new(),
             selected_suggestion: 0,
             scroll_from_bottom: 0,

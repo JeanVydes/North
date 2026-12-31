@@ -177,6 +177,10 @@ fn incompatible_effort_blocks_send_with_valid_alternatives()
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "single exhaustive slash command test"
+)]
 fn slash_commands_parse_reject_unsupported_and_suggest_contextually()
 -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(parse_slash_command("hello world")?, None);
@@ -257,9 +261,12 @@ fn slash_commands_parse_reject_unsupported_and_suggest_contextually()
         Err(CommandParseError::Unknown { .. })
     ));
 
-    let comp = complete_command("/co");
+    let comp = complete_command("/comp");
     assert_eq!(comp.len(), 1);
     assert_eq!(comp.first().map(|s| s.value.as_str()), Some("/compact"));
+    let co = complete_command("/co");
+    assert!(co.iter().any(|s| s.value == "/compact"));
+    assert!(co.iter().any(|s| s.value == "/copy"));
 
     let cat = fixture_catalog(
         SessionAgentPolicyView::WorkspaceAllAuthorized,

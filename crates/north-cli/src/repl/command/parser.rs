@@ -11,6 +11,10 @@ pub enum SlashCommand {
     SessionNew,
     /// Attach/switch to an explicit session ID.
     SessionSwitch(String),
+    /// Open the interactive persisted-session switcher modal.
+    SessionsModal,
+    /// Copy the latest assistant response via OSC 52.
+    Copy,
     /// Show the effective agent.
     AgentShow,
     /// Override the effective agent.
@@ -96,6 +100,8 @@ pub fn parse_slash_command(input: &str) -> Result<Option<SlashCommand>, CommandP
         "/fork" | "/rewind" => {
             return Err(CommandParseError::Unsupported { command: lower });
         }
+        "/sessions" => no_args(&lower, rest, SlashCommand::SessionsModal)?,
+        "/copy" => no_args(&lower, rest, SlashCommand::Copy)?,
         "/session" => match rest {
             "" => SlashCommand::SessionShow,
             "new" => SlashCommand::SessionNew,

@@ -17,6 +17,7 @@ impl ReplState {
         tab.tool_order.clone_from(&self.tool_order);
         tab.budget.clone_from(&self.budget);
         tab.composer.clone_from(&self.composer);
+        tab.composer_cursor = self.composer_cursor;
         tab.scroll_from_bottom = self.scroll_from_bottom;
         tab.activity_line.clone_from(&self.activity_line);
         tab.last_compaction
@@ -34,6 +35,7 @@ impl ReplState {
             tab.tool_order.clone_from(&self.tool_order);
             tab.budget.clone_from(&self.budget);
             tab.composer.clone_from(&self.composer);
+            tab.composer_cursor = self.composer_cursor;
             tab.scroll_from_bottom = self.scroll_from_bottom;
             tab.activity_line.clone_from(&self.activity_line);
             tab.last_compaction
@@ -83,6 +85,7 @@ impl ReplState {
         std::mem::swap(&mut prev.tool_order, &mut self.tool_order);
         std::mem::swap(&mut prev.budget, &mut self.budget);
         std::mem::swap(&mut prev.composer, &mut self.composer);
+        std::mem::swap(&mut prev.composer_cursor, &mut self.composer_cursor);
         std::mem::swap(&mut prev.scroll_from_bottom, &mut self.scroll_from_bottom);
         std::mem::swap(&mut prev.activity_line, &mut self.activity_line);
         std::mem::swap(
@@ -104,6 +107,7 @@ impl ReplState {
         std::mem::swap(&mut next.tool_order, &mut self.tool_order);
         std::mem::swap(&mut next.budget, &mut self.budget);
         std::mem::swap(&mut next.composer, &mut self.composer);
+        std::mem::swap(&mut next.composer_cursor, &mut self.composer_cursor);
         std::mem::swap(&mut next.scroll_from_bottom, &mut self.scroll_from_bottom);
         std::mem::swap(&mut next.activity_line, &mut self.activity_line);
         std::mem::swap(
@@ -202,6 +206,7 @@ impl ReplState {
         self.tool_order.clone_from(&tab.tool_order);
         self.budget.clone_from(&tab.budget);
         self.composer.clone_from(&tab.composer);
+        self.composer_cursor = tab.composer_cursor;
         self.scroll_from_bottom = tab.scroll_from_bottom;
         self.activity_line.clone_from(&tab.activity_line);
         self.conversation

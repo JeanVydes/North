@@ -1,10 +1,11 @@
-//! Helper routines for slash palette filtering, history recall, diff toggle, and smart cancel.
+//! Helper routines for palette/session filtering, `@file` mentions, history, diff, and cancel.
 
 use crate::repl::command::{
-    CommandCatalogItem, command_items, suggest_arguments_with_conversations,
+    CommandCatalogItem, active_at_mention, command_items, suggest_arguments_with_conversations,
+    suggest_workspace_files,
 };
 use crate::repl::precedence::resolve_selection;
-use crate::repl::state::{ActiveOverlay, ReplState};
+use crate::repl::state::{ActiveOverlay, ConversationSummary, ReplState};
 use std::time::{Duration, Instant};
 
 use super::ReplAction;
@@ -21,7 +22,7 @@ pub(super) fn smart_cancel(state: &mut ReplState) -> ReplAction {
         return ReplAction::Redraw;
     }
     if !state.composer.is_empty() {
-        state.composer.clear();
+        state.composer_clear();
         state.suggestions.clear();
         state.selected_suggestion = 0;
         state.history_cursor = None;
@@ -62,11 +63,11 @@ pub(super) fn history_step(state: &mut ReplState, prev: bool) -> ReplAction {
     };
     state.history_cursor = next_idx;
     if let Some(idx) = next_idx
-        && let Some(item) = state.input_history.get(idx)
+        && let Some(item) = state.input_history.get(idx).cloned()
     {
-        state.composer.clone_from(item);
+        state.composer_set(item);
     } else {
-        state.composer.clear();
+        state.composer_clear();
     }
     refresh_suggestions(state);
     ReplAction::Redraw
@@ -86,6 +87,23 @@ pub fn filtered_palette(query: &str) -> Vec<&'static CommandCatalogItem> {
         .collect()
 }
 
+/// Filtered persisted conversations matching a session-switcher query substring.
+#[must_use]
+pub fn filtered_conversations<'a>(
+    conversations: &'a [ConversationSummary],
+    query: &str,
+) -> Vec<&'a ConversationSummary> {
+    let needle = query.trim().to_ascii_lowercase();
+    conversations
+        .iter()
+        .filter(|conv| {
+            needle.is_empty()
+                || conv.id.to_ascii_lowercase().contains(&needle)
+                || conv.name.to_ascii_lowercase().contains(&needle)
+        })
+        .collect()
+}
+
 pub(super) fn accept_palette(state: &mut ReplState) -> ReplAction {
     let chosen = match &state.overlay {
         ActiveOverlay::Palette { query, selected } => {
@@ -100,39 +118,69 @@ pub(super) fn accept_palette(state: &mut ReplState) -> ReplAction {
     ReplAction::Redraw
 }
 
+pub(super) fn accept_sessions(state: &mut ReplState) -> ReplAction {
+    let chosen = match &state.overlay {
+        ActiveOverlay::Sessions { query, selected } => {
+            filtered_conversations(&state.known_conversations, query)
+                .get(*selected)
+                .map(|c| c.id.clone())
+        }
+        _ => None,
+    };
+    state.overlay = ActiveOverlay::None;
+    match chosen {
+        Some(id) => ReplAction::OpenConversation(id),
+        None => ReplAction::Redraw,
+    }
+}
+
 pub(super) fn accept_suggestion(state: &mut ReplState, submit_no_arg: bool) -> ReplAction {
     let chosen = state
         .suggestions
         .get(state.selected_suggestion)
         .map(|s| s.value.clone());
-    if let Some(value) = chosen {
-        return select_command_item(state, &value, submit_no_arg);
+    let Some(value) = chosen else {
+        return ReplAction::Redraw;
+    };
+    if value.starts_with('@')
+        && let Some((start, _)) = active_at_mention(&state.composer, state.composer_cursor)
+    {
+        let end = state.composer_cursor.min(state.composer.len());
+        let inserted = format!("{value} ");
+        state.composer.replace_range(start..end, &inserted);
+        state.composer_cursor = start.saturating_add(inserted.len());
+        state.suggestions.clear();
+        state.selected_suggestion = 0;
+        return ReplAction::Redraw;
     }
-    ReplAction::Redraw
+    select_command_item(state, &value, submit_no_arg)
 }
 
 fn select_command_item(state: &mut ReplState, value: &str, submit_no_arg: bool) -> ReplAction {
-    let no_arg = matches!(value, "/compact" | "/clear" | "/help" | "/exit" | "/diff");
+    let no_arg = matches!(
+        value,
+        "/compact" | "/clear" | "/help" | "/exit" | "/diff" | "/sessions" | "/copy"
+    );
     let needs_arg = matches!(
         value,
         "/agent" | "/model" | "/effort" | "/delivery" | "/theme" | "/session"
     );
     if no_arg && submit_no_arg {
-        state.composer.clear();
+        state.composer_clear();
         state.suggestions.clear();
         state.selected_suggestion = 0;
         return ReplAction::Submit(value.to_owned());
     }
     if needs_arg && !value.contains(' ') {
-        state.composer = format!("{value} ");
+        state.composer_set(format!("{value} "));
         refresh_suggestions(state);
         return ReplAction::Redraw;
     }
-    value.clone_into(&mut state.composer);
+    state.composer_set(value.to_owned());
     state.suggestions.clear();
     state.selected_suggestion = 0;
     if submit_no_arg && value.contains(' ') {
-        state.composer.clear();
+        state.composer_clear();
         return ReplAction::Submit(value.to_owned());
     }
     ReplAction::Redraw
@@ -143,6 +191,17 @@ pub(super) fn toggle_palette(state: &mut ReplState) {
         ActiveOverlay::None
     } else {
         ActiveOverlay::Palette {
+            query: String::new(),
+            selected: 0,
+        }
+    };
+}
+
+pub(super) fn toggle_sessions(state: &mut ReplState) {
+    state.overlay = if matches!(state.overlay, ActiveOverlay::Sessions { .. }) {
+        ActiveOverlay::None
+    } else {
+        ActiveOverlay::Sessions {
             query: String::new(),
             selected: 0,
         }
@@ -185,25 +244,38 @@ pub fn toggle_latest_diff(state: &mut ReplState) {
     }
 }
 
-/// Recomputes live slash-command suggestions for the current composer text.
+/// Recomputes live `/` slash-command or `@file` mention suggestions for the composer.
 pub fn refresh_suggestions(state: &mut ReplState) {
-    let active_binding = state
-        .catalog
-        .as_ref()
-        .and_then(|cat| resolve_selection(&state.layers, cat).ok())
-        .map(|eff| eff.binding);
-    let open_ids: Vec<String> = state
-        .tabs
-        .iter()
-        .map(|t| t.conversation_id.clone())
-        .collect();
-    state.suggestions = suggest_arguments_with_conversations(
-        &state.composer,
-        state.catalog.as_ref(),
-        active_binding.as_ref(),
-        &state.config.ui,
-        &state.known_conversations,
-        &open_ids,
-    );
+    state.clamp_composer_cursor();
+    if state.composer.trim_start().starts_with('/') {
+        let active_binding = state
+            .catalog
+            .as_ref()
+            .and_then(|cat| resolve_selection(&state.layers, cat).ok())
+            .map(|eff| eff.binding);
+        let open_ids: Vec<String> = state
+            .tabs
+            .iter()
+            .map(|t| t.conversation_id.clone())
+            .collect();
+        state.suggestions = suggest_arguments_with_conversations(
+            &state.composer,
+            state.catalog.as_ref(),
+            active_binding.as_ref(),
+            &state.config.ui,
+            &state.known_conversations,
+            &open_ids,
+        );
+        state.selected_suggestion = 0;
+        return;
+    }
+    if let Some((_, query)) = active_at_mention(&state.composer, state.composer_cursor)
+        && let Ok(cwd) = std::env::current_dir()
+    {
+        state.suggestions = suggest_workspace_files(query, &cwd);
+        state.selected_suggestion = 0;
+        return;
+    }
+    state.suggestions.clear();
     state.selected_suggestion = 0;
 }

@@ -28,6 +28,13 @@ fn scroll_list_or_transcript(state: &mut ReplState, col: u16, row: u16, up: bool
         }
         return ReplAction::Redraw;
     }
+    if let ActiveOverlay::Sessions { query, selected } = &mut state.overlay {
+        let count = helpers::filtered_conversations(&state.known_conversations, query).len();
+        if count > 0 {
+            *selected = step_wrap(*selected, count, up);
+        }
+        return ReplAction::Redraw;
+    }
     if state
         .hit_map
         .autocomplete_rect
@@ -60,13 +67,24 @@ fn step_wrap(current: usize, count: usize, up: bool) -> usize {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "exhaustive ClickTarget dispatch for overlays, tabs, rail, tools, and composer"
+)]
 fn handle_left_click(state: &mut ReplState, col: u16, row: u16) -> ReplAction {
     if !matches!(state.overlay, ActiveOverlay::None) {
-        if let Some(ClickTarget::SelectPaletteItem(idx)) = state.hit_map.hit_row(col, row).cloned()
-            && let ActiveOverlay::Palette { selected, .. } = &mut state.overlay
-        {
-            *selected = idx;
-            return helpers::accept_palette(state);
+        match state.hit_map.hit_row(col, row).cloned() {
+            Some(ClickTarget::SelectPaletteItem(idx)) => {
+                if let ActiveOverlay::Palette { selected, .. } = &mut state.overlay {
+                    *selected = idx;
+                    return helpers::accept_palette(state);
+                }
+            }
+            Some(ClickTarget::OpenConversation(id)) => {
+                state.overlay = ActiveOverlay::None;
+                return ReplAction::OpenConversation(id);
+            }
+            _ => {}
         }
         let in_composer = UiHitMap::contains(state.hit_map.composer_rect, col, row);
         let in_overlay = state
@@ -90,6 +108,24 @@ fn handle_left_click(state: &mut ReplState, col: u16, row: u16) -> ReplAction {
             ClickTarget::FocusTab(idx) => ReplAction::SwitchTab(idx),
             ClickTarget::CloseTab(idx) => ReplAction::CloseTab(idx),
             ClickTarget::NewTab => ReplAction::NewTab,
+            ClickTarget::OpenConversation(id) => ReplAction::OpenConversation(id),
+            ClickTarget::CycleAgent => {
+                let back_tab = crossterm::event::KeyEvent::new(
+                    crossterm::event::KeyCode::BackTab,
+                    crossterm::event::KeyModifiers::SHIFT,
+                );
+                super::handle_key(state, back_tab)
+            }
+            ClickTarget::CycleDeliveryMode => {
+                let next = state.config.session.delivery.cycle();
+                state.config.session.delivery = next;
+                state.set_toast(format!("delivery mode: {}", next.as_str()));
+                ReplAction::Redraw
+            }
+            ClickTarget::ScrollBottom => {
+                state.scroll_from_bottom = 0;
+                ReplAction::Redraw
+            }
             ClickTarget::OpenToolDiff(call_id) => {
                 if state.open_tool_diff(&call_id) {
                     ReplAction::Redraw

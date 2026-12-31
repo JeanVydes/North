@@ -1,13 +1,58 @@
 //! Live streaming step rendering and scrollbar rail split from `transcript_view.rs`.
 
 use super::{TranscriptRow, push_reasoning, push_tool_card};
-use crate::repl::state::{ActiveExecutionState, LiveStep, ReplState};
+use crate::repl::state::{
+    ActiveExecutionState, LiveStep, ReplState, TranscriptEntry, TranscriptRole,
+};
 use crate::repl::ui::{ClickTarget, markdown, message};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use terminalui::Theme;
+
+pub(super) fn push_entry(
+    rows: &mut Vec<TranscriptRow>,
+    entry_idx: usize,
+    entry: &TranscriptEntry,
+    width: u16,
+    theme: &Theme,
+    anim_frame: usize,
+    reduced_motion: bool,
+) {
+    if entry.role != TranscriptRole::Assistant || entry.reasoning.is_empty() {
+        for line in message::render_message_lines(entry, width, theme, anim_frame, reduced_motion) {
+            rows.push(TranscriptRow::plain(line));
+        }
+        return;
+    }
+    rows.push(TranscriptRow::plain(Line::from(Span::styled(
+        "◆ north",
+        Style::default()
+            .fg(theme.accent)
+            .add_modifier(Modifier::BOLD),
+    ))));
+    for (block_idx, block) in entry.reasoning.iter().enumerate() {
+        push_reasoning(
+            rows,
+            block,
+            width,
+            theme,
+            None,
+            anim_frame,
+            reduced_motion,
+            &ClickTarget::ToggleEntryReasoning {
+                entry_idx,
+                block_idx,
+            },
+        );
+    }
+    if !entry.text.is_empty() {
+        for line in markdown::MarkdownDoc::render(&entry.text, width, theme).lines {
+            rows.push(TranscriptRow::plain(line));
+        }
+    }
+}
 
 pub(super) fn push_live_execution(
     rows: &mut Vec<TranscriptRow>,
@@ -140,4 +185,43 @@ pub(super) fn draw_scrollbar(
             cell.set_style(Style::default().fg(color));
         }
     }
+}
+
+/// Paints a clickable floating `↓ latest · ^End` pill when scrolled above bottom.
+pub(super) fn draw_scroll_bottom_pill(
+    buf: &mut Buffer,
+    area: Rect,
+    theme: &Theme,
+    hits: &mut crate::repl::ui::UiHitMap,
+) {
+    use crate::repl::ui::hit::RowHit;
+    use crate::repl::ui::paint::paint_line;
+    use unicode_width::UnicodeWidthStr;
+
+    if area.width < 28 || area.height < 4 {
+        return;
+    }
+    let label = " ↓ latest · ^End ";
+    let w = u16::try_from(label.width()).unwrap_or(17);
+    let x = area.right().saturating_sub(w).saturating_sub(2);
+    let y = area.bottom().saturating_sub(1);
+    paint_line(
+        buf,
+        x,
+        y,
+        w,
+        &Line::from(Span::styled(
+            label,
+            Style::default()
+                .fg(theme.background)
+                .bg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        )),
+    );
+    hits.rows.push(RowHit {
+        row: y,
+        x_start: x,
+        x_end: x.saturating_add(w),
+        target: ClickTarget::ScrollBottom,
+    });
 }

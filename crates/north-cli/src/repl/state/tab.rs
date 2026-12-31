@@ -34,6 +34,8 @@ pub struct ConversationTab {
     pub budget: ContextBudgetState,
     /// Independent composer draft text preserved across tab switches.
     pub composer: String,
+    /// Independent composer cursor byte offset preserved across tab switches.
+    pub composer_cursor: usize,
     /// Scroll offset from bottom for this tab.
     pub scroll_from_bottom: usize,
     /// Compact `ActivityOnly` notice line for this tab.
@@ -63,6 +65,7 @@ impl ConversationTab {
             tool_order: Vec::new(),
             budget,
             composer: String::new(),
+            composer_cursor: 0,
             scroll_from_bottom: 0,
             activity_line: None,
             last_compaction: None,

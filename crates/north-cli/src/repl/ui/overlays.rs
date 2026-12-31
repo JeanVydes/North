@@ -1,6 +1,7 @@
 //! Centered rounded modal overlays (`Palette`, `Help`, `Diff`, `Notice`) and wrapped `Toast`.
 
 mod modals;
+mod sessions;
 
 use super::hit::{ClickTarget, RowHit, UiHitMap};
 use super::paint::{draw_rounded_box, paint_line, wrap_plain};
@@ -26,6 +27,9 @@ pub(super) fn render_overlay(
         ActiveOverlay::Palette { query, selected } => {
             Some(render_palette(query, *selected, area, buf, theme, hits))
         }
+        ActiveOverlay::Sessions { query, selected } => Some(sessions::render_sessions(
+            state, query, *selected, area, buf, theme, hits,
+        )),
         ActiveOverlay::Help => Some(modals::render_help(area, buf, theme)),
         ActiveOverlay::Diff {
             title,
@@ -41,22 +45,32 @@ pub(super) fn render_overlay(
     }
 }
 
-/// Renders a top-right wrapped rounded toast notification pill (never clipped to one line).
-pub(super) fn render_toast(state: &ReplState, area: Rect, buf: &mut Buffer, theme: &Theme) {
+/// Renders a bottom-right wrapped rounded toast notification pill inside `main_area`,
+/// directly above `composer_area` so it never hides the Inspector rail or welcome hero.
+pub(super) fn render_toast(
+    state: &ReplState,
+    main_area: Rect,
+    composer_area: Rect,
+    buf: &mut Buffer,
+    theme: &Theme,
+) {
     let Some(msg) = state.toast.as_deref() else {
         return;
     };
-    if area.width < 18 || area.height < 5 {
+    if main_area.width < 18 || main_area.height < 5 {
         return;
     }
-    let max_w = area.width.saturating_sub(4).min(56);
+    let max_w = main_area.width.saturating_sub(4).min(56);
     let inner_w = usize::from(max_w.saturating_sub(4)).max(1);
     let lines: Vec<String> = wrap_plain(msg, inner_w).into_iter().take(3).collect();
     let h = u16::try_from(lines.len().saturating_add(2))
         .unwrap_or(3)
         .min(5);
-    let x = area.right().saturating_sub(max_w).saturating_sub(1);
-    let y = area.y.saturating_add(1);
+    let x = main_area.right().saturating_sub(max_w).saturating_sub(1);
+    let y = composer_area
+        .y
+        .saturating_sub(h)
+        .max(main_area.y.saturating_add(1));
     let rect = Rect::new(x, y, max_w, h);
     let is_err = msg.contains("failed") || msg.contains("error") || msg.contains("denied");
     let color = if is_err {

@@ -63,6 +63,11 @@ impl fmt::Display for KeyChord {
             KeyCode::PageUp => f.write_str("PgUp"),
             KeyCode::PageDown => f.write_str("PgDn"),
             KeyCode::End => f.write_str("End"),
+            KeyCode::Home => f.write_str("Home"),
+            KeyCode::Left => f.write_str("←"),
+            KeyCode::Right => f.write_str("→"),
+            KeyCode::BackTab => f.write_str("Shift+Tab"),
+            KeyCode::Delete => f.write_str("Del"),
             KeyCode::F(n) => write!(f, "F{n}"),
             other => write!(f, "{other:?}"),
         }
@@ -76,6 +81,8 @@ pub enum KeyContext {
     Global,
     /// Slash command palette overlay.
     OverlayPalette,
+    /// Interactive persisted-session switcher overlay.
+    OverlaySessions,
     /// File edit diff viewer overlay.
     OverlayDiff,
     /// Help or notice modal overlay.
@@ -145,6 +152,28 @@ pub enum KeyCommand {
     NextTab,
     /// Close the currently focused conversation tab.
     CloseTab,
+    /// Toggle collapsible side inspector rail (`Alt+B` / `F11`).
+    ToggleRail,
+    /// Toggle interactive session switcher modal (`Alt+S` / `F12`).
+    ToggleSessions,
+    /// Cycle effective agent (`Shift+Tab`).
+    CycleAgent,
+    /// Copy latest assistant response to clipboard via OSC 52 (`Alt+Y`).
+    CopyLastResponse,
+    /// Move composer cursor one character left.
+    CursorLeft,
+    /// Move composer cursor one character right.
+    CursorRight,
+    /// Move composer cursor to start of line.
+    CursorHome,
+    /// Move composer cursor to end of line.
+    CursorEnd,
+    /// Delete character at/after composer cursor.
+    DeleteForward,
+    /// Delete previous word before composer cursor (`Ctrl+W`).
+    DeletePrevWord,
+    /// Clear the entire composer draft (`Ctrl+U`).
+    ClearComposer,
     /// Jump directly to tab index `0..=8` (`Alt+1`..`Alt+9`).
     JumpTab(u8),
 }

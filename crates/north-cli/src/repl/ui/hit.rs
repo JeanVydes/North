@@ -31,6 +31,14 @@ pub enum ClickTarget {
     CloseTab(usize),
     /// Open a brand-new session tab.
     NewTab,
+    /// Open or focus a persisted conversation ID in a tab.
+    OpenConversation(String),
+    /// Cycle effective agent (`Shift+Tab`).
+    CycleAgent,
+    /// Cycle streaming delivery policy (`Alt+M`).
+    CycleDeliveryMode,
+    /// Jump transcript viewport back to the latest message.
+    ScrollBottom,
 }
 
 /// One clickable horizontal span on a single terminal row.

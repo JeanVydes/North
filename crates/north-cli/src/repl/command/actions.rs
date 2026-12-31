@@ -23,6 +23,11 @@ pub const fn command_items() -> &'static [CommandCatalogItem] {
             summary: "Show, create, or switch the active session",
         },
         CommandCatalogItem {
+            name: "/sessions",
+            usage: "/sessions",
+            summary: "Open the interactive session switcher",
+        },
+        CommandCatalogItem {
             name: "/agent",
             usage: "/agent [<id>]",
             summary: "Show or override the effective agent",
@@ -51,6 +56,11 @@ pub const fn command_items() -> &'static [CommandCatalogItem] {
             name: "/diff",
             usage: "/diff [latest|close]",
             summary: "Toggle the diff overlay for file edits",
+        },
+        CommandCatalogItem {
+            name: "/copy",
+            usage: "/copy",
+            summary: "Copy the latest assistant response via OSC 52",
         },
         CommandCatalogItem {
             name: "/theme",

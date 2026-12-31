@@ -19,7 +19,7 @@ pub(in crate::repl::ui) fn render_autocomplete(
     theme: &Theme,
     hits: &mut UiHitMap,
 ) {
-    if state.suggestions.is_empty() || !state.composer.trim_start().starts_with('/') {
+    if state.suggestions.is_empty() {
         return;
     }
     let count = state.suggestions.len().min(7);
@@ -38,8 +38,17 @@ pub(in crate::repl::ui) fn render_autocomplete(
     let sel = state
         .selected_suggestion
         .min(state.suggestions.len().saturating_sub(1));
+    let is_mention = state
+        .suggestions
+        .first()
+        .is_some_and(|s| s.value.starts_with('@'));
     let title = format!(
-        " slash commands ({}/{}) ",
+        " {} ({}/{}) ",
+        if is_mention {
+            "@file mentions"
+        } else {
+            "slash commands"
+        },
         sel.saturating_add(1),
         state.suggestions.len()
     );

@@ -1,8 +1,9 @@
 //! High-level REPL controller orchestrating config, precedence, commands, and `ReplClient`.
 
 mod commands;
+mod session_switch;
 
-pub(super) use commands::open_new_tab;
+pub(super) use session_switch::{open_conversation_by_id, open_new_tab};
 
 use super::ReplLaunchArgs;
 use super::client::{ReplClient, ReplClientError, connect_and_attach};

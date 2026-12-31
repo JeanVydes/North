@@ -1,14 +1,18 @@
 //! Demand-driven terminal event loop with decoupled input, animation, and polling.
 
+mod clipboard;
 mod poll;
 
 use super::ReplLaunchArgs;
 use super::app::{ReplError, bootstrap_state, connect_initial, handle_submit};
 use super::client::ReplClient;
-use super::input::{ReplAction, handle_key, handle_mouse};
+use super::input::{ReplAction, handle_key, handle_mouse, handle_paste};
 use super::state::{ActiveOverlay, ReplState};
 use super::ui::render_state_interactive;
-use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event};
+use crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -32,7 +36,12 @@ struct TerminalGuard;
 impl TerminalGuard {
     fn enter() -> io::Result<Self> {
         enable_raw_mode()?;
-        if let Err(err) = execute!(io::stdout(), EnterAlternateScreen, EnableMouseCapture) {
+        if let Err(err) = execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        ) {
             let _ = disable_raw_mode();
             return Err(err);
         }
@@ -42,7 +51,12 @@ impl TerminalGuard {
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = execute!(io::stdout(), DisableMouseCapture, LeaveAlternateScreen);
+        let _ = execute!(
+            io::stdout(),
+            DisableBracketedPaste,
+            DisableMouseCapture,
+            LeaveAlternateScreen
+        );
         let _ = disable_raw_mode();
     }
 }
@@ -103,6 +117,19 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
                         }
                         Event::Mouse(mouse) => {
                             let action = handle_mouse(&mut state, mouse);
+                            apply_action(
+                                action,
+                                &mut client,
+                                &mut state,
+                                &config_path,
+                                &mut last_observe,
+                                &mut observe_errors,
+                                &mut dirty,
+                            )
+                            .await;
+                        }
+                        Event::Paste(text) => {
+                            let action = handle_paste(&mut state, &text);
                             apply_action(
                                 action,
                                 &mut client,
@@ -179,6 +206,9 @@ async fn apply_action(
         ReplAction::Submit(line) => {
             state.record_history(&line);
             handle_submit(client, state, config_path, &line).await;
+            if let Some(text) = state.pending_copy.take() {
+                let _ = clipboard::copy_osc52(&mut io::stdout(), &text);
+            }
             *last_observe = Instant::now()
                 .checked_sub(OBSERVE_INTERVAL)
                 .unwrap_or_else(Instant::now);
@@ -191,6 +221,14 @@ async fn apply_action(
         }
         ReplAction::NewTab => {
             super::app::open_new_tab(client, state).await;
+            *dirty = true;
+        }
+        ReplAction::OpenConversation(conv_id) => {
+            super::app::open_conversation_by_id(client, state, &conv_id).await;
+            *dirty = true;
+        }
+        ReplAction::CopyText(text) => {
+            let _ = clipboard::copy_osc52(&mut io::stdout(), &text);
             *dirty = true;
         }
         ReplAction::SwitchTab(idx) => {

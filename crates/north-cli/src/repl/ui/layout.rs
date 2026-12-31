@@ -2,7 +2,7 @@
 
 use super::hit::UiHitMap;
 use super::paint::{fill_rect, paint_line, spinner_frame};
-use super::{composer, footer, overlays, tabs, transcript_view};
+use super::{composer, footer, overlays, rail, tabs, transcript_view};
 use crate::repl::config::{ThemeName, resolve_theme};
 use crate::repl::state::{ReplState, SessionStatus};
 use ratatui::buffer::Buffer;
@@ -77,18 +77,31 @@ fn render_into(state: &ReplState, area: Rect, buf: &mut Buffer, hits: &mut UiHit
             (h, Some(tb), tr, c, f)
         };
 
-    hits.transcript_rect = transcript_area;
+    let (main_transcript, rail_area) = if state.show_rail && transcript_area.width >= 100 {
+        let cols =
+            Layout::horizontal([Constraint::Min(1), Constraint::Length(30)]).split(transcript_area);
+        (
+            cols.first().copied().unwrap_or(transcript_area),
+            cols.get(1).copied(),
+        )
+    } else {
+        (transcript_area, None)
+    };
+    hits.transcript_rect = main_transcript;
     hits.composer_rect = composer_area;
 
     render_header(state, header_area, buf, &theme);
     if let Some(tb) = tab_area {
         tabs::render_tabs(state, tb, buf, &theme, hits);
     }
-    transcript_view::render_transcript(state, transcript_area, buf, &theme, hits);
+    transcript_view::render_transcript(state, main_transcript, buf, &theme, hits);
+    if let Some(ra) = rail_area {
+        rail::render_rail(state, ra, buf, &theme, hits);
+    }
     hits.cursor_pos = composer::render_composer(state, composer_area, buf, &theme);
     hits.footer_mode_rect = footer::render_footer(state, footer_area, buf, &theme);
     composer::render_autocomplete(state, composer_area, buf, &theme, hits);
-    overlays::render_toast(state, area, buf, &theme);
+    overlays::render_toast(state, main_transcript, composer_area, buf, &theme);
     hits.overlay_rect = overlays::render_overlay(state, area, buf, &theme, hits);
 }
 

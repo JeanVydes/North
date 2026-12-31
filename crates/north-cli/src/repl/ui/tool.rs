@@ -16,6 +16,29 @@ pub(super) struct RenderedToolCard {
 
 const DIFF_BADGE: &str = "[diff ^D]";
 
+/// Computes `(added, removed)` line counts between `old_text` and `new_text`.
+#[must_use]
+pub(super) fn diff_line_counts(old_text: &str, new_text: &str) -> (usize, usize) {
+    let old_lines: Vec<&str> = old_text.lines().collect();
+    let new_lines: Vec<&str> = new_text.lines().collect();
+    let common_prefix = old_lines
+        .iter()
+        .zip(new_lines.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let old_tail = old_lines.get(common_prefix..).unwrap_or(&[]);
+    let new_tail = new_lines.get(common_prefix..).unwrap_or(&[]);
+    let common_suffix = old_tail
+        .iter()
+        .rev()
+        .zip(new_tail.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let removed = old_tail.len().saturating_sub(common_suffix);
+    let added = new_tail.len().saturating_sub(common_suffix);
+    (added, removed)
+}
+
 /// Renders one `CallId`-correlated tool call card as a rounded bordered box.
 #[allow(
     clippy::too_many_lines,
@@ -74,7 +97,17 @@ pub(super) fn render_tool_card(
     } else {
         String::new()
     };
-    let title = format!(" {icon} {arrow} {}{summary}{duration}{hint} ", card.name);
+    let diff_stats = match (&card.old_text, &card.new_text) {
+        (Some(old), Some(new)) => {
+            let (add, rem) = diff_line_counts(old, new);
+            format!(" +{add} -{rem}")
+        }
+        _ => String::new(),
+    };
+    let title = format!(
+        " {icon} {arrow} {}{summary}{diff_stats}{duration}{hint} ",
+        card.name
+    );
     let badge_reserve = if has_diff && w > 22 {
         DIFF_BADGE.width().saturating_add(3)
     } else {
