@@ -60,7 +60,7 @@ impl ReplState {
         false
     }
 
-    /// Toggles auto-expand for all existing and future reasoning blocks.
+    /// Toggles auto-expand for all existing and future reasoning blocks across all tabs.
     ///
     /// Returns the new global expanded state (`true` when expanded).
     pub fn toggle_all_reasoning(&mut self) -> bool {
@@ -76,10 +76,22 @@ impl ReplState {
                 b.expanded = next;
             }
         }
+        for tab in &mut self.tabs {
+            if let Some(exec) = &mut tab.execution {
+                for b in &mut exec.reasoning {
+                    b.expanded = next;
+                }
+            }
+            for entry in &mut tab.transcript {
+                for b in &mut entry.reasoning {
+                    b.expanded = next;
+                }
+            }
+        }
         next
     }
 
-    /// Toggles auto-expand for all existing and future tool cards.
+    /// Toggles auto-expand for all existing and future tool cards across all tabs.
     ///
     /// Returns the new global expanded state (`true` when expanded).
     pub fn toggle_all_tools(&mut self) -> bool {
@@ -87,6 +99,11 @@ impl ReplState {
         self.tools_expanded_default = next;
         for card in self.tools.values_mut() {
             card.expanded = next;
+        }
+        for tab in &mut self.tabs {
+            for card in tab.tools.values_mut() {
+                card.expanded = next;
+            }
         }
         next
     }

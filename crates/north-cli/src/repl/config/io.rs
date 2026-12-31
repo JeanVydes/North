@@ -72,8 +72,10 @@ struct VersionProbe {
 
 /// Loads `repl.toml` from `path`, returning defaults when absent.
 ///
-/// Rejects raw credential fields (such as `server.token`) and surfaces unknown
-/// keys via `warnings` using `serde_ignored`.
+/// Rejects forbidden legacy secret fields (`server.bearer`, `server.bearer_token`,
+/// `server.api_key`, `token`, `bearer_token`) while permitting `server.token` as an
+/// explicit fallback credential, and surfaces unknown keys via `warnings` using
+/// `serde_ignored`.
 ///
 /// # Errors
 /// Returns [`ConfigError`] on I/O, TOML syntax, forbidden secrets, or validation errors.

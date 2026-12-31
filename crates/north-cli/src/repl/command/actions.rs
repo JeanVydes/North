@@ -53,6 +53,11 @@ pub const fn command_items() -> &'static [CommandCatalogItem] {
             summary: "Trigger conversation compaction on the host",
         },
         CommandCatalogItem {
+            name: "/attach",
+            usage: "/attach <path>",
+            summary: "Stage an image or PDF attachment for the next prompt",
+        },
+        CommandCatalogItem {
             name: "/diff",
             usage: "/diff [latest|close]",
             summary: "Toggle the diff overlay for file edits",

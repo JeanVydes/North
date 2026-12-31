@@ -83,7 +83,6 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
     let mut last_observe = Instant::now();
     let mut last_idle_poll = Instant::now();
     let mut idle_poll_ticks: u8 = 0;
-    let mut observe_errors: u8 = 0;
     let mut tick = tokio::time::interval(INPUT_TICK);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
@@ -110,7 +109,6 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
                                 &mut state,
                                 &config_path,
                                 &mut last_observe,
-                                &mut observe_errors,
                                 &mut dirty,
                             )
                             .await;
@@ -123,7 +121,6 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
                                 &mut state,
                                 &config_path,
                                 &mut last_observe,
-                                &mut observe_errors,
                                 &mut dirty,
                             )
                             .await;
@@ -136,7 +133,6 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
                                 &mut state,
                                 &config_path,
                                 &mut last_observe,
-                                &mut observe_errors,
                                 &mut dirty,
                             )
                             .await;
@@ -168,7 +164,11 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
                 }
                 if state.any_tab_streaming() && last_observe.elapsed() >= OBSERVE_INTERVAL {
                     last_observe = Instant::now();
-                    if poll::poll_all_executions(&mut client, &mut state, &mut observe_errors).await
+                    if poll::poll_all_executions(&mut client, &mut state).await {
+                        dirty = true;
+                    }
+                    if let Some(conn) = client.as_mut()
+                        && conn.drain_buffered_events(&mut state).await
                     {
                         dirty = true;
                     }
@@ -178,6 +178,11 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
                     idle_poll_ticks = idle_poll_ticks.wrapping_add(1);
                     let sync_history = idle_poll_ticks.is_multiple_of(3);
                     if poll::poll_idle_background(&mut client, &mut state, sync_history).await {
+                        dirty = true;
+                    }
+                    if let Some(conn) = client.as_mut()
+                        && conn.drain_buffered_events(&mut state).await
+                    {
                         dirty = true;
                     }
                 }
@@ -197,7 +202,6 @@ async fn apply_action(
     state: &mut ReplState,
     config_path: &Path,
     last_observe: &mut Instant,
-    observe_errors: &mut u8,
     dirty: &mut bool,
 ) {
     match action {
@@ -206,25 +210,36 @@ async fn apply_action(
         ReplAction::Submit(line) => {
             state.record_history(&line);
             handle_submit(client, state, config_path, &line).await;
+            if let Some(conn) = client.as_mut() {
+                let _ = conn.drain_buffered_events(state).await;
+            }
             if let Some(text) = state.pending_copy.take() {
                 let _ = clipboard::copy_osc52(&mut io::stdout(), &text);
             }
             *last_observe = Instant::now()
                 .checked_sub(OBSERVE_INTERVAL)
                 .unwrap_or_else(Instant::now);
-            *observe_errors = 0;
             *dirty = true;
         }
         ReplAction::CancelOrExit => {
             handle_cancel_signal(client, state).await;
+            if let Some(conn) = client.as_mut() {
+                let _ = conn.drain_buffered_events(state).await;
+            }
             *dirty = true;
         }
         ReplAction::NewTab => {
             super::app::open_new_tab(client, state).await;
+            if let Some(conn) = client.as_mut() {
+                let _ = conn.drain_buffered_events(state).await;
+            }
             *dirty = true;
         }
         ReplAction::OpenConversation(conv_id) => {
             super::app::open_conversation_by_id(client, state, &conv_id).await;
+            if let Some(conn) = client.as_mut() {
+                let _ = conn.drain_buffered_events(state).await;
+            }
             *dirty = true;
         }
         ReplAction::CopyText(text) => {
@@ -264,8 +279,11 @@ fn draw(
 
 async fn handle_cancel_signal(client: &mut Option<ReplClient>, state: &mut ReplState) {
     if let (Some(conn), Some(exec)) = (client.as_mut(), state.execution.as_ref()) {
-        let _ = conn.cancel_execution(&exec.execution_id).await;
-        state.set_toast("cancellation requested");
+        let exec_id = exec.execution_id.clone();
+        match conn.cancel_execution(&exec_id).await {
+            Ok(_) => state.set_toast("cancellation requested"),
+            Err(err) => state.set_toast(format!("cancel failed: {err}")),
+        }
     } else {
         state.should_exit = true;
     }

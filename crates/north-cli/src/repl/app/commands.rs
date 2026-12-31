@@ -8,8 +8,9 @@ use crate::repl::input::toggle_latest_diff;
 use crate::repl::precedence::{EffortSpec, ModelSelector, resolve_selection};
 use crate::repl::state::{
     ActiveExecutionState, ActiveOverlay, CompactionNotice, MessageVisibility, ReplState,
-    TranscriptEntry, TranscriptRole,
+    TranscriptEntry, TranscriptRole, stage_attachment,
 };
+use std::io::Read;
 use std::path::Path;
 
 fn seeded_limit(state: &ReplState) -> Option<u64> {
@@ -33,7 +34,8 @@ pub(super) async fn handle_command(
     match cmd {
         SlashCommand::Help => state.overlay = ActiveOverlay::Help,
         SlashCommand::Exit => state.should_exit = true,
-        SlashCommand::Clear => state.transcript.clear(),
+        SlashCommand::Clear => state.clear_local_viewport(),
+        SlashCommand::Attach(raw_path) => attach_file(state, &raw_path),
         SlashCommand::SessionsModal => {
             if let Some(conn) = client.as_mut()
                 && let Ok(convs) = conn.list_conversations().await
@@ -66,8 +68,12 @@ pub(super) async fn handle_command(
         SlashCommand::ThemeSet(name) => match resolve_theme(&state.config.ui, &name) {
             Ok(_) => {
                 state.config.ui.theme.clone_from(&name);
-                let _ = save_config(config_path, &state.config);
-                state.set_toast(format!("theme switched to {name}"));
+                match save_config(config_path, &state.config) {
+                    Ok(()) => state.set_toast(format!("theme switched to {name}")),
+                    Err(err) => {
+                        state.set_toast(format!("theme set to {name} (save failed: {err})"));
+                    }
+                }
             }
             Err(err) => state.set_toast(err.to_string()),
         },
@@ -76,6 +82,9 @@ pub(super) async fn handle_command(
         }
         SlashCommand::AgentSet(agent) => {
             state.layers.agent_override = Some(agent.clone());
+            if let Some(limit) = seeded_limit(state) {
+                state.budget.seed_limit(limit);
+            }
             state.set_toast(format!("agent set to {agent}"));
         }
         SlashCommand::ModelShow => {
@@ -91,12 +100,15 @@ pub(super) async fn handle_command(
                 .catalog
                 .as_ref()
                 .map_or(&[][..], |c| c.bindings.as_slice());
-            if let Some(sel) = ModelSelector::parse(&raw, bindings) {
-                state.set_toast(format!("model set to {}", sel.display()));
-                state.layers.model_override = Some(sel);
-                if let Some(limit) = seeded_limit(state) {
-                    state.budget.seed_limit(limit);
+            match ModelSelector::parse(&raw, bindings) {
+                Some(sel) => {
+                    state.set_toast(format!("model set to {}", sel.display()));
+                    state.layers.model_override = Some(sel);
+                    if let Some(limit) = seeded_limit(state) {
+                        state.budget.seed_limit(limit);
+                    }
                 }
+                None => state.set_toast(format!("invalid model selector '{raw}'")),
             }
         }
         SlashCommand::EffortShow => {
@@ -122,8 +134,13 @@ pub(super) async fn handle_command(
         }
         SlashCommand::DeliverySet(policy) => {
             state.config.session.delivery = policy;
-            let _ = save_config(config_path, &state.config);
-            state.set_toast(format!("delivery mode set to {}", policy.as_str()));
+            match save_config(config_path, &state.config) {
+                Ok(()) => state.set_toast(format!("delivery mode set to {}", policy.as_str())),
+                Err(err) => state.set_toast(format!(
+                    "delivery mode set to {} (save failed: {err})",
+                    policy.as_str()
+                )),
+            }
         }
         SlashCommand::SessionShow => {
             if let Some(conn) = client.as_mut()
@@ -155,15 +172,19 @@ async fn run_compact(client: &mut Option<ReplClient>, state: &mut ReplState) {
     match conn.compact_conversation(&conv_id).await {
         Ok(res) => {
             let notice = match res.status.as_str() {
-                "applied" => CompactionNotice::Applied {
-                    detail: res.status.clone(),
-                },
+                "applied" => {
+                    state.conversation.compactions_applied =
+                        state.conversation.compactions_applied.saturating_add(1);
+                    CompactionNotice::Applied {
+                        detail: res.status.clone(),
+                    }
+                }
                 _ => CompactionNotice::Prepared {
                     detail: res.status.clone(),
                 },
             };
             state.conversation.last_compaction = Some(notice);
-            state.push_entry(TranscriptEntry {
+            state.push_local_notice(TranscriptEntry {
                 id: format!("compact-{}", state.transcript.len()),
                 role: TranscriptRole::System,
                 visibility: MessageVisibility::UserVisible,
@@ -171,6 +192,50 @@ async fn run_compact(client: &mut Option<ReplClient>, state: &mut ReplState) {
                 reasoning: Vec::new(),
                 tool_call_ids: Vec::new(),
             });
+        }
+        Err(err) => state.set_toast(err.to_string()),
+    }
+}
+
+fn attach_file(state: &mut ReplState, raw_path: &str) {
+    let path = Path::new(raw_path);
+    let meta = match std::fs::metadata(path) {
+        Ok(m) if m.is_file() => m,
+        Ok(_) => {
+            state.set_toast(format!("not a regular file: {raw_path}"));
+            return;
+        }
+        Err(err) => {
+            state.set_toast(format!("cannot read {raw_path}: {err}"));
+            return;
+        }
+    };
+    let mut header = [0u8; 16];
+    let n = match std::fs::File::open(path).and_then(|mut f| f.read(&mut header)) {
+        Ok(n) => n,
+        Err(err) => {
+            state.set_toast(format!("cannot open {raw_path}: {err}"));
+            return;
+        }
+    };
+    let active_binding = state
+        .catalog
+        .as_ref()
+        .and_then(|c| resolve_selection(&state.layers, c).ok())
+        .map(|eff| eff.binding);
+    let header_slice = header.get(..n).unwrap_or(&[]);
+    match stage_attachment(
+        path,
+        header_slice,
+        meta.len(),
+        state.attachments.len(),
+        active_binding.as_ref(),
+    ) {
+        Ok(item) => {
+            let mime = item.mime;
+            let bytes = item.bytes;
+            state.attachments.push(item);
+            state.set_toast(format!("staged {raw_path} ({mime}, {bytes} B)"));
         }
         Err(err) => state.set_toast(err.to_string()),
     }

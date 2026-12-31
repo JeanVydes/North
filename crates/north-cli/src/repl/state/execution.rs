@@ -41,7 +41,7 @@ impl ExecutionPhaseView {
             "thinking" | "reasoning" => Self::Thinking,
             "inferring" | "streaming" | "generating" => Self::Inferring,
             "executing-tools" | "executing_tools" | "tools" | "tool" => Self::ExecutingTools,
-            "retrying" => Self::Retrying,
+            "retrying" | "retry-waiting" | "retry_waiting" => Self::Retrying,
             "cancelling" | "canceling" => Self::Cancelling,
             _ => Self::Preparing,
         }
@@ -55,6 +55,8 @@ pub struct ReasoningBlock {
     pub index: u32,
     /// Exposed summary text (redacted chunks never enter this buffer).
     pub text: String,
+    /// `true` when the provider emitted a summary rather than full reasoning text.
+    pub is_summary: bool,
     /// Collapsed by default; toggled via keyboard (`Ctrl+R` / click).
     pub expanded: bool,
 }
@@ -87,6 +89,8 @@ pub struct ActiveExecutionState {
     pub cursor: Option<u64>,
     /// Most recent transient retry reason observed during this execution.
     pub last_retry_reason: Option<String>,
+    /// Consecutive transient observation failures for this execution slot.
+    pub observe_errors: u8,
     /// Monotonic start instant used for live elapsed timers.
     pub started_at: Instant,
 }
@@ -123,6 +127,7 @@ impl ActiveExecutionState {
             steps: Vec::new(),
             cursor: None,
             last_retry_reason: None,
+            observe_errors: 0,
             started_at: Instant::now(),
         }
     }
@@ -171,6 +176,7 @@ impl ActiveExecutionState {
             self.reasoning.push(ReasoningBlock {
                 index,
                 text: delta.to_owned(),
+                is_summary: false,
                 expanded: default_expanded,
             });
         }

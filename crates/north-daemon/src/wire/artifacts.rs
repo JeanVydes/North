@@ -1,6 +1,8 @@
 //! Bounded, principal- and session-scoped RAEP `ContentTransfer` service.
 
 mod blob;
+#[cfg(test)]
+mod tests;
 mod transfer;
 
 use north_domain::{ArtifactId, TRANSFER_RESOURCE_PREFIX};
@@ -44,8 +46,8 @@ pub(super) struct StagingUpload {
 }
 
 pub(super) struct StoredBlob {
-    pub(super) principal: Principal,
-    pub(super) sessions: BTreeSet<SessionId>,
+    pub(super) owners: BTreeMap<Principal, BTreeSet<SessionId>>,
+    pub(super) host_pinned: bool,
     pub(super) bytes: Vec<u8>,
 }
 
@@ -98,7 +100,9 @@ impl ArtifactStore {
         }
         if let Ok(artifact) = ArtifactId::from_resource_id(resource) {
             return tables.blobs.get(&artifact.blob_id()).is_some_and(|blob| {
-                &blob.principal == principal && blob.sessions.contains(session)
+                blob.owners
+                    .get(principal)
+                    .is_some_and(|sessions| sessions.contains(session))
             });
         }
         false

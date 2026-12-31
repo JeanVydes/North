@@ -22,6 +22,9 @@ pub struct ObservePageWire {
     /// Next cursor for subsequent observation pages.
     #[serde(default)]
     pub next_cursor: Option<u64>,
+    /// `true` when older observation events rolled off before `after`.
+    #[serde(default)]
+    pub gap: bool,
     /// Sequenced observation events.
     #[serde(default)]
     pub events: Vec<ObservedEventWire>,

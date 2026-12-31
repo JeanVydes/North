@@ -16,12 +16,22 @@ use crate::repl::state::{
 )]
 pub fn apply_observe_page(state: &mut ReplState, page: ObservePageWire) -> bool {
     let mut terminal_reason = page.termination;
-    let mut should_sync = false;
+    let mut saw_terminal_event = false;
+    let page_was_empty = page.events.is_empty();
+    let mut should_sync = page.gap;
     {
         if state.execution.is_none() {
             state.execution = Some(ActiveExecutionState::new(page.execution.clone()));
         }
         for entry in page.events {
+            if state
+                .execution
+                .as_ref()
+                .and_then(|e| e.cursor)
+                .is_some_and(|c| entry.cursor <= c)
+            {
+                continue;
+            }
             if let Some(exec) = state.execution.as_mut() {
                 exec.cursor = Some(entry.cursor);
             }
@@ -110,6 +120,8 @@ pub fn apply_observe_page(state: &mut ReplState, page: ObservePageWire) -> bool 
                     };
                     state.conversation.last_compaction =
                         Some(CompactionNotice::ContextCompacted { detail });
+                    state.conversation.compactions_applied =
+                        state.conversation.compactions_applied.saturating_add(1);
                 }
                 LoopEventWire::RetryScheduled {
                     retry_attempt,
@@ -132,6 +144,7 @@ pub fn apply_observe_page(state: &mut ReplState, page: ObservePageWire) -> bool 
                 }
                 LoopEventWire::Terminal { outcome } => {
                     terminal_reason = Some(outcome.termination);
+                    saw_terminal_event = true;
                     should_sync = true;
                 }
                 LoopEventWire::Other => {}
@@ -143,7 +156,9 @@ pub fn apply_observe_page(state: &mut ReplState, page: ObservePageWire) -> bool 
             exec.cursor = Some(next);
         }
     }
-    if let Some(reason) = terminal_reason
+    let finalize = saw_terminal_event || (terminal_reason.is_some() && page_was_empty);
+    if finalize
+        && let Some(reason) = terminal_reason
         && let Some(finished) = state.execution.take()
     {
         should_sync = true;
@@ -157,7 +172,7 @@ pub fn apply_observe_page(state: &mut ReplState, page: ObservePageWire) -> bool 
                 _ => format!("execution ended: {reason}"),
             };
             state.set_toast(msg.clone());
-            state.push_entry(TranscriptEntry {
+            state.push_local_notice(TranscriptEntry {
                 id: format!("term-{}", state.transcript.len()),
                 role: TranscriptRole::System,
                 visibility: MessageVisibility::UserVisible,

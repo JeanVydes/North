@@ -33,6 +33,8 @@ pub enum SlashCommand {
     DeliverySet(crate::repl::config::StreamingDeliveryPolicy),
     /// Invoke `north.compaction.compact@0.1.0`.
     Compact,
+    /// Stage a multimodal attachment for the next prompt.
+    Attach(String),
     /// Toggle or close the diff overlay.
     Diff {
         /// Whether to close instead of toggle/open.
@@ -164,6 +166,15 @@ pub fn parse_slash_command(input: &str) -> Result<Option<SlashCommand>, CommandP
             }
         }
         "/compact" => no_args(&lower, rest, SlashCommand::Compact)?,
+        "/attach" => {
+            if rest.is_empty() {
+                return Err(CommandParseError::InvalidArgs {
+                    command: lower,
+                    reason: "expected a file path",
+                });
+            }
+            SlashCommand::Attach(rest.to_owned())
+        }
         "/diff" => match rest {
             "" | "latest" => SlashCommand::Diff { close: false },
             "close" => SlashCommand::Diff { close: true },

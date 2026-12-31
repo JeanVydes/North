@@ -131,7 +131,7 @@ pub(super) fn render_transcript(
         .filter(|job| {
             let live = matches!(
                 job.status.to_ascii_lowercase().as_str(),
-                "running" | "started" | "detaching"
+                "running_attached" | "running_detached" | "running" | "started" | "detaching"
             );
             let owned = job
                 .call_id

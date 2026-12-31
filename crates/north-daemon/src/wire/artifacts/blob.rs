@@ -6,7 +6,7 @@ use norte::{BlobId, BlobStore, MediaKind, MediaPart, MediaSource, MimeType, Part
 use north_domain::ArtifactId;
 use raep_ports::RuntimeError;
 use raep_types::{Principal, ResourceId};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 impl ArtifactStore {
     /// Resolves a finalized `north.artifact` blob into a verified [`Part::Media`]
@@ -26,7 +26,7 @@ impl ArtifactStore {
             let blob = tables
                 .blobs
                 .get(&artifact.blob_id())
-                .filter(|blob| &blob.principal == principal)
+                .filter(|blob| blob.owners.contains_key(principal))
                 .ok_or(RuntimeError::NotFound)?;
             blob.bytes.clone()
         };
@@ -69,7 +69,10 @@ impl ArtifactStore {
                         .blobs
                         .get(&blob_id)
                         .filter(|entry| {
-                            &entry.principal == principal && entry.sessions.contains(session)
+                            entry
+                                .owners
+                                .get(principal)
+                                .is_some_and(|sessions| sessions.contains(session))
                         })
                         .ok_or(RuntimeError::NotFound)?;
                     blob.bytes.clone()
@@ -98,12 +101,15 @@ impl ArtifactStore {
             !remove
         });
         tables.blobs.retain(|_, blob| {
-            if &blob.principal == principal {
-                blob.sessions.remove(session);
-                if blob.sessions.is_empty() {
-                    reclaimed = reclaimed.saturating_add(blob.bytes.len());
-                    return false;
+            if let Some(sessions) = blob.owners.get_mut(principal) {
+                sessions.remove(session);
+                if sessions.is_empty() {
+                    blob.owners.remove(principal);
                 }
+            }
+            if !blob.host_pinned && blob.owners.is_empty() {
+                reclaimed = reclaimed.saturating_add(blob.bytes.len());
+                return false;
             }
             true
         });
@@ -122,7 +128,8 @@ impl BlobStore for ArtifactStore {
         }
         let id = BlobId::of(bytes);
         let mut tables = self.guard();
-        if tables.blobs.contains_key(&id) {
+        if let Some(existing) = tables.blobs.get_mut(&id) {
+            existing.host_pinned = true;
             return Ok(id);
         }
         if tables.blobs.len() >= self.limits.blobs {
@@ -139,16 +146,11 @@ impl BlobStore for ArtifactStore {
                 what: "artifact storage bytes".to_owned(),
                 limit: self.limits.total_bytes,
             })?;
-        let principal = Principal {
-            subject: raep_types::SubjectId::new("host")
-                .map_err(|_| norte::Error::InvalidInput("invalid host principal".to_owned()))?,
-            tenant: None,
-        };
         tables.blobs.insert(
             id,
             StoredBlob {
-                principal,
-                sessions: BTreeSet::new(),
+                owners: BTreeMap::new(),
+                host_pinned: true,
                 bytes: bytes.to_vec(),
             },
         );

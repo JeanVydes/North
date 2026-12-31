@@ -83,7 +83,10 @@ pub fn suggest_arguments_with_conversations(
         "/agent" => catalog.map_or_else(Vec::new, |snap| {
             snap.agents
                 .iter()
-                .filter(|a| a.id.to_ascii_lowercase().starts_with(&needle))
+                .filter(|a| {
+                    snap.session_policy.allows(&a.id)
+                        && a.id.to_ascii_lowercase().starts_with(&needle)
+                })
                 .map(|a| Suggestion {
                     value: format!("/agent {}", a.id),
                     detail: a.name.clone(),

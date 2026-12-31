@@ -86,6 +86,10 @@ pub struct ReplState {
     pub conversation: ConversationState,
     /// Ordered visible transcript entries.
     pub transcript: Vec<TranscriptEntry>,
+    /// Client-local `System` notices `(server_entry_count, entry)` preserved across sync.
+    pub local_notices: Vec<(usize, TranscriptEntry)>,
+    /// Number of server entries suppressed locally by `/clear`.
+    pub cleared_server_entries: usize,
     /// Active streaming execution state, when running.
     pub execution: Option<ActiveExecutionState>,
     /// Correlated tool cards indexed by `CallId`.
@@ -181,6 +185,8 @@ impl ReplState {
             catalog: None,
             conversation: ConversationState::default(),
             transcript: Vec::new(),
+            local_notices: Vec::new(),
+            cleared_server_entries: 0,
             execution: None,
             tools: BTreeMap::new(),
             tool_order: Vec::new(),
@@ -247,5 +253,31 @@ impl ReplState {
             }
             MessageVisibility::Internal => {}
         }
+    }
+
+    /// Appends a client-local `System` notice that survives `sync_conversation`.
+    pub fn push_local_notice(&mut self, entry: TranscriptEntry) {
+        let visible_server_count = self
+            .transcript
+            .iter()
+            .filter(|e| e.role != TranscriptRole::System)
+            .count()
+            .saturating_add(self.cleared_server_entries);
+        self.local_notices
+            .push((visible_server_count, entry.clone()));
+        self.push_entry(entry);
+    }
+
+    /// Clears the local viewport while recording how many server entries to hide
+    /// across subsequent `sync_conversation` refreshes.
+    pub fn clear_local_viewport(&mut self) {
+        let server_entries = self
+            .transcript
+            .iter()
+            .filter(|e| e.role != TranscriptRole::System)
+            .count();
+        self.cleared_server_entries = self.cleared_server_entries.saturating_add(server_entries);
+        self.local_notices.clear();
+        self.transcript.clear();
     }
 }

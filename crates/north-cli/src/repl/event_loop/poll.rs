@@ -1,7 +1,8 @@
 //! Concurrent multi-tab execution observation and idle detached-job polling.
 
 use crate::repl::client::{ReplClient, ReplClientError, apply_observe_page};
-use crate::repl::state::{ActiveExecutionState, ReplState};
+use crate::repl::state::{ActiveExecutionState, BackgroundJobView, ReplState};
+use std::collections::BTreeSet;
 
 const MAX_OBSERVE_ERRORS: u8 = 5;
 
@@ -12,10 +13,9 @@ const MAX_OBSERVE_ERRORS: u8 = 5;
 pub(super) async fn poll_all_executions(
     client: &mut Option<ReplClient>,
     state: &mut ReplState,
-    observe_errors: &mut u8,
 ) -> bool {
     let mut dirty = false;
-    if state.execution.is_some() && poll_active_slot(client, state, observe_errors, false).await {
+    if state.execution.is_some() && poll_active_slot(client, state, false).await {
         dirty = true;
     }
 
@@ -31,8 +31,7 @@ pub(super) async fn poll_all_executions(
     let saved = state.active_tab;
     for idx in bg_indices {
         state.swap_active_with_tab(idx);
-        let mut bg_errors: u8 = 0;
-        let updated = poll_active_slot(client, state, &mut bg_errors, true).await;
+        let updated = poll_active_slot(client, state, true).await;
         state.swap_active_with_tab(saved);
         if updated {
             state.mark_tab_unread(idx);
@@ -45,7 +44,6 @@ pub(super) async fn poll_all_executions(
 async fn poll_active_slot(
     client: &mut Option<ReplClient>,
     state: &mut ReplState,
-    observe_errors: &mut u8,
     background: bool,
 ) -> bool {
     let (Some(conn), Some(exec)) = (client.as_mut(), state.execution.as_ref()) else {
@@ -55,8 +53,10 @@ async fn poll_active_slot(
     let after = exec.cursor;
     match conn.observe_execution(&exec_id, after, 128).await {
         Ok(page) => {
-            *observe_errors = 0;
-            if !page.events.is_empty() || page.termination.is_some() {
+            if let Some(slot) = state.execution.as_mut() {
+                slot.observe_errors = 0;
+            }
+            if !page.events.is_empty() || page.termination.is_some() || page.gap {
                 let should_sync = apply_observe_page(state, page);
                 if should_sync && let Some(conv_id) = state.conversation.conversation_id.clone() {
                     let replace = state.execution.is_none();
@@ -81,21 +81,47 @@ async fn poll_active_slot(
             if !background {
                 state.set_toast(format!("observe denied: {msg}"));
             }
-            *observe_errors = 0;
             true
         }
         Err(err) => {
-            *observe_errors = observe_errors.saturating_add(1);
-            if *observe_errors >= MAX_OBSERVE_ERRORS {
+            let expired = if let Some(slot) = state.execution.as_mut() {
+                slot.observe_errors = slot.observe_errors.saturating_add(1);
+                slot.observe_errors >= MAX_OBSERVE_ERRORS
+            } else {
+                false
+            };
+            if expired {
                 state.execution = None;
                 if !background {
                     state.set_toast(format!("stream lost: {err}"));
                 }
-                *observe_errors = 0;
+                return true;
             }
-            true
+            false
         }
     }
+}
+
+fn changed_job_call_ids(
+    prev: &[BackgroundJobView],
+    next: &[BackgroundJobView],
+) -> BTreeSet<String> {
+    let mut changed = BTreeSet::new();
+    for job in prev {
+        if !next.contains(job)
+            && let Some(cid) = &job.call_id
+        {
+            changed.insert(cid.clone());
+        }
+    }
+    for job in next {
+        if !prev.contains(job)
+            && let Some(cid) = &job.call_id
+        {
+            changed.insert(cid.clone());
+        }
+    }
+    changed
 }
 
 /// Polls read-only host state while idle across open tabs so detached shell jobs
@@ -121,9 +147,33 @@ pub(super) async fn poll_idle_background(
         } else if let Ok(jobs) = conn.list_shell_jobs(16).await
             && jobs != state.shell_jobs
         {
+            let changed_calls = changed_job_call_ids(&state.shell_jobs, &jobs);
             state.shell_jobs = jobs;
             let _ = conn.sync_conversation(state, &conv_id, true).await;
             changed = true;
+            if !changed_calls.is_empty() {
+                let saved = state.active_tab;
+                let bg_targets: Vec<(usize, String)> = state
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|&(idx, tab)| {
+                        idx != saved && changed_calls.iter().any(|cid| tab.tools.contains_key(cid))
+                    })
+                    .map(|(idx, tab)| (idx, tab.conversation_id.clone()))
+                    .collect();
+                for (idx, bg_conv) in bg_targets {
+                    state.swap_active_with_tab(idx);
+                    let synced = matches!(
+                        conn.sync_conversation(state, &bg_conv, true).await,
+                        Ok(true)
+                    );
+                    state.swap_active_with_tab(saved);
+                    if synced {
+                        state.mark_tab_unread(idx);
+                    }
+                }
+            }
         } else if sync_history
             && matches!(
                 conn.sync_conversation(state, &conv_id, true).await,

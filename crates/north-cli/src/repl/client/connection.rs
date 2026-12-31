@@ -119,6 +119,9 @@ impl ReplClient {
     }
 
     /// Invokes a synchronous session-scoped operation and decodes its returned DTO.
+    ///
+    /// If local confirmation backpressure blocks the call, drains already-buffered
+    /// early deliveries (confirming and acknowledging them) and retries once.
     pub(super) async fn invoke_sync<I: Serialize, O: DeserializeOwned>(
         &mut self,
         name: &'static str,
@@ -131,16 +134,69 @@ impl ReplClient {
             version: ContractVersion::new(version)
                 .map_err(|_| ReplClientError::InvalidId(version.to_owned()))?,
         };
-        let req = north_client::TypedInvocation {
-            invocation: InvocationId::generate(),
-            contract,
-            resource: ResourceRef::Session(self.session.clone()),
-            input,
+        let invocation = InvocationId::generate();
+        let resource = ResourceRef::Session(self.session.clone());
+        let outcome = match self
+            .inner
+            .invoke_typed::<&I, O>(north_client::TypedInvocation {
+                invocation: invocation.clone(),
+                contract: contract.clone(),
+                resource: resource.clone(),
+                input: &input,
+            })
+            .await
+        {
+            Ok(out) => out,
+            Err(err) if err.is_confirmation_backpressure() => {
+                if !self.drain_early_deliveries(None).await {
+                    return Err(err.into());
+                }
+                self.inner
+                    .invoke_typed::<&I, O>(north_client::TypedInvocation {
+                        invocation,
+                        contract,
+                        resource,
+                        input: &input,
+                    })
+                    .await?
+            }
+            Err(err) => return Err(err.into()),
         };
-        match self.inner.invoke_typed::<I, O>(req).await? {
+        match outcome {
             InvocationOutcome::Returned(out) => Ok(out),
             InvocationOutcome::Started(_) => Err(ReplClientError::UnexpectedAsync(name)),
         }
+    }
+
+    /// Drains already-buffered early RAEP deliveries (never touches idle transport I/O),
+    /// confirms each in order, and sends one batched acknowledgement when non-empty.
+    pub async fn drain_buffered_events(&mut self, state: &mut ReplState) -> bool {
+        self.drain_early_deliveries(Some(state)).await
+    }
+
+    async fn drain_early_deliveries(&mut self, mut state: Option<&mut ReplState>) -> bool {
+        let mut drained = false;
+        while let Some(delivery) = self.inner.next_early_delivery() {
+            if matches!(delivery.envelope.message, north_domain::Event::Withheld(_))
+                && let Some(st) = state.as_deref_mut()
+            {
+                st.activity_line = Some("server event withheld".to_owned());
+            }
+            if let Err(err) = self.inner.confirm(delivery.confirm) {
+                if let Some(st) = state.as_deref_mut() {
+                    st.set_toast(format!("event confirm failed: {err}"));
+                }
+                break;
+            }
+            drained = true;
+        }
+        if drained
+            && let Err(err) = self.inner.acknowledge().await
+            && let Some(st) = state
+        {
+            st.set_toast(format!("event acknowledge failed: {err}"));
+        }
+        drained
     }
 
     /// Drains one pending RAEP delivery enforcing apply -> `confirm` -> `acknowledge`.
@@ -169,7 +225,7 @@ impl ReplClient {
                 | DeliveryRecovery::ReplayExpired { .. }
                 | DeliveryRecovery::Interrupted,
             ) => {
-                state.toast = Some("event stream recovery required; refresh state".to_owned());
+                state.set_toast("event stream recovery required; refresh state");
                 Ok(true)
             }
             DeliveryItem::Response { .. } | DeliveryItem::Control(_) => Ok(false),

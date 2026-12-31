@@ -3,6 +3,7 @@
 mod commands;
 mod session_switch;
 
+use session_switch::hydrate_session;
 pub(super) use session_switch::{open_conversation_by_id, open_new_tab};
 
 use super::ReplLaunchArgs;
@@ -45,7 +46,7 @@ pub fn bootstrap_state(args: &ReplLaunchArgs) -> Result<(ReplState, PathBuf), Re
     let loaded = load_config(&config_path)?;
     let mut state = ReplState::new(loaded.config);
     if !loaded.warnings.is_empty() {
-        state.toast = Some(format!(
+        state.set_toast(format!(
             "ignored unknown repl.toml keys: {}",
             loaded.warnings.join(", ")
         ));
@@ -61,10 +62,16 @@ pub fn bootstrap_state(args: &ReplLaunchArgs) -> Result<(ReplState, PathBuf), Re
         state.layers.agent_override = Some(agent.clone());
     }
     if let Some(model) = &args.model {
-        state.layers.model_override = ModelSelector::parse(model, &[]);
+        match ModelSelector::parse(model, &[]) {
+            Some(sel) => state.layers.model_override = Some(sel),
+            None => state.set_toast(format!("invalid --model '{model}'")),
+        }
     }
     if let Some(effort) = &args.effort {
-        state.layers.effort_override = EffortSpec::parse(effort);
+        match EffortSpec::parse(effort) {
+            Some(spec) => state.layers.effort_override = Some(spec),
+            None => state.set_toast(format!("invalid --effort '{effort}'")),
+        }
     }
     state.conversation.endpoint = args
         .endpoint
@@ -122,7 +129,7 @@ pub async fn connect_initial(state: &mut ReplState, args: &ReplLaunchArgs) -> Op
         .or_else(|| state.config.server.url.clone());
     let Some(url) = url else {
         state.conversation.status = SessionStatus::Disconnected;
-        state.toast = Some("no server URL configured (--endpoint or repl.toml)".to_owned());
+        state.set_toast("no server URL configured (--endpoint or repl.toml)");
         return None;
     };
     let bearer = match resolve_bearer(args, &state.config.server) {
@@ -149,7 +156,7 @@ pub async fn connect_initial(state: &mut ReplState, args: &ReplLaunchArgs) -> Op
         }
         Err(err) => {
             state.conversation.status = SessionStatus::Error(err.to_string());
-            state.toast = Some(err.to_string());
+            state.set_toast(err.to_string());
             return None;
         }
     };
@@ -164,65 +171,6 @@ pub async fn connect_initial(state: &mut ReplState, args: &ReplLaunchArgs) -> Op
     Some(client)
 }
 
-async fn hydrate_session(
-    client: &mut ReplClient,
-    state: &mut ReplState,
-    explicit_conv: Option<&str>,
-) {
-    match client.fetch_catalog().await {
-        Ok(catalog) => {
-            if let Ok(eff) = resolve_selection(&state.layers, &catalog)
-                && let Some(limit) = eff.binding.max_context
-            {
-                state.budget.seed_limit(limit);
-            }
-            state.catalog = Some(catalog);
-        }
-        Err(err) => state.toast = Some(format!("catalog error: {err}")),
-    }
-    if let Ok(convs) = client.list_conversations().await {
-        state.known_conversations = convs;
-    }
-    let conv_id = explicit_conv
-        .map(ToOwned::to_owned)
-        .or_else(|| state.config.session.default_conversation.clone());
-    match conv_id {
-        Some(id) => {
-            let _ = client.sync_conversation(state, &id, true).await;
-            let title = state
-                .known_conversations
-                .iter()
-                .find(|c| c.id == id)
-                .map_or_else(|| "repl".to_owned(), |c| c.name.clone());
-            state.register_initial_tab(id.clone(), title);
-            if let Ok(Some(exec_id)) = client.active_execution(&id).await {
-                state.execution = Some(super::state::ActiveExecutionState::new(exec_id));
-            }
-            state.conversation.conversation_id = Some(id);
-        }
-        None => match client.create_conversation("repl").await {
-            Ok(id) => {
-                state.register_initial_tab(id.clone(), "repl".to_owned());
-                state.known_conversations.insert(
-                    0,
-                    super::state::ConversationSummary {
-                        id: id.clone(),
-                        name: "repl".to_owned(),
-                    },
-                );
-                state.conversation.conversation_id = Some(id);
-            }
-            Err(err) => state.toast = Some(format!("conversation error: {err}")),
-        },
-    }
-    if let Ok(count) = client.compaction_status().await {
-        state.conversation.compactions_applied = count;
-    }
-    if let Ok(jobs) = client.list_shell_jobs(16).await {
-        state.shell_jobs = jobs;
-    }
-}
-
 /// Processes one submitted composer line (slash command or user prompt).
 pub async fn handle_submit(
     client: &mut Option<ReplClient>,
@@ -233,7 +181,7 @@ pub async fn handle_submit(
     let parsed = match parse_slash_command(raw) {
         Ok(cmd) => cmd,
         Err(err) => {
-            state.toast = Some(err.to_string());
+            state.set_toast(err.to_string());
             return;
         }
     };
@@ -246,15 +194,15 @@ pub async fn handle_submit(
 
 async fn submit_user_prompt(client: &mut Option<ReplClient>, state: &mut ReplState, text: &str) {
     let Some(conn) = client.as_mut() else {
-        state.toast = Some("not connected to a North daemon".to_owned());
+        state.set_toast("not connected to a North daemon");
         return;
     };
     let Some(conv_id) = state.conversation.conversation_id.clone() else {
-        state.toast = Some("no active conversation".to_owned());
+        state.set_toast("no active conversation");
         return;
     };
     let Some(catalog) = state.catalog.as_ref() else {
-        state.toast = Some("server catalog unavailable".to_owned());
+        state.set_toast("server catalog unavailable");
         return;
     };
     let selection = match resolve_selection(&state.layers, catalog) {
@@ -272,18 +220,18 @@ async fn submit_user_prompt(client: &mut Option<ReplClient>, state: &mut ReplSta
         match conn.upload_staged_attachment(att).await {
             Ok(hex) => uploaded.push((att.kind, att.mime, hex)),
             Err(err) => {
-                state.toast = Some(format!("upload failed: {err}"));
+                state.set_toast(format!("upload failed: {err}"));
                 return;
             }
         }
     }
-    state.attachments.clear();
     let delivery = state.config.session.delivery;
     match conn
         .submit_prompt(&conv_id, &selection, text, &uploaded, delivery)
         .await
     {
         Ok(receipt) => {
+            state.attachments.clear();
             state.push_entry(TranscriptEntry {
                 id: format!("user-{}", state.transcript.len()),
                 role: TranscriptRole::User,

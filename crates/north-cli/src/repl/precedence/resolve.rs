@@ -105,13 +105,7 @@ pub fn resolve_selection(
 }
 
 fn check_policy(policy: &SessionAgentPolicyView, agent: &str) -> Result<(), PrecedenceError> {
-    let allowed = match policy {
-        SessionAgentPolicyView::Fixed(fixed) => fixed == agent,
-        SessionAgentPolicyView::WorkspaceAllowList(list) => list.contains(agent),
-        SessionAgentPolicyView::WorkspaceAllAuthorized => true,
-        SessionAgentPolicyView::None => false,
-    };
-    if allowed {
+    if policy.allows(agent) {
         Ok(())
     } else {
         Err(PrecedenceError::AgentDisallowed {

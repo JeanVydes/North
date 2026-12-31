@@ -163,7 +163,7 @@ fn select_command_item(state: &mut ReplState, value: &str, submit_no_arg: bool) 
     );
     let needs_arg = matches!(
         value,
-        "/agent" | "/model" | "/effort" | "/delivery" | "/theme" | "/session"
+        "/agent" | "/model" | "/effort" | "/delivery" | "/theme" | "/session" | "/attach"
     );
     if no_arg && submit_no_arg {
         state.composer_clear();

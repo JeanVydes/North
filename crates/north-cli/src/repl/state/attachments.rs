@@ -6,8 +6,8 @@ use thiserror::Error;
 
 /// Maximum staged attachments allowed per message.
 pub const MAX_ATTACHMENTS: usize = 8;
-/// Maximum single attachment size (20 MiB).
-pub const MAX_ATTACHMENT_BYTES: u64 = 20 * 1024 * 1024;
+/// Maximum single attachment size (16 MiB, aligned with daemon `DEFAULT_MAX_ARTIFACT_BYTES`).
+pub const MAX_ATTACHMENT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Lifecycle state of one staged attachment.
 #[derive(Clone, Debug, PartialEq, Eq)]

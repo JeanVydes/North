@@ -16,6 +16,19 @@ pub enum SessionAgentPolicyView {
     None,
 }
 
+impl SessionAgentPolicyView {
+    /// Returns whether `agent` is allowed under this session policy.
+    #[must_use]
+    pub fn allows(&self, agent: &str) -> bool {
+        match self {
+            Self::Fixed(fixed) => fixed == agent,
+            Self::WorkspaceAllowList(list) => list.contains(agent),
+            Self::WorkspaceAllAuthorized => true,
+            Self::None => false,
+        }
+    }
+}
+
 /// Model selector keeping provider and model identities strictly independent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelSelector {
@@ -100,11 +113,14 @@ impl EffortSpec {
     /// Parses a user-supplied reasoning effort expression.
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
-        let lower = raw.trim().to_ascii_lowercase();
-        match lower.as_str() {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        let lower = trimmed.strip_prefix("effort:").unwrap_or(&trimmed);
+        match lower {
             "auto" => Some(Self::Auto),
             "off" | "none" | "disabled" => Some(Self::Off),
-            "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => Some(Self::Effort(lower)),
+            "minimal" | "low" | "medium" | "high" | "xhigh" | "max" => {
+                Some(Self::Effort(lower.to_owned()))
+            }
             other => {
                 let num = other.strip_prefix("budget:")?;
                 let tokens = num.parse::<u32>().ok()?;

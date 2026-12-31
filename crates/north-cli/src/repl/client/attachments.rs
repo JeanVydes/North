@@ -12,6 +12,9 @@ impl ReplClient {
         &mut self,
         item: &mut AttachmentItem,
     ) -> Result<String, ReplClientError> {
+        if let AttachmentStage::Uploaded { blob_id } = &item.stage {
+            return Ok(blob_id.clone());
+        }
         let bytes = std::fs::read(&item.path)?;
         let total = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         item.stage = AttachmentStage::Uploading {

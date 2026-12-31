@@ -141,7 +141,7 @@ pub(super) fn render_welcome(
             inner,
             cy,
             &Line::from(Span::styled(
-                "Type a prompt, / for commands, or @ to attach a workspace file",
+                "Type a prompt, / for commands, @ to mention a file, or /attach <path>",
                 Style::default().fg(theme.muted).bg(theme.secondary),
             )),
         );

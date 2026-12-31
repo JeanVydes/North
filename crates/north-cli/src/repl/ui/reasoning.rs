@@ -51,13 +51,23 @@ pub(super) fn render_reasoning_lines(
             )
         }
     } else if block.expanded {
+        let kind = if block.is_summary {
+            "Thought summary"
+        } else {
+            "Thought"
+        };
         format!(
-            " {arrow} Thought · {} chars · ^R/click hide ",
+            " {arrow} {kind} · {} chars · ^R/click hide ",
             block.text.len()
         )
     } else {
+        let kind = if block.is_summary {
+            "Thought summary"
+        } else {
+            "Thought"
+        };
         format!(
-            " {arrow} Thought · {} chars · ^R/click expand ",
+            " {arrow} {kind} · {} chars · ^R/click expand ",
             block.text.len()
         )
     };

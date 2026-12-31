@@ -1,9 +1,10 @@
 //! Per-tab conversation state and persisted conversation summaries.
 
 use super::{
-    ActiveExecutionState, CompactionNotice, ContextBudgetState, ToolCardState, TranscriptEntry,
-    TranscriptRole,
+    ActiveExecutionState, AttachmentItem, CompactionNotice, ContextBudgetState, ToolCardState,
+    TranscriptEntry, TranscriptRole,
 };
+use crate::repl::precedence::{EffortSpec, ModelSelector};
 use std::collections::BTreeMap;
 
 /// Lightweight persisted conversation entry returned by `north.conversations.list@0.2.0`.
@@ -32,6 +33,18 @@ pub struct ConversationTab {
     pub tool_order: Vec<String>,
     /// Context token budget for this tab.
     pub budget: ContextBudgetState,
+    /// Staged multimodal attachments awaiting send for this tab.
+    pub attachments: Vec<AttachmentItem>,
+    /// Client-local `System` notices `(server_entry_count, entry)` preserved across sync.
+    pub local_notices: Vec<(usize, TranscriptEntry)>,
+    /// Server entry count hidden locally after `/clear`.
+    pub cleared_server_entries: usize,
+    /// Per-tab agent override.
+    pub agent_override: Option<String>,
+    /// Per-tab model override.
+    pub model_override: Option<ModelSelector>,
+    /// Per-tab reasoning effort override.
+    pub effort_override: Option<EffortSpec>,
     /// Independent composer draft text preserved across tab switches.
     pub composer: String,
     /// Independent composer cursor byte offset preserved across tab switches.
@@ -64,6 +77,12 @@ impl ConversationTab {
             tools: BTreeMap::new(),
             tool_order: Vec::new(),
             budget,
+            attachments: Vec::new(),
+            local_notices: Vec::new(),
+            cleared_server_entries: 0,
+            agent_override: None,
+            model_override: None,
+            effort_override: None,
             composer: String::new(),
             composer_cursor: 0,
             scroll_from_bottom: 0,
@@ -77,11 +96,16 @@ impl ConversationTab {
     /// Compact human-friendly label displayed on the tab strip.
     #[must_use]
     pub fn display_title(&self) -> String {
+        self.display_title_with(&self.transcript)
+    }
+
+    /// Compact human-friendly label reading the active transcript when focused.
+    #[must_use]
+    pub fn display_title_with(&self, transcript: &[TranscriptEntry]) -> String {
         if !self.title.is_empty() && !self.title.eq_ignore_ascii_case("repl") {
             return truncate_chars(&self.title, 18);
         }
-        if let Some(first_user) = self
-            .transcript
+        if let Some(first_user) = transcript
             .iter()
             .find(|e| e.role == TranscriptRole::User && !e.text.trim().is_empty())
         {

@@ -8,10 +8,10 @@ use north_domain::{
 use north_operation_api::{InvocationContext, ResourceRef};
 use raep_ports::{ContentTransfer, RuntimeError, RuntimeFuture};
 use raep_types::{InvocationId, Principal, ResourceId, SessionId, TransferChunk, TransferRequest};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl ArtifactStore {
-    fn begin(
+    pub(super) fn begin(
         &self,
         principal: &Principal,
         session: &SessionId,
@@ -80,7 +80,7 @@ impl ArtifactStore {
         Ok(resource_id.clone())
     }
 
-    fn finish(
+    pub(super) fn finish(
         &self,
         principal: &Principal,
         resource_id: &ResourceId,
@@ -103,12 +103,11 @@ impl ArtifactStore {
         if tables.blobs.contains_key(&blob_id) {
             tables.total_bytes = tables.total_bytes.saturating_sub(entry_len);
             if let Some(existing) = tables.blobs.get_mut(&blob_id) {
-                if existing.principal != entry.principal {
-                    return Err(RuntimeError::Denied {
-                        reason: "artifact belongs to another principal".to_owned(),
-                    });
-                }
-                existing.sessions.insert(entry.session);
+                existing
+                    .owners
+                    .entry(entry.principal)
+                    .or_default()
+                    .insert(entry.session);
             }
         } else {
             if tables.blobs.len() >= self.limits.blobs {
@@ -117,11 +116,13 @@ impl ArtifactStore {
             }
             let mut sessions = BTreeSet::new();
             sessions.insert(entry.session);
+            let mut owners = BTreeMap::new();
+            owners.insert(entry.principal, sessions);
             tables.blobs.insert(
                 blob_id,
                 StoredBlob {
-                    principal: entry.principal,
-                    sessions,
+                    owners,
+                    host_pinned: false,
                     bytes: entry.bytes,
                 },
             );

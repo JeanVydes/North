@@ -12,8 +12,9 @@ use crate::repl::state::{
     ConversationSummary, MessageVisibility, ReasoningBlock, ReplState, ToolCardStatus,
     TranscriptEntry, TranscriptRole,
 };
-use norte_core::Part;
+use norte_core::{MediaKind, Part, ReasoningVisibility};
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 impl ReplClient {
     /// Creates a new conversation via `north.conversations.create@0.2.0`.
@@ -41,7 +42,7 @@ impl ReplClient {
     ) -> Result<Vec<ConversationSummary>, ReplClientError> {
         let mut after: Option<String> = None;
         let mut all = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..64 {
             let out: ListedConversationsWire = self
                 .invoke_sync(
                     "north.conversations.list",
@@ -99,13 +100,31 @@ impl ReplClient {
         conversation: &str,
         replace_transcript: bool,
     ) -> Result<bool, ReplClientError> {
-        let out: ReadConversationWire = self
-            .invoke_sync(
-                "north.conversations.read",
-                "0.2.0",
-                ReadConversationInput { conversation },
-            )
-            .await?;
+        let mut snapshot = None;
+        let mut after = None;
+        let mut all_entries = Vec::new();
+        for _ in 0..64 {
+            let out: ReadConversationWire = self
+                .invoke_sync(
+                    "north.conversations.read",
+                    "0.2.0",
+                    ReadConversationInput {
+                        conversation,
+                        snapshot: snapshot.clone(),
+                        after,
+                        limit: Some(256),
+                    },
+                )
+                .await?;
+            if snapshot.is_none() {
+                snapshot = out.snapshot;
+            }
+            all_entries.extend(out.entries);
+            match out.next {
+                Some(cursor) => after = Some(cursor),
+                None => break,
+            }
+        }
 
         let prev_tools = state.tools.clone();
         let prev_activity = state.activity_line.clone();
@@ -116,8 +135,8 @@ impl ReplClient {
             }
         }
 
-        let mut rebuilt = Vec::with_capacity(out.entries.len());
-        for entry in out.entries {
+        let mut rebuilt = Vec::with_capacity(all_entries.len());
+        for entry in all_entries {
             let (role, visibility) = match entry.provenance {
                 ProvenanceWire::User => (TranscriptRole::User, MessageVisibility::UserVisible),
                 ProvenanceWire::Model => {
@@ -143,7 +162,11 @@ impl ReplClient {
                 match part {
                     Part::Text(t) => text.push_str(&t.text),
                     Part::Reasoning(r) => {
-                        if !r.text.is_empty() {
+                        if matches!(
+                            r.visibility,
+                            ReasoningVisibility::Full | ReasoningVisibility::Summary
+                        ) && !r.text.is_empty()
+                        {
                             let expanded = prev_expanded
                                 .get(&(entry_id.clone(), r_idx))
                                 .copied()
@@ -151,10 +174,22 @@ impl ReplClient {
                             reasoning.push(ReasoningBlock {
                                 index: r_idx,
                                 text: r.text,
+                                is_summary: matches!(r.visibility, ReasoningVisibility::Summary),
                                 expanded,
                             });
                             r_idx = r_idx.saturating_add(1);
                         }
+                    }
+                    Part::Media(m) => {
+                        let label = match m.kind {
+                            MediaKind::Image => "image",
+                            MediaKind::Document => "document",
+                            _ => "media",
+                        };
+                        if !text.is_empty() && !text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                        let _ = write!(text, "[{label} · {}]", m.mime.as_str());
                     }
                     Part::ToolCall(tc) => {
                         let call_id = tc.call_id.to_string();
@@ -231,9 +266,12 @@ impl ReplClient {
         }
 
         let mut changed = state.tools != prev_tools || state.activity_line != prev_activity;
-        if replace_transcript && state.transcript != rebuilt {
-            state.transcript = rebuilt;
-            changed = true;
+        if replace_transcript {
+            let merged = extract::apply_cleared_and_notices(rebuilt, state);
+            if state.transcript != merged {
+                state.transcript = merged;
+                changed = true;
+            }
         }
         Ok(changed)
     }

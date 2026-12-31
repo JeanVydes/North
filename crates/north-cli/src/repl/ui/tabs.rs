@@ -60,7 +60,12 @@ pub(super) fn render_tabs(
             )
         };
 
-        let label = format!("{}:{}", idx.saturating_add(1), tab.display_title());
+        let title = if active {
+            tab.display_title_with(&state.transcript)
+        } else {
+            tab.display_title()
+        };
+        let label = format!("{}:{title}", idx.saturating_add(1));
         let close_w = if can_close { 2u16 } else { 0u16 };
         let tab_w = 3u16
             .saturating_add(u16::try_from(label.width()).unwrap_or(12))

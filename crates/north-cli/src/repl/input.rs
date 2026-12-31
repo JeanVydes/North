@@ -3,6 +3,7 @@
 mod dispatch;
 mod helpers;
 mod mouse;
+mod nav;
 
 pub use helpers::{
     filtered_conversations, filtered_palette, refresh_suggestions, toggle_latest_diff,

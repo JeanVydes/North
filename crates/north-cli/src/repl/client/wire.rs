@@ -47,17 +47,42 @@ pub(super) struct ConversationSummaryWire {
     pub(super) unavailable: bool,
 }
 
+/// Exact snapshot pinned by `north.conversations.read@0.2.0`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ConversationSnapshotWire {
+    pub(super) segment: String,
+    pub(super) through: u64,
+    pub(super) commit: String,
+    pub(super) revision: u64,
+    pub(super) content_revision: u64,
+    #[serde(default)]
+    pub(super) record_count: u64,
+    #[serde(default)]
+    pub(super) transition_seed_messages: u64,
+}
+
 /// Wire request for `north.conversations.read@0.2.0`.
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct ReadConversationInput<'a> {
     pub(super) conversation: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) snapshot: Option<ConversationSnapshotWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) after: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) limit: Option<usize>,
 }
 
 /// Wire response for `north.conversations.read@0.2.0`.
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct ReadConversationWire {
     #[serde(default)]
+    pub(super) snapshot: Option<ConversationSnapshotWire>,
+    #[serde(default)]
     pub(super) entries: Vec<ConversationEntryWire>,
+    #[serde(default)]
+    pub(super) next: Option<u64>,
 }
 
 /// One persisted conversation entry with provenance.

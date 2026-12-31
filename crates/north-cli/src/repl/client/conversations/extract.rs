@@ -1,5 +1,6 @@
 //! Extract concise tool summaries and edit/write diffs from committed tool call arguments.
 
+use crate::repl::state::{ReplState, TranscriptEntry, TranscriptRole};
 use serde::Deserialize;
 
 /// Extracted display metadata and optional diff text from one tool call.
@@ -133,4 +134,40 @@ fn from_edit(args: EditArgs) -> ToolCallMeta {
         old_text,
         new_text,
     }
+}
+
+/// Applies the local `/clear` watermark and re-interleaves client-local `System`
+/// notices at their original server entry offsets.
+pub(super) fn apply_cleared_and_notices(
+    rebuilt: Vec<TranscriptEntry>,
+    state: &mut ReplState,
+) -> Vec<TranscriptEntry> {
+    if rebuilt.len() < state.cleared_server_entries {
+        state.cleared_server_entries = 0;
+    }
+    let skip = state.cleared_server_entries;
+    if skip == 0 && state.local_notices.is_empty() {
+        return rebuilt;
+    }
+    let mut merged = Vec::with_capacity(rebuilt.len().saturating_add(state.local_notices.len()));
+    let mut remaining: Vec<bool> = vec![true; state.local_notices.len()];
+    for (idx, item) in rebuilt.into_iter().enumerate() {
+        for (n_idx, (pos, notice)) in state.local_notices.iter().enumerate() {
+            if remaining.get(n_idx).copied().unwrap_or(false) && *pos == idx {
+                merged.push(notice.clone());
+                if let Some(flag) = remaining.get_mut(n_idx) {
+                    *flag = false;
+                }
+            }
+        }
+        if idx >= skip {
+            merged.push(item);
+        }
+    }
+    for (n_idx, (_, notice)) in state.local_notices.iter().enumerate() {
+        if remaining.get(n_idx).copied().unwrap_or(false) && notice.role == TranscriptRole::System {
+            merged.push(notice.clone());
+        }
+    }
+    merged
 }

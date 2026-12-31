@@ -142,6 +142,11 @@ pub(super) fn paint_tabs_section(
         } else {
             theme.muted
         };
+        let title = if active {
+            tab.display_title_with(&state.transcript)
+        } else {
+            tab.display_title()
+        };
         paint_line(
             buf,
             x,
@@ -150,7 +155,7 @@ pub(super) fn paint_tabs_section(
             &Line::from(vec![
                 Span::styled(format!("{marker} "), Style::default().fg(color)),
                 Span::styled(
-                    format!("{}:{}", idx.saturating_add(1), tab.display_title()),
+                    format!("{}:{title}", idx.saturating_add(1)),
                     Style::default().fg(if active {
                         theme.foreground
                     } else {
