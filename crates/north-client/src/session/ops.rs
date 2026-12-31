@@ -83,6 +83,9 @@ impl<C: Carrier<NorthDomain>, K: ClientClock> NorthClient<C, K> {
             .map_err(|_| ClientCoreError::Codec("encoded invocation violated wire contract"))?;
         let id = self.send_req(Request::Invoke(invoke)).await?;
         let response = self.wait_reply(&id).await?;
+        if !matches!(response, Response::Invoked(_)) {
+            return Err(ClientCoreError::Protocol("expected invoked response"));
+        }
         let encoded = serde_json::to_vec(&response)
             .map_err(|_| ClientCoreError::Codec("failed to encode invoked response"))?;
         let WireInvoked::Invoked(outcome) = serde_json::from_slice(&encoded)

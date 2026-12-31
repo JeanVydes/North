@@ -121,6 +121,10 @@ impl ExecutionTracker {
     /// # Errors
     /// Returns [`TrackerError::Capacity`] if an active execution or interaction
     /// limit cannot be satisfied by evicting already-settled entries.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "exhaustive event lifecycle state machine update"
+    )]
     pub fn apply_event(&mut self, event: &Event) -> Result<(), TrackerError> {
         match event {
             Event::Execution(payload) => {
@@ -162,9 +166,13 @@ impl ExecutionTracker {
                         DomainExecutionObservation::Lifecycle(ExecutionLifecycle::Settled {
                             outcome,
                         }) => {
-                            entry.phase = ExecutionPhase::Settled(outcome.clone());
-                            if !self.settled_order.contains(&id) {
-                                self.settled_order.push_back(id);
+                            if !matches!(entry.phase, ExecutionPhase::Settled(_)) {
+                                entry.phase = ExecutionPhase::Settled(outcome.clone());
+                                if !self.settled_order.contains(&id) {
+                                    self.settled_order.push_back(id.clone());
+                                }
+                                self.interactions
+                                    .retain(|_, pending| pending.execution != id);
                             }
                         }
                         DomainExecutionObservation::Activities(set) => {

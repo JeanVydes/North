@@ -147,9 +147,19 @@ impl<C: Carrier<NorthDomain>, K: ClientClock> NorthClient<C, K> {
             Delivery::Gap { resume_from, next } => Ok(Classified::Item(DeliveryItem::Recovery(
                 DeliveryRecovery::Gap { resume_from, next },
             ))),
-            Delivery::ReplayExpired { resume_from } => Ok(Classified::Item(
-                DeliveryItem::Recovery(DeliveryRecovery::ReplayExpired { resume_from }),
-            )),
+            Delivery::ReplayExpired { resume_from } => {
+                match (processed.frame, processed.correlation) {
+                    (Frame::Response(envelope), Correlated::Answer { request, .. }) => {
+                        Ok(Classified::Item(DeliveryItem::Response {
+                            request,
+                            envelope: Box::new(envelope),
+                        }))
+                    }
+                    _ => Ok(Classified::Item(DeliveryItem::Recovery(
+                        DeliveryRecovery::ReplayExpired { resume_from },
+                    ))),
+                }
+            }
             Delivery::Interrupted => Ok(Classified::Item(DeliveryItem::Recovery(
                 DeliveryRecovery::Interrupted,
             ))),

@@ -132,14 +132,27 @@ impl<C: Carrier<NorthDomain>, K: ClientClock> NorthClient<C, K> {
         self.read_wire_selectable().await
     }
 
+    /// Pops one already-buffered early event without polling the carrier.
+    #[must_use]
+    pub fn next_early_delivery(&mut self) -> Option<EventDelivery> {
+        self.pop_early()
+    }
+
     /// Marks one delivered event as processed by the consumer.
     ///
     /// # Errors
-    /// Returns [`ClientCoreError::Client`] if confirmed out of order or stale.
+    /// Returns [`ClientCoreError::ConfirmationOrder`] when the token is not the
+    /// oldest unconfirmed delivery, or [`ClientCoreError::Client`] otherwise.
     pub fn confirm(&mut self, token: ConfirmToken) -> Result<(), ClientCoreError<C::Error>> {
         self.inner
             .confirm_processed(&token.into_processed())
-            .map_err(ClientCoreError::Client)
+            .map_err(|err| match err {
+                raep_client::ClientError::ConfirmationGap { .. }
+                | raep_client::ClientError::ConfirmationAhead { .. } => {
+                    ClientCoreError::ConfirmationOrder
+                }
+                other => ClientCoreError::Client(other),
+            })
     }
 
     /// Sends the cumulative wire ACK covering all confirmed deliveries.

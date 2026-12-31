@@ -33,6 +33,10 @@ impl<C: Carrier<NorthDomain>, K: ClientClock> NorthClient<C, K> {
         target: NorthSessionTarget,
         invocation: InvocationId,
     ) -> Result<Attachment, ClientCoreError<C::Error>> {
+        if self.inner.attachment().is_none() {
+            self.early.clear();
+            self.early_bytes = 0;
+        }
         let id = self
             .send_req(Request::Attach(AttachRequest {
                 target: SessionTarget::Create(target),
@@ -72,6 +76,10 @@ impl<C: Carrier<NorthDomain>, K: ClientClock> NorthClient<C, K> {
         after: Option<StreamPosition>,
         invocation: InvocationId,
     ) -> Result<Attachment, ClientCoreError<C::Error>> {
+        if self.inner.attachment().is_none() {
+            self.early.clear();
+            self.early_bytes = 0;
+        }
         let id = self
             .send_req(Request::Attach(AttachRequest {
                 target: SessionTarget::Existing(session),
@@ -98,6 +106,8 @@ impl<C: Carrier<NorthDomain>, K: ClientClock> NorthClient<C, K> {
         let Response::Detached(detached) = self.wait_reply(&id).await? else {
             return Err(ClientCoreError::Protocol("expected detached response"));
         };
+        self.early.clear();
+        self.early_bytes = 0;
         Ok(detached)
     }
 
