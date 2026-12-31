@@ -5,11 +5,15 @@ use super::super::super::{
     evidence::{EvidenceError, PartialCapabilities, known},
 };
 use super::super::Negatives;
+use super::facts_policy::{
+    apply_thinking_policy, cache, continuation_supported, feature, has_stateless_strategy,
+    incompatible_guaranteed, parameter,
+};
 use icr::{
     knowledge::Knowledge,
-    records::{Feature as IcrFeature, OperationFact, Parameter, Strategy},
+    records::{Feature as IcrFeature, OperationFact},
 };
-use norte::{CacheMechanism, Feature, SupportedParam};
+use norte::{CacheMechanism, Feature, SupportedParam, ToolKind};
 use std::collections::BTreeMap;
 
 pub(super) fn apply_facts(
@@ -19,6 +23,7 @@ pub(super) fn apply_facts(
     adapter: Adapter,
     overrides: &PartialCapabilities,
 ) -> Result<(), ProviderError> {
+    let has_stateless_continuation = has_stateless_strategy(facts);
     for knowledge in facts.values() {
         let fact = match known(knowledge) {
             Ok(Some(fact)) => fact,
@@ -47,21 +52,28 @@ pub(super) fn apply_facts(
             OperationFact::InputTokens { max } => {
                 capabilities.max_input = Some(max.get());
             }
+            OperationFact::ContextTokens { max } if capabilities.max_context.is_none() => {
+                capabilities.max_context = Some(max.get());
+            }
+            OperationFact::ThinkingPolicy { policy, through: _ } => {
+                apply_thinking_policy(*policy, capabilities, negatives, overrides)?;
+            }
             OperationFact::Incompatible { left, right }
                 if incompatible_guaranteed(adapter, *left, *right) => {}
+            OperationFact::FunctionRequirement { .. }
+                if negatives.tool_kinds.contains(&ToolKind::Function) => {}
+            OperationFact::Continuation { strategy }
+                if continuation_supported(adapter, *strategy, has_stateless_continuation) => {}
             OperationFact::Incompatible { .. }
-            | OperationFact::PriorThinking { .. }
             | OperationFact::FunctionRequirement { .. }
-            | OperationFact::SignatureReplay { .. } => {
+            | OperationFact::SignatureReplay { .. }
+            | OperationFact::Continuation { .. } => {
                 return Err(EvidenceError::Unsupported.into());
             }
-            OperationFact::Continuation {
-                strategy:
-                    Strategy::StoredResponseId
-                    | Strategy::StatelessEncryptedItems
-                    | Strategy::LastReasoningBeforeAssistant,
-            } => return Err(EvidenceError::Unsupported.into()),
-            OperationFact::BatchOutputTokens { .. }
+            // `PriorThinking` is safe without advertising cross-model capability because
+            // North enforces strict fail-closed same-model reasoning projection.
+            OperationFact::PriorThinking { .. }
+            | OperationFact::BatchOutputTokens { .. }
             | OperationFact::EmbeddingDimensions { .. }
             | OperationFact::EmbeddingInputs { .. }
             | OperationFact::DecisionQuestions { .. }
@@ -71,18 +83,14 @@ pub(super) fn apply_facts(
             | OperationFact::FileLimits { .. }
             | OperationFact::PreviewFileLimits { .. }
             | OperationFact::ContextTokens { .. }
-            | OperationFact::SegmentTokens { .. }
             | OperationFact::DefaultEffort { .. }
-            | OperationFact::ThinkingPolicy { .. }
+            | OperationFact::SegmentTokens { .. }
             | OperationFact::StreamUsage { .. }
             | OperationFact::SchemaPlacement { .. }
             | OperationFact::CacheKeyOrder { .. }
             | OperationFact::PromptCache { .. }
             | OperationFact::CacheWrites { .. }
             | OperationFact::RetentionDays { .. }
-            | OperationFact::Continuation {
-                strategy: Strategy::FullMessages,
-            }
             | OperationFact::Feature { .. } => {}
         }
     }
@@ -110,6 +118,7 @@ fn fact_is_overridden(fact: &OperationFact, overrides: &PartialCapabilities) -> 
             .is_some_and(|value| value.efforts.is_some()),
         OperationFact::MinOutputTokens { .. } => overrides.min_output.is_some(),
         OperationFact::InputTokens { .. } => overrides.max_input.is_some(),
+        OperationFact::ContextTokens { .. } => overrides.max_context.is_some(),
         OperationFact::DefaultEffort { .. } => overrides
             .reasoning
             .as_ref()
@@ -233,39 +242,4 @@ fn apply_feature(
         _ => return false,
     }
     true
-}
-
-fn cache(
-    capabilities: &mut PartialCapabilities,
-    negatives: &mut Negatives,
-    mechanism: CacheMechanism,
-    supported: bool,
-) {
-    if supported {
-        capabilities.cache.get_or_insert_default().insert(mechanism);
-    } else {
-        negatives.cache.insert(mechanism);
-    }
-}
-
-fn feature(capabilities: &mut PartialCapabilities, value: Feature) {
-    capabilities.features.get_or_insert_default().insert(value);
-}
-
-fn parameter(capabilities: &mut PartialCapabilities, value: SupportedParam) {
-    capabilities
-        .generation
-        .get_or_insert_default()
-        .supported
-        .get_or_insert_default()
-        .insert(value);
-}
-
-fn incompatible_guaranteed(adapter: Adapter, left: Parameter, right: Parameter) -> bool {
-    matches!(adapter, Adapter::Responses)
-        && matches!(
-            (left, right),
-            (Parameter::PreviousResponseId, Parameter::Conversation)
-                | (Parameter::Conversation, Parameter::PreviousResponseId)
-        )
 }

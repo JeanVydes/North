@@ -10,6 +10,7 @@
 //! in [`operation`] are registered from that adapted store, so client
 //! contracts stay independent of the backend that happens to serve them.
 
+pub mod artifact;
 pub mod commit;
 pub mod contract;
 pub mod error;
@@ -24,6 +25,10 @@ pub mod service;
 pub mod store;
 pub mod writer;
 
+pub use artifact::{
+    ArtifactLimits, ArtifactName, ArtifactRecord, ConversationArtifactMeta,
+    MAX_ARTIFACT_NAME_BYTES, PutArtifact,
+};
 pub use commit::CommitReceipt;
 pub use error::{
     BackendFailure, ConversationIssue, CorruptionReason, InvalidInput, MAX_NAME_BYTES,

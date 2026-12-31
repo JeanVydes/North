@@ -3,8 +3,8 @@
 use super::connection::{ReplClient, ReplClientError};
 use super::wire::{CatalogWireResponse, EmptyInput, SessionPolicyWire};
 use crate::repl::precedence::{
-    CatalogAgent, CatalogBinding, CatalogSnapshot, EffortSpec, ModelSelector, ReasoningCapsView,
-    SessionAgentPolicyView,
+    CatalogAgent, CatalogBinding, CatalogModalityLimit, CatalogSnapshot, EffortSpec, ModelSelector,
+    ReasoningCapsView, SessionAgentPolicyView,
 };
 
 impl ReplClient {
@@ -49,21 +49,39 @@ impl ReplClient {
         let bindings = wire
             .bindings
             .into_iter()
-            .map(|b| CatalogBinding {
-                alias: b.alias,
-                provider: b.provider,
-                model: b.model,
-                is_default: b.is_default,
-                max_context: b.max_context,
-                input_modalities: b.input_modalities.into_iter().map(|m| m.modality).collect(),
-                reasoning: ReasoningCapsView {
-                    supported: b.reasoning.supported,
-                    can_disable: b.reasoning.can_disable,
-                    efforts: b.reasoning.efforts,
-                    default_effort: b.reasoning.default_effort,
-                    supports_budget: b.reasoning.supports_budget,
-                    max_budget: b.reasoning.max_budget,
-                },
+            .map(|b| {
+                let input_modalities: Vec<String> = b
+                    .input_modalities
+                    .iter()
+                    .map(|m| m.modality.clone())
+                    .collect();
+                let modality_limits = b
+                    .input_modalities
+                    .into_iter()
+                    .map(|m| CatalogModalityLimit {
+                        modality: m.modality,
+                        mime_types: m.mime_types,
+                        max_bytes: m.max_bytes,
+                        max_count: m.max_count,
+                    })
+                    .collect();
+                CatalogBinding {
+                    alias: b.alias,
+                    provider: b.provider,
+                    model: b.model,
+                    is_default: b.is_default,
+                    max_context: b.max_context,
+                    input_modalities,
+                    modality_limits,
+                    reasoning: ReasoningCapsView {
+                        supported: b.reasoning.supported,
+                        can_disable: b.reasoning.can_disable,
+                        efforts: b.reasoning.efforts,
+                        default_effort: b.reasoning.default_effort,
+                        supports_budget: b.reasoning.supports_budget,
+                        max_budget: b.reasoning.max_budget,
+                    },
+                }
             })
             .collect();
         Ok(CatalogSnapshot {

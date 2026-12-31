@@ -8,12 +8,14 @@
 
 #![warn(missing_docs)]
 
+pub mod artifact_access;
 mod behavior;
 mod contribution;
 mod error;
 mod registrar;
 pub mod session_binding;
 
+pub use artifact_access::{ArtifactAccess, ArtifactAccessContract};
 pub use behavior::{Admission, Behavior, InvocationView, RetainedCodec, RetentionSpec};
 pub use contribution::{OperationContract, OperationContributor, OperationSource};
 pub use error::OperationError;

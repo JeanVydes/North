@@ -174,6 +174,18 @@ pub enum KeyCommand {
     DeletePrevWord,
     /// Clear the entire composer draft (`Ctrl+U`).
     ClearComposer,
+    /// Undo previous composer edit (`Ctrl+Z`).
+    Undo,
+    /// Redo undone composer edit (`Ctrl+Y` / `Alt+Z`).
+    Redo,
+    /// Extend composer selection one character/chip left (`Shift+Left`).
+    SelectLeft,
+    /// Extend composer selection one character/chip right (`Shift+Right`).
+    SelectRight,
+    /// Select entire composer draft (`Ctrl+A`).
+    SelectAll,
+    /// Read from system clipboard (`Ctrl+V`).
+    PasteClipboard,
     /// Jump directly to tab index `0..=8` (`Alt+1`..`Alt+9`).
     JumpTab(u8),
 }

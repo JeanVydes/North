@@ -20,8 +20,7 @@ struct Pkg {
     manifest_path: std::path::PathBuf,
 }
 
-fn empty_generation() -> icr::records::GenerationContract {
-    // Minimal shape is complex (Knowledge-wrapped); load from real registry.
+fn load_contract(id: &str) -> icr::records::Contract {
     let host = String::from_utf8(
         std::process::Command::new("rustc")
             .arg("-vV")
@@ -60,10 +59,15 @@ fn empty_generation() -> icr::records::GenerationContract {
     let reg = icr::Registry::load(&path).expect("registry");
     reg.contracts()
         .values()
-        .find(|c| c.id.as_str() == "openai/gpt-6.3-astra/chat-completions")
+        .find(|c| c.id.as_str() == id)
         .expect("contract")
-        .generation
         .clone()
+}
+
+fn empty_generation() -> icr::records::GenerationContract {
+    // Minimal shape is complex (Knowledge-wrapped); load from real registry.
+    load_contract("openai/gpt-6.3-astra/chat-completions")
+        .generation
         .expect("generation")
 }
 
@@ -152,17 +156,26 @@ fn incompatible_not_natively_guaranteed_is_rejected() {
 }
 
 #[test]
-fn function_requirement_is_rejected_explicitly() {
-    let result = run_facts(
+fn function_requirement_is_rejected_when_function_tools_enabled() {
+    let fact = known_fact(OperationFact::FunctionRequirement {
+        reasoning: icr::records::RequiredReasoning::Disabled {},
+    });
+    let overrides = crate::provider::evidence::PartialCapabilities::default();
+    let mut partial = crate::provider::evidence::PartialCapabilities::default();
+    let mut negatives = Negatives::default();
+    let result = apply_facts(
+        &mut partial,
+        &mut negatives,
+        &fact,
         Adapter::Chat,
-        &known_fact(OperationFact::FunctionRequirement {
-            reasoning: icr::records::RequiredReasoning::Disabled {},
-        }),
+        &overrides,
     );
     assert!(matches!(
         result,
         Err(ProviderError::Evidence(EvidenceError::Unsupported))
     ));
+    // Vacuously safe when the contract explicitly establishes tools.calling == false.
+    assert!(run_facts(Adapter::Chat, &fact).is_ok());
 }
 
 #[test]
@@ -180,5 +193,7 @@ fn signature_replay_is_rejected_explicitly() {
     ));
 }
 
+#[path = "capability_projection_facts.rs"]
+mod facts_tests;
 #[path = "capability_reconciliation.rs"]
 mod reconciliation;

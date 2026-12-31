@@ -2,9 +2,14 @@
 
 mod actions;
 mod attachments;
+mod attachments_mime;
 mod composer;
 mod context;
 mod conversation;
+mod draft;
+mod draft_edit;
+mod draft_nav;
+mod draft_view;
 mod execution;
 mod tab;
 mod tabs;
@@ -12,11 +17,18 @@ mod tools;
 mod transcript;
 
 pub use attachments::{
-    AttachmentItem, AttachmentStage, AttachmentValidationError, MAX_ATTACHMENT_BYTES,
-    MAX_ATTACHMENTS, detect_mime, stage_attachment,
+    AttachmentItem, AttachmentSource, AttachmentStage, AttachmentValidationError,
+    MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, stage_attachment, stage_attachment_bytes,
+};
+pub use attachments_mime::{
+    detect_mime, detect_mime_from_bytes, detect_mime_with_path, validate_attachments_for_binding,
 };
 pub use context::{BudgetConfidenceView, ContextBudgetState};
 pub use conversation::{CompactionNotice, ConversationState, SessionStatus};
+pub use draft::{
+    ChipKind, ChipSpan, ComposerChip, ComposerDraft, DraftSegment, MAX_UNDO_HISTORY,
+    SubmissionPart, TEXT_CHIP_THRESHOLD,
+};
 pub use execution::{ActiveExecutionState, ExecutionPhaseView, LiveStep, ReasoningBlock};
 pub use tab::{ConversationSummary, ConversationTab};
 pub use tools::{BackgroundJobView, ToolCardState, ToolCardStatus, ToolStreamLine};
@@ -104,6 +116,8 @@ pub struct ReplState {
     pub budget: ContextBudgetState,
     /// Staged multimodal attachments awaiting send.
     pub attachments: Vec<AttachmentItem>,
+    /// Visual-only composer draft model with atomic chips, selection, and undo/redo.
+    pub draft: ComposerDraft,
     /// Current composer buffer.
     pub composer: String,
     /// Byte offset of the editing cursor inside [`Self::composer`].
@@ -194,6 +208,7 @@ impl ReplState {
             shell_jobs: Vec::new(),
             budget: ContextBudgetState::default(),
             attachments: Vec::new(),
+            draft: ComposerDraft::new(),
             composer: String::new(),
             composer_cursor: 0,
             show_rail: true,

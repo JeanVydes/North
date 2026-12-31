@@ -8,7 +8,7 @@ use north_cli::repl::precedence::{
     SessionAgentPolicyView,
 };
 use north_cli::repl::state::{
-    ActiveExecutionState, AttachmentItem, AttachmentStage, ExecutionPhaseView,
+    ActiveExecutionState, AttachmentItem, AttachmentSource, AttachmentStage, ExecutionPhaseView,
     MAX_ATTACHMENT_BYTES, MessageVisibility, ReasoningBlock, ReplState, TranscriptEntry,
     TranscriptRole,
 };
@@ -42,6 +42,7 @@ fn sample_catalog(policy: SessionAgentPolicyView) -> CatalogSnapshot {
             is_default: true,
             max_context: Some(64_000),
             input_modalities: vec!["text".to_owned(), "image".to_owned()],
+            modality_limits: Vec::new(),
             reasoning: ReasoningCapsView {
                 supported: true,
                 can_disable: true,
@@ -103,8 +104,9 @@ fn tabs_isolate_overrides_attachments_and_bounds_check_swap() {
     state.layers.agent_override = Some("coder".to_owned());
     state.layers.model_override = Some(ModelSelector::Binding("fast".to_owned()));
     state.layers.effort_override = Some(EffortSpec::Effort("high".to_owned()));
-    state.attachments.push(AttachmentItem {
+    state.composer_insert_attachment(AttachmentItem {
         path: PathBuf::from("a.png"),
+        source: AttachmentSource::File(PathBuf::from("a.png")),
         kind: "image",
         mime: "image/png",
         bytes: 42,

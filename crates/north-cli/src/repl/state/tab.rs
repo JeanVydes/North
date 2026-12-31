@@ -1,8 +1,8 @@
 //! Per-tab conversation state and persisted conversation summaries.
 
 use super::{
-    ActiveExecutionState, AttachmentItem, CompactionNotice, ContextBudgetState, ToolCardState,
-    TranscriptEntry, TranscriptRole,
+    ActiveExecutionState, AttachmentItem, CompactionNotice, ComposerDraft, ContextBudgetState,
+    ToolCardState, TranscriptEntry, TranscriptRole,
 };
 use crate::repl::precedence::{EffortSpec, ModelSelector};
 use std::collections::BTreeMap;
@@ -45,6 +45,8 @@ pub struct ConversationTab {
     pub model_override: Option<ModelSelector>,
     /// Per-tab reasoning effort override.
     pub effort_override: Option<EffortSpec>,
+    /// Independent composer draft (including chips and undo history) preserved per tab.
+    pub draft: ComposerDraft,
     /// Independent composer draft text preserved across tab switches.
     pub composer: String,
     /// Independent composer cursor byte offset preserved across tab switches.
@@ -83,6 +85,7 @@ impl ConversationTab {
             agent_override: None,
             model_override: None,
             effort_override: None,
+            draft: ComposerDraft::new(),
             composer: String::new(),
             composer_cursor: 0,
             scroll_from_bottom: 0,

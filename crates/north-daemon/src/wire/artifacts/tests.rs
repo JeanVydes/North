@@ -75,3 +75,48 @@ async fn two_principals_same_bytes_and_host_pin_stay_isolated() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn artifact_access_enforces_principal_and_session_ownership() {
+    use north_operation_api::ArtifactAccess;
+    let store = ArtifactStore::default();
+    let alice = principal("alice");
+    let bob = principal("bob");
+    let s1 = SessionId::new("sess-1").expect("s1");
+    let s2 = SessionId::new("sess-2").expect("s2");
+    let payload = b"\x89PNG\r\n\x1a\nowned-image".to_vec();
+    let artifact = ArtifactId::new(BlobId::of(&payload));
+    let len = u64::try_from(payload.len()).expect("len");
+    let st = store.begin(&alice, &s1, &payload).expect("begin");
+    let _ = store.finish(&alice, &st, len).expect("finish");
+
+    assert_eq!(
+        store
+            .read_session_artifact(&alice, &s1, artifact)
+            .await
+            .expect("owner read"),
+        Some(payload)
+    );
+    assert_eq!(
+        store
+            .read_session_artifact(&alice, &s2, artifact)
+            .await
+            .expect("wrong session"),
+        None
+    );
+    assert_eq!(
+        store
+            .read_session_artifact(&bob, &s1, artifact)
+            .await
+            .expect("wrong principal"),
+        None
+    );
+    store.release_session(&alice, &s1);
+    assert_eq!(
+        store
+            .read_session_artifact(&alice, &s1, artifact)
+            .await
+            .expect("released session"),
+        None
+    );
+}

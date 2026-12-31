@@ -2,6 +2,7 @@
 
 mod declared;
 mod facts;
+mod facts_policy;
 
 use super::{Adapter, Negatives, ProviderError};
 use declared::declared;

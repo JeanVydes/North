@@ -206,6 +206,7 @@ version = "0.1.0"
         raep_server::OperationRegistry::new(16, 16_384, 16_384),
         &supervisor,
         &owner,
+        Arc::new(NoArtifacts),
         stop.clone(),
         crate::retention::RetentionLimits::default(),
     )?;
@@ -219,6 +220,20 @@ version = "0.1.0"
     stop.cancel();
     worker.await??;
     Ok(())
+}
+
+struct NoArtifacts;
+
+#[async_trait]
+impl north_operation_api::ArtifactAccess for NoArtifacts {
+    async fn read_session_artifact(
+        &self,
+        _: &raep_types::Principal,
+        _: &raep_types::SessionId,
+        _: north_domain::ArtifactId,
+    ) -> Result<Option<Vec<u8>>, north_operation_api::RuntimeError> {
+        Ok(None)
+    }
 }
 
 #[tokio::test]

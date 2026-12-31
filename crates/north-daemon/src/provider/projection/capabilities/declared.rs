@@ -34,7 +34,13 @@ fn modalities(
         .is_some_and(|value| value.input.is_some());
     let mut input_map = BTreeMap::new();
     let mut saw_input = false;
-    for modality in [Modality::Text, Modality::Image, Modality::Document] {
+    for modality in [
+        Modality::Text,
+        Modality::Image,
+        Modality::Document,
+        Modality::Audio,
+        Modality::Video,
+    ] {
         match read(generation.input.get(&modality), input_overridden)? {
             Some(true) => {
                 saw_input = true;

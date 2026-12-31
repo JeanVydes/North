@@ -27,6 +27,10 @@ pub enum InvalidInput {
     InvalidSource,
     /// A snapshot does not identify a visible commit of its segment.
     InconsistentSnapshot,
+    /// An artifact payload carried no bytes.
+    EmptyArtifact,
+    /// An artifact name violated safety or length rules.
+    InvalidArtifactName,
 }
 
 /// A configured resource bound that a request would exceed.
@@ -44,6 +48,12 @@ pub enum ResourceLimit {
     DecoderDepth,
     /// JSON decoding would exceed the decoder allocation bound.
     DecoderAllocation,
+    /// One artifact exceeds the single-artifact byte bound.
+    ArtifactBytes,
+    /// Conversation artifacts exceed the total byte bound.
+    ConversationArtifactBytes,
+    /// Conversation artifacts exceed the item count bound.
+    Artifacts,
 }
 
 /// Why stored bytes do not describe a valid committed conversation.
@@ -225,6 +235,9 @@ pub enum StoreError {
     /// Stored configuration values are invalid or inconsistent.
     #[error("invalid storage configuration")]
     InvalidConfig,
+    /// Operation unsupported by this storage backend.
+    #[error("operation unsupported by storage backend")]
+    Unsupported,
     /// An underlying backend failure.
     #[error("storage backend failure")]
     Backend(BackendFailure),

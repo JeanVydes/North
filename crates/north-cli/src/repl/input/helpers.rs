@@ -147,8 +147,7 @@ pub(super) fn accept_suggestion(state: &mut ReplState, submit_no_arg: bool) -> R
     {
         let end = state.composer_cursor.min(state.composer.len());
         let inserted = format!("{value} ");
-        state.composer.replace_range(start..end, &inserted);
-        state.composer_cursor = start.saturating_add(inserted.len());
+        state.composer_replace_range(start, end, &inserted);
         state.suggestions.clear();
         state.selected_suggestion = 0;
         return ReplAction::Redraw;

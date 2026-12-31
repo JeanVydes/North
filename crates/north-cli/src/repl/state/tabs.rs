@@ -22,6 +22,7 @@ impl ReplState {
         tab.agent_override.clone_from(&self.layers.agent_override);
         tab.model_override.clone_from(&self.layers.model_override);
         tab.effort_override.clone_from(&self.layers.effort_override);
+        tab.draft.clone_from(&self.draft);
         tab.composer.clone_from(&self.composer);
         tab.composer_cursor = self.composer_cursor;
         tab.scroll_from_bottom = self.scroll_from_bottom;
@@ -94,6 +95,7 @@ impl ReplState {
         std::mem::swap(&mut tab.agent_override, &mut self.layers.agent_override);
         std::mem::swap(&mut tab.model_override, &mut self.layers.model_override);
         std::mem::swap(&mut tab.effort_override, &mut self.layers.effort_override);
+        std::mem::swap(&mut tab.draft, &mut self.draft);
         std::mem::swap(&mut tab.composer, &mut self.composer);
         std::mem::swap(&mut tab.composer_cursor, &mut self.composer_cursor);
         std::mem::swap(&mut tab.scroll_from_bottom, &mut self.scroll_from_bottom);

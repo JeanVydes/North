@@ -1,8 +1,15 @@
-//! Cursor-aware UTF-8 editing helpers for [`ReplState::composer`].
+//! Cursor-aware UTF-8 editing helpers bridging [`ReplState::draft`] and mirrored fields.
 
-use super::ReplState;
+use super::{AttachmentItem, ComposerDraft, ReplState};
 
 impl ReplState {
+    /// Synchronizes `composer`, `composer_cursor`, and `attachments` from [`Self::draft`].
+    pub fn sync_composer_mirror(&mut self) {
+        self.composer = self.draft.expanded_text();
+        self.composer_cursor = self.draft.expanded_cursor();
+        self.attachments = self.draft.attachments().into_iter().cloned().collect();
+    }
+
     /// Clamps `composer_cursor` to a valid UTF-8 boundary inside `composer`.
     pub fn clamp_composer_cursor(&mut self) {
         let len = self.composer.len();
@@ -15,150 +22,171 @@ impl ReplState {
         }
     }
 
-    /// Replaces the entire composer draft and places the cursor at the end.
+    /// Replaces the entire composer draft with plain text and places the cursor at the end.
     pub fn composer_set(&mut self, text: String) {
-        self.composer_cursor = text.len();
-        self.composer = text;
+        self.draft.set_plain_text(text);
+        self.sync_composer_mirror();
     }
 
-    /// Clears the composer draft and resets the cursor to byte `0`.
+    /// Clears the composer draft, selection, and staged inline attachments.
     pub fn composer_clear(&mut self) {
-        self.composer.clear();
-        self.composer_cursor = 0;
+        self.draft.clear();
+        self.sync_composer_mirror();
     }
 
-    /// Takes the composer draft and resets the cursor to byte `0`.
+    /// Takes the plain-text composer draft and clears it.
     pub fn composer_take(&mut self) -> String {
-        self.composer_cursor = 0;
-        std::mem::take(&mut self.composer)
+        let taken = self.draft.take();
+        self.sync_composer_mirror();
+        taken.expanded_text()
+    }
+
+    /// Takes plain text (such as a slash command) while keeping inline attachment chips.
+    pub fn composer_take_plain_keeping_attachments(&mut self) -> String {
+        let text = self.draft.take_plain_text_keeping_attachments();
+        self.sync_composer_mirror();
+        text
+    }
+
+    /// Takes the full [`ComposerDraft`] (preserving exact text + inline attachment order).
+    pub fn composer_take_submission(&mut self) -> ComposerDraft {
+        let taken = self.draft.take();
+        self.sync_composer_mirror();
+        taken
+    }
+
+    /// Restores a previously taken [`ComposerDraft`] when validation or submit fails.
+    pub fn composer_restore_draft(&mut self, draft: ComposerDraft) {
+        self.draft = draft;
+        self.sync_composer_mirror();
+    }
+
+    /// Returns `true` when the composer contains non-empty text or at least one attachment.
+    #[must_use]
+    pub fn composer_has_submittable_content(&self) -> bool {
+        self.draft.has_submittable_content() || !self.attachments.is_empty()
     }
 
     /// Inserts one character at the current cursor position.
     pub fn composer_insert_char(&mut self, ch: char) {
-        self.clamp_composer_cursor();
-        self.composer.insert(self.composer_cursor, ch);
-        self.composer_cursor = self.composer_cursor.saturating_add(ch.len_utf8());
+        self.draft.insert_char(ch);
+        self.sync_composer_mirror();
     }
 
-    /// Inserts pasted text at the cursor, normalizing CRLF/CR newlines to LF.
+    /// Inserts pasted text verbatim (converting fragments `> 64` chars to visual chips).
     pub fn composer_insert_str(&mut self, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        self.clamp_composer_cursor();
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.composer.insert_str(self.composer_cursor, &normalized);
-        self.composer_cursor = self.composer_cursor.saturating_add(normalized.len());
+        let _ = self.draft.paste_text(text);
+        self.sync_composer_mirror();
     }
 
-    /// Deletes the character immediately before the cursor (`Backspace`).
+    /// Inserts pasted text and reports whether it became a visual text chip.
+    pub fn composer_paste_text(&mut self, text: &str) -> bool {
+        let chipped = self.draft.paste_text(text);
+        self.sync_composer_mirror();
+        chipped
+    }
+
+    /// Inserts an inline multimodal attachment chip at the current cursor position.
+    pub fn composer_insert_attachment(&mut self, item: AttachmentItem) {
+        self.draft.insert_attachment(item);
+        self.sync_composer_mirror();
+    }
+
+    /// Replaces a plain-text byte range inside the composer (used by `@file` completion).
+    pub fn composer_replace_range(&mut self, start: usize, end: usize, inserted: &str) {
+        self.draft.replace_plain_range(start, end, inserted);
+        self.sync_composer_mirror();
+    }
+
+    /// Deletes the active selection, character, or entire chip before the cursor.
     pub fn composer_backspace(&mut self) -> bool {
-        self.clamp_composer_cursor();
-        let Some(prev) = self
-            .composer
-            .get(..self.composer_cursor)
-            .and_then(|head| head.chars().next_back())
-        else {
-            return false;
-        };
-        let start = self.composer_cursor.saturating_sub(prev.len_utf8());
-        let _ = self.composer.drain(start..self.composer_cursor);
-        self.composer_cursor = start;
-        true
+        let changed = self.draft.backspace();
+        if changed {
+            self.sync_composer_mirror();
+        }
+        changed
     }
 
-    /// Deletes the character immediately at/after the cursor (`Delete`).
+    /// Deletes the active selection, character, or entire chip at/after the cursor.
     pub fn composer_delete_forward(&mut self) -> bool {
-        self.clamp_composer_cursor();
-        let Some(next) = self
-            .composer
-            .get(self.composer_cursor..)
-            .and_then(|tail| tail.chars().next())
-        else {
-            return false;
-        };
-        let end = self.composer_cursor.saturating_add(next.len_utf8());
-        let _ = self.composer.drain(self.composer_cursor..end);
-        true
+        let changed = self.draft.delete_forward();
+        if changed {
+            self.sync_composer_mirror();
+        }
+        changed
     }
 
-    /// Moves the cursor one UTF-8 scalar left.
+    /// Moves the cursor one UTF-8 scalar or whole chip left.
     pub fn composer_move_left(&mut self) -> bool {
-        self.clamp_composer_cursor();
-        let Some(prev) = self
-            .composer
-            .get(..self.composer_cursor)
-            .and_then(|head| head.chars().next_back())
-        else {
-            return false;
-        };
-        self.composer_cursor = self.composer_cursor.saturating_sub(prev.len_utf8());
-        true
+        let moved = self.draft.move_left(false);
+        self.sync_composer_mirror();
+        moved
     }
 
-    /// Moves the cursor one UTF-8 scalar right.
+    /// Moves the cursor one UTF-8 scalar or whole chip right.
     pub fn composer_move_right(&mut self) -> bool {
-        self.clamp_composer_cursor();
-        let Some(next) = self
-            .composer
-            .get(self.composer_cursor..)
-            .and_then(|tail| tail.chars().next())
-        else {
-            return false;
-        };
-        self.composer_cursor = self.composer_cursor.saturating_add(next.len_utf8());
-        true
+        let moved = self.draft.move_right(false);
+        self.sync_composer_mirror();
+        moved
+    }
+
+    /// Extends the selection one UTF-8 scalar or whole chip left.
+    pub fn composer_select_left(&mut self) -> bool {
+        let moved = self.draft.move_left(true);
+        self.sync_composer_mirror();
+        moved
+    }
+
+    /// Extends the selection one UTF-8 scalar or whole chip right.
+    pub fn composer_select_right(&mut self) -> bool {
+        let moved = self.draft.move_right(true);
+        self.sync_composer_mirror();
+        moved
+    }
+
+    /// Selects the entire composer draft.
+    pub fn composer_select_all(&mut self) {
+        self.draft.select_all();
+        self.sync_composer_mirror();
     }
 
     /// Moves the cursor to the start of the current line (`Home`).
     pub fn composer_move_home(&mut self) {
-        self.clamp_composer_cursor();
-        let start = self
-            .composer
-            .get(..self.composer_cursor)
-            .and_then(|head| head.rfind('\n'))
-            .map_or(0, |pos| pos.saturating_add(1));
-        self.composer_cursor = start;
+        self.draft.move_home();
+        self.sync_composer_mirror();
     }
 
     /// Moves the cursor to the end of the current line (`End`).
     pub fn composer_move_end(&mut self) {
-        self.clamp_composer_cursor();
-        let end = self
-            .composer
-            .get(self.composer_cursor..)
-            .and_then(|tail| tail.find('\n'))
-            .map_or(self.composer.len(), |off| {
-                self.composer_cursor.saturating_add(off)
-            });
-        self.composer_cursor = end;
+        self.draft.move_end();
+        self.sync_composer_mirror();
     }
 
-    /// Deletes the previous whitespace-delimited word before the cursor (`Ctrl+W`).
+    /// Deletes the previous whitespace-delimited word or whole chip (`Ctrl+W`).
     pub fn composer_delete_prev_word(&mut self) -> bool {
-        self.clamp_composer_cursor();
-        let Some(head) = self.composer.get(..self.composer_cursor) else {
-            return false;
-        };
-        if head.is_empty() {
-            return false;
+        let changed = self.draft.delete_prev_word();
+        if changed {
+            self.sync_composer_mirror();
         }
-        let mut end = head.len();
-        while let Some(ch) = head.get(..end).and_then(|s| s.chars().next_back()) {
-            if !ch.is_whitespace() {
-                break;
-            }
-            end = end.saturating_sub(ch.len_utf8());
+        changed
+    }
+
+    /// Undoes the previous composer edit (`Ctrl+Z`).
+    pub fn composer_undo(&mut self) -> bool {
+        let changed = self.draft.undo();
+        if changed {
+            self.sync_composer_mirror();
         }
-        while let Some(ch) = head.get(..end).and_then(|s| s.chars().next_back()) {
-            if ch.is_whitespace() {
-                break;
-            }
-            end = end.saturating_sub(ch.len_utf8());
+        changed
+    }
+
+    /// Redoes the most recently undone composer edit (`Ctrl+Y` / `Alt+Z`).
+    pub fn composer_redo(&mut self) -> bool {
+        let changed = self.draft.redo();
+        if changed {
+            self.sync_composer_mirror();
         }
-        let _ = self.composer.drain(end..self.composer_cursor);
-        self.composer_cursor = end;
-        true
+        changed
     }
 
     /// Returns the latest non-empty assistant response text for clipboard copy.

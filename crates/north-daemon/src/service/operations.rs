@@ -9,8 +9,9 @@ use crate::inference::InferenceServices;
 use north_extension_api::{CompositionError, ExtensionId, ExtensionManifest};
 use north_extension_host::{HostError, HostServiceDeclaration, HostServiceSet, HostServiceSource};
 use north_operation_api::{
-    Behavior, OperationContract, OperationContractId, OperationContributor, OperationError,
-    OperationRegistrar, OperationRegistry, OperationSource, ScopeCheck, SessionBindingContract,
+    ArtifactAccess, ArtifactAccessContract, Behavior, OperationContract, OperationContractId,
+    OperationContributor, OperationError, OperationRegistrar, OperationRegistry, OperationSource,
+    ScopeCheck, SessionBindingContract,
 };
 use north_runtime::supervisor::Supervisor;
 use north_runtime::{Owner, Store};
@@ -51,6 +52,8 @@ pub(super) fn reserved_declarations() -> Result<BTreeSet<HostServiceDeclaration>
             .map_err(|_| CompositionError::InvalidContractId)?,
         HostServiceDeclaration::new::<SessionBindingContract>()
             .map_err(|_| CompositionError::InvalidContractId)?,
+        HostServiceDeclaration::new::<ArtifactAccessContract>()
+            .map_err(|_| CompositionError::InvalidContractId)?,
     ]))
 }
 
@@ -68,6 +71,7 @@ pub(crate) struct OperationServices<S: Store> {
     behavior: Behavior,
     supervisor: Supervisor<S>,
     owner: Owner,
+    artifacts: Arc<dyn ArtifactAccess>,
     revoked: CancellationToken,
     reserved: BTreeSet<HostServiceDeclaration>,
     marker: std::marker::PhantomData<fn() -> S>,
@@ -83,6 +87,7 @@ impl<S: Store + Send + Sync + 'static> OperationServices<S> {
         registry: OperationRegistry,
         supervisor: &Supervisor<S>,
         owner: &Owner,
+        artifacts: Arc<dyn ArtifactAccess>,
         revoked: CancellationToken,
         retention: crate::retention::RetentionLimits,
     ) -> Result<Self, CompositionError> {
@@ -102,6 +107,7 @@ impl<S: Store + Send + Sync + 'static> OperationServices<S> {
             behavior,
             supervisor: supervisor.clone(),
             owner: owner.clone(),
+            artifacts,
             revoked,
             reserved: reserved_declarations()?,
             marker: std::marker::PhantomData,
@@ -178,6 +184,7 @@ impl<S: Store + Send + Sync + 'static> HostServiceSource for OperationServices<S
             supervisor: self.supervisor.clone(),
             owner: self.owner.clone(),
         }))?;
+        set.provide::<ArtifactAccessContract>(Arc::clone(&self.artifacts))?;
         Ok(set)
     }
 }

@@ -1,5 +1,6 @@
 //! Backend-independent adaptation of a concrete store to the service handle.
 
+use crate::artifact::{ArtifactRecord, ConversationArtifactMeta, PutArtifact};
 use crate::commit::CommitReceipt;
 use crate::error::StoreError;
 use crate::history::{
@@ -14,6 +15,7 @@ use crate::mutation::{
 use crate::service::writer::{ConversationWriter, ReleaseWriter, StoreIdentity};
 use crate::store::ConversationStore;
 use crate::writer::Wait;
+use norte_core::BlobId;
 use std::any::Any;
 use std::sync::Arc;
 
@@ -231,5 +233,48 @@ where
     fn delete(&self, writer: Self::Writer, wait: &Wait) -> Result<(), StoreError> {
         let backend = self.take_writer(writer)?;
         self.store.delete(backend, wait)
+    }
+
+    fn put_artifact(
+        &self,
+        request: PutArtifact,
+        wait: &Wait,
+    ) -> Result<ConversationArtifactMeta, StoreError> {
+        self.store.put_artifact(request, wait)
+    }
+
+    fn get_artifact(
+        &self,
+        conversation: ConversationId,
+        id: BlobId,
+        wait: &Wait,
+    ) -> Result<Option<ArtifactRecord>, StoreError> {
+        self.store.get_artifact(conversation, id, wait)
+    }
+
+    fn artifact_meta(
+        &self,
+        conversation: ConversationId,
+        id: BlobId,
+        wait: &Wait,
+    ) -> Result<Option<ConversationArtifactMeta>, StoreError> {
+        self.store.artifact_meta(conversation, id, wait)
+    }
+
+    fn list_artifacts(
+        &self,
+        conversation: ConversationId,
+        wait: &Wait,
+    ) -> Result<Vec<ConversationArtifactMeta>, StoreError> {
+        self.store.list_artifacts(conversation, wait)
+    }
+
+    fn delete_artifact(
+        &self,
+        conversation: ConversationId,
+        id: BlobId,
+        wait: &Wait,
+    ) -> Result<bool, StoreError> {
+        self.store.delete_artifact(conversation, id, wait)
     }
 }

@@ -177,3 +177,38 @@ impl BlobStore for ArtifactStore {
         Ok(self.guard().blobs.contains_key(&id))
     }
 }
+
+#[async_trait]
+impl north_operation_api::ArtifactAccess for ArtifactStore {
+    async fn read_session_artifact(
+        &self,
+        principal: &Principal,
+        session: &raep_types::SessionId,
+        id: ArtifactId,
+    ) -> Result<Option<Vec<u8>>, RuntimeError> {
+        let blob_id = id.blob_id();
+        let bytes = {
+            let tables = self.guard();
+            tables
+                .blobs
+                .get(&blob_id)
+                .filter(|entry| {
+                    entry
+                        .owners
+                        .get(principal)
+                        .is_some_and(|sessions| sessions.contains(session))
+                })
+                .map(|entry| entry.bytes.clone())
+        };
+        let Some(bytes) = bytes else {
+            return Ok(None);
+        };
+        if BlobId::of(&bytes) != blob_id {
+            return Err(RuntimeError::Failed {
+                message: "artifact integrity check failed".to_owned(),
+                retryable: false,
+            });
+        }
+        Ok(Some(bytes))
+    }
+}
