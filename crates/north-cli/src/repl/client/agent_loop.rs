@@ -157,12 +157,19 @@ impl ReplClient {
                 .await
             {
                 Ok(out) => return Ok(out.execution),
-                Err(ReplClientError::Client(msg))
-                    if msg.to_ascii_lowercase().contains("not found")
-                        || msg.to_ascii_lowercase().contains("not_found")
-                        || msg.to_ascii_lowercase().contains("unknown") =>
-                {
+                Err(ReplClientError::NotFound(_)) => {
+                    let out: ActiveWire = self
+                        .invoke_sync(
+                            "north.agent-loop.execute",
+                            "0.3.0",
+                            ActiveInput {
+                                action: "active",
+                                conversation,
+                            },
+                        )
+                        .await?;
                     self.use_loop_query = false;
+                    return Ok(out.execution);
                 }
                 Err(err) => return Err(err),
             }
@@ -208,12 +215,21 @@ impl ReplClient {
                 .await
             {
                 Ok(page) => return Ok(page),
-                Err(ReplClientError::Client(msg))
-                    if msg.to_ascii_lowercase().contains("not found")
-                        || msg.to_ascii_lowercase().contains("not_found")
-                        || msg.to_ascii_lowercase().contains("unknown") =>
-                {
+                Err(ReplClientError::NotFound(_)) => {
+                    let page = self
+                        .invoke_sync(
+                            "north.agent-loop.execute",
+                            "0.3.0",
+                            ObserveInput {
+                                action: "observe",
+                                execution,
+                                after,
+                                limit,
+                            },
+                        )
+                        .await?;
                     self.use_loop_query = false;
+                    return Ok(page);
                 }
                 Err(err) => return Err(err),
             }

@@ -31,6 +31,9 @@ pub enum ReplClientError {
     /// Server denied session or operation authority.
     #[error("authority denied: {0}")]
     Denied(String),
+    /// Server rejected the request because the operation or target was not found.
+    #[error("target not found: {0}")]
+    NotFound(String),
     /// RAEP client-core failure.
     #[error("client error: {0}")]
     Client(String),
@@ -57,6 +60,11 @@ impl From<ClientCoreError<NetworkError>> for ReplClientError {
                 ) =>
             {
                 Self::Denied(format!("{:?}: {}", rej.code, rej.message))
+            }
+            ClientCoreError::Rejected(rej)
+                if matches!(rej.code, ErrorCode::Standard(StandardErrorCode::NotFound)) =>
+            {
+                Self::NotFound(format!("{:?}: {}", rej.code, rej.message))
             }
             other => Self::Client(other.to_string()),
         }

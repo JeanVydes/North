@@ -186,3 +186,36 @@ fn attachment_magic_detection_limits_and_modality_gating() -> Result<(), Box<dyn
     assert_eq!(ok.mime, "application/pdf");
     Ok(())
 }
+
+#[test]
+fn repl_client_error_maps_standard_not_found_and_denied_variants() {
+    use north_cli::repl::client::ReplClientError;
+    use north_client::{ClientCoreError, ProtocolRejection};
+    use north_domain::{ErrorCode, StandardErrorCode};
+    use raep_net::NetworkError;
+
+    let not_found: ClientCoreError<NetworkError> = ClientCoreError::Rejected(ProtocolRejection {
+        code: ErrorCode::Standard(StandardErrorCode::NotFound),
+        message: "target is not available".to_owned(),
+        replay_gap: None,
+    });
+    assert!(matches!(
+        ReplClientError::from(not_found),
+        ReplClientError::NotFound(ref msg) if msg.contains("target is not available")
+    ));
+
+    for code in [
+        StandardErrorCode::Forbidden,
+        StandardErrorCode::Unauthorized,
+    ] {
+        let denied: ClientCoreError<NetworkError> = ClientCoreError::Rejected(ProtocolRejection {
+            code: ErrorCode::Standard(code),
+            message: "access denied".to_owned(),
+            replay_gap: None,
+        });
+        assert!(matches!(
+            ReplClientError::from(denied),
+            ReplClientError::Denied(_)
+        ));
+    }
+}
