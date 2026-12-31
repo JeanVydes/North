@@ -16,7 +16,7 @@ ICR_REV = "76ddc5d3b00b5104485d37567eaef8adf52c8ae5"
 RAEP_SOURCE = f"git+https://github.com/JeanVydes/RAEP?rev={RAEP_REV}#{RAEP_REV}"
 ICR_SOURCE = f"git+https://github.com/JeanVydes/ICR?rev={ICR_REV}#{ICR_REV}"
 REQUIRED_MEMBERS = {
-    "north-runtime", "north-domain", "north-record-codec", "north-cli",
+    "north-runtime", "north-domain", "north-record-codec", "north-cli", "north-client",
     "north-daemon", "north-store-memory", "north-store-sql", "north-selection",
     "north-extension-api", "north-extension-host", "north-inference-api",
     "north-operation-api", "north-conversations",
@@ -54,6 +54,7 @@ def check(graph, stock_sqlite=True):
     # removed, moved to tests or builds, or hidden behind a target selector.
     for member, required in {
         "north-cli": {"raep-client", "raep-net", "north-domain", "north-selection"},
+        "north-client": {"raep-client", "north-domain", "north-selection"},
         "north-runtime": {"norte-core"},
         "north-domain": {"norte-core", "raep-types"},
         "north-daemon": {"icr", "norte", "raep-http", "raep-server", "north-domain", "north-selection", "north-extension-api", "north-extension-host", "north-inference-api"},
@@ -192,6 +193,42 @@ def check(graph, stock_sqlite=True):
     }
     if cli_norte:
         errors.append("CLI links non-neutral Norte SDK packages: " + ", ".join(sorted(cli_norte)))
+    client = closure(members.get("north-client"))
+    for forbidden in {
+        "north-runtime", "north-daemon", "north-cli", "north-extension-api",
+        "north-extension-host", "north-conversations", "north-agents", "north-tools",
+        "raep-server", "raep-http", "icr", "rusqlite",
+    }:
+        if forbidden in client:
+            errors.append(f"Client core closure reached {forbidden}")
+    for name in sorted(set(client)):
+        if storage_implementation(name):
+            errors.append(f"Concrete storage reached client core: {name}")
+    client_norte = {
+        name for name in client
+        if name == "norte" or (name.startswith("norte-") and name not in {"norte-core", "norte-types", "norte-macros"})
+    }
+    if client_norte:
+        errors.append("Client core links non-neutral Norte SDK packages: " + ", ".join(sorted(client_norte)))
+    client_pkg = packages.get(members.get("north-client"), {})
+    if "features" in client_pkg and client_pkg["features"] != {
+        "default": ["native", "browser"],
+        "native": ["dep:raep-net"],
+        "browser": ["dep:raep-web"],
+    }:
+        errors.append("Client core must isolate native and browser transports behind explicit features")
+    for declared in client_pkg.get("dependencies", []):
+        if declared["name"] == "tokio":
+            errors.append("Client core must not declare tokio directly")
+        if declared["name"] == "raep-net" and (
+            not declared["optional"] or declared.get("target") != 'cfg(not(target_family = "wasm"))'
+        ):
+            errors.append("Client core must declare raep-net as optional non-wasm dependency")
+        if declared["name"] == "raep-web" and (
+            not declared["optional"]
+            or declared.get("target") != 'cfg(all(target_arch = "wasm32", target_os = "unknown"))'
+        ):
+            errors.append("Client core must declare raep-web as optional wasm32-unknown-unknown dependency")
     api = closure(members.get("north-extension-api"))
     for forbidden in {"north-runtime", "north-daemon", "north-extension-host", "north-cli", "icr", "raep-types", "raep-client", "raep-server"}:
         if forbidden in api:

@@ -1578,6 +1578,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "north-client"
+version = "0.1.0"
+dependencies = [
+ "norte-core",
+ "north-domain",
+ "north-selection",
+ "raep-client",
+ "raep-net",
+ "raep-web",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "web-time",
+]
+
+[[package]]
 name = "north-conversations"
 version = "0.1.0"
 dependencies = [
@@ -1621,6 +1637,7 @@ dependencies = [
  "norte",
  "norte-core",
  "north-agents",
+ "north-client",
  "north-domain",
  "north-extension-api",
  "north-extension-host",
