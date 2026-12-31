@@ -28,7 +28,7 @@ pub fn active_at_mention(input: &str, cursor: usize) -> Option<(usize, &str)> {
     Some((start, query))
 }
 
-/// Returns up to [`MAX_RESULTS`] workspace file suggestions matching `query`.
+/// Returns up to `MAX_RESULTS` workspace file suggestions matching `query`.
 ///
 /// Performs a bounded breadth-first walk skipping `.git`, `target`, `node_modules`,
 /// `dist`, `build`, and hidden dot-directories (except `.github`).
