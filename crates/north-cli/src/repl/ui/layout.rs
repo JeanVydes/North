@@ -64,7 +64,7 @@ fn render_into(state: &ReplState, area: Rect, buf: &mut Buffer, hits: &mut UiHit
     hits.footer_mode_rect = footer::render_footer(state, footer_area, buf, &theme);
     composer::render_autocomplete(state, composer_area, buf, &theme, hits);
     overlays::render_toast(state, area, buf, &theme);
-    hits.overlay_rect = overlays::render_overlay(state, area, buf, &theme);
+    hits.overlay_rect = overlays::render_overlay(state, area, buf, &theme, hits);
 }
 
 fn render_header(state: &ReplState, area: Rect, buf: &mut Buffer, theme: &terminalui::Theme) {

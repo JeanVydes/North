@@ -37,8 +37,9 @@ pub fn apply_observe_page(state: &mut ReplState, page: ObservePageWire) -> bool 
                     }
                 }
                 LoopEventWire::ProvisionalReasoningDelta { index, text } => {
+                    let default_expanded = state.reasoning_expanded_default;
                     if let Some(exec) = state.execution.as_mut() {
-                        exec.push_reasoning_delta(index, &text);
+                        exec.push_reasoning_delta_with_default(index, &text, default_expanded);
                     }
                 }
                 LoopEventWire::ProvisionalToolCallStarted { call_id, name }

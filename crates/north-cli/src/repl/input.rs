@@ -90,15 +90,21 @@ fn dispatch_command(
             ReplAction::Redraw
         }
         KeyCommand::ToggleAllThinking => {
-            if !state.toggle_all_reasoning() {
-                state.set_toast("no thinking blocks in this session");
-            }
+            let expanded = state.toggle_all_reasoning();
+            state.set_toast(if expanded {
+                "thinking: auto-expand ON"
+            } else {
+                "thinking: auto-expand OFF"
+            });
             ReplAction::Redraw
         }
         KeyCommand::ToggleLatestTool => {
-            if !state.toggle_latest_tool() {
-                state.set_toast("no tool cards in this session");
-            }
+            let expanded = state.toggle_all_tools();
+            state.set_toast(if expanded {
+                "tools: expanded (new tools auto-expand)"
+            } else {
+                "tools: collapsed"
+            });
             ReplAction::Redraw
         }
         KeyCommand::ToggleDiff => {
@@ -150,11 +156,25 @@ fn dispatch_command(
         }
         KeyCommand::AutocompletePrev => {
             if context == KeyContext::OverlayPalette {
-                if let ActiveOverlay::Palette { selected, .. } = &mut state.overlay {
-                    *selected = selected.saturating_sub(1);
+                if let ActiveOverlay::Palette { query, selected } = &mut state.overlay {
+                    let count = filtered_palette(query).len();
+                    if count > 0 {
+                        *selected = if *selected == 0 {
+                            count.saturating_sub(1)
+                        } else {
+                            selected.saturating_sub(1)
+                        };
+                    }
                 }
             } else {
-                state.selected_suggestion = state.selected_suggestion.saturating_sub(1);
+                let count = state.suggestions.len();
+                if count > 0 {
+                    state.selected_suggestion = if state.selected_suggestion == 0 {
+                        count.saturating_sub(1)
+                    } else {
+                        state.selected_suggestion.saturating_sub(1)
+                    };
+                }
             }
             ReplAction::Redraw
         }
@@ -162,11 +182,17 @@ fn dispatch_command(
             if context == KeyContext::OverlayPalette {
                 if let ActiveOverlay::Palette { query, selected } = &mut state.overlay {
                     let count = filtered_palette(query).len();
-                    *selected = selected.saturating_add(1).min(count.saturating_sub(1));
+                    if count > 0 {
+                        let next = selected.saturating_add(1);
+                        *selected = if next >= count { 0 } else { next };
+                    }
                 }
             } else {
-                let max = state.suggestions.len().saturating_sub(1);
-                state.selected_suggestion = state.selected_suggestion.saturating_add(1).min(max);
+                let count = state.suggestions.len();
+                if count > 0 {
+                    let next = state.selected_suggestion.saturating_add(1);
+                    state.selected_suggestion = if next >= count { 0 } else { next };
+                }
             }
             ReplAction::Redraw
         }

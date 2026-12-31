@@ -23,6 +23,8 @@ pub enum ClickTarget {
     OpenToolDiff(String),
     /// Accept a slash-command suggestion row.
     SelectSuggestion(usize),
+    /// Accept a command palette row.
+    SelectPaletteItem(usize),
 }
 
 /// One clickable horizontal span on a single terminal row.
@@ -49,6 +51,8 @@ pub struct UiHitMap {
     pub footer_mode_rect: Option<Rect>,
     /// Bounds of the active centered overlay modal, if any.
     pub overlay_rect: Option<Rect>,
+    /// Bounds of the floating slash-command autocomplete popup, if visible.
+    pub autocomplete_rect: Option<Rect>,
     /// Clickable rows/badges painted in front-last order.
     pub rows: Vec<RowHit>,
     /// Exact terminal cursor position inside the composer (when no overlay is open).

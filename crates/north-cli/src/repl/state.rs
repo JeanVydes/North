@@ -111,6 +111,10 @@ pub struct ReplState {
     pub last_ctrl_c: Option<Instant>,
     /// Animation tick counter for smooth spinner/pulse frames.
     pub anim_frame: usize,
+    /// When `true`, newly created tool cards start expanded automatically.
+    pub tools_expanded_default: bool,
+    /// When `true`, newly created thinking blocks start expanded automatically.
+    pub reasoning_expanded_default: bool,
     /// Whether the event loop should exit cleanly.
     pub should_exit: bool,
 }
@@ -170,6 +174,8 @@ impl ReplState {
             history_cursor: None,
             last_ctrl_c: None,
             anim_frame: 0,
+            tools_expanded_default: false,
+            reasoning_expanded_default: false,
             should_exit: false,
         }
     }

@@ -9,13 +9,9 @@ use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 /// Translates one terminal mouse event into a [`ReplAction`].
 pub fn handle_mouse(state: &mut ReplState, mouse: MouseEvent) -> ReplAction {
     match mouse.kind {
-        MouseEventKind::ScrollUp => {
-            state.scroll_from_bottom = state.scroll_from_bottom.saturating_add(3);
-            ReplAction::Redraw
-        }
+        MouseEventKind::ScrollUp => scroll_list_or_transcript(state, mouse.column, mouse.row, true),
         MouseEventKind::ScrollDown => {
-            state.scroll_from_bottom = state.scroll_from_bottom.saturating_sub(3);
-            ReplAction::Redraw
+            scroll_list_or_transcript(state, mouse.column, mouse.row, false)
         }
         MouseEventKind::Down(MouseButton::Left) => {
             handle_left_click(state, mouse.column, mouse.row)
@@ -24,8 +20,54 @@ pub fn handle_mouse(state: &mut ReplState, mouse: MouseEvent) -> ReplAction {
     }
 }
 
+fn scroll_list_or_transcript(state: &mut ReplState, col: u16, row: u16, up: bool) -> ReplAction {
+    if let ActiveOverlay::Palette { query, selected } = &mut state.overlay {
+        let count = helpers::filtered_palette(query).len();
+        if count > 0 {
+            *selected = step_wrap(*selected, count, up);
+        }
+        return ReplAction::Redraw;
+    }
+    if state
+        .hit_map
+        .autocomplete_rect
+        .is_some_and(|r| UiHitMap::contains(r, col, row))
+        && !state.suggestions.is_empty()
+    {
+        state.selected_suggestion =
+            step_wrap(state.selected_suggestion, state.suggestions.len(), up);
+        return ReplAction::Redraw;
+    }
+    if up {
+        state.scroll_from_bottom = state.scroll_from_bottom.saturating_add(3);
+    } else {
+        state.scroll_from_bottom = state.scroll_from_bottom.saturating_sub(3);
+    }
+    ReplAction::Redraw
+}
+
+fn step_wrap(current: usize, count: usize, up: bool) -> usize {
+    if up {
+        if current == 0 {
+            count.saturating_sub(1)
+        } else {
+            current.saturating_sub(1)
+        }
+    } else if current.saturating_add(1) >= count {
+        0
+    } else {
+        current.saturating_add(1)
+    }
+}
+
 fn handle_left_click(state: &mut ReplState, col: u16, row: u16) -> ReplAction {
     if !matches!(state.overlay, ActiveOverlay::None) {
+        if let Some(ClickTarget::SelectPaletteItem(idx)) = state.hit_map.hit_row(col, row).cloned()
+            && let ActiveOverlay::Palette { selected, .. } = &mut state.overlay
+        {
+            *selected = idx;
+            return helpers::accept_palette(state);
+        }
         let in_composer = UiHitMap::contains(state.hit_map.composer_rect, col, row);
         let in_overlay = state
             .hit_map
@@ -44,6 +86,7 @@ fn handle_left_click(state: &mut ReplState, col: u16, row: u16) -> ReplAction {
                 state.selected_suggestion = idx;
                 helpers::accept_suggestion(state, true)
             }
+            ClickTarget::SelectPaletteItem(_) => ReplAction::None,
             ClickTarget::OpenToolDiff(call_id) => {
                 if state.open_tool_diff(&call_id) {
                     ReplAction::Redraw

@@ -9,10 +9,12 @@ impl ReplState {
         if !self.tool_order.iter().any(|id| id == &call_id) {
             self.tool_order.push(call_id.clone());
         }
-        let card = self
-            .tools
-            .entry(call_id.clone())
-            .or_insert_with(|| ToolCardState::new(call_id, name.clone()));
+        let default_expanded = self.tools_expanded_default;
+        let card = self.tools.entry(call_id.clone()).or_insert_with(|| {
+            let mut fresh = ToolCardState::new(call_id, name.clone());
+            fresh.expanded = default_expanded;
+            fresh
+        });
         if card.name == "tool" && name != "tool" {
             card.name = name;
         }
@@ -58,40 +60,35 @@ impl ReplState {
         false
     }
 
-    /// Toggles all reasoning blocks in the transcript and live execution.
+    /// Toggles auto-expand for all existing and future reasoning blocks.
+    ///
+    /// Returns the new global expanded state (`true` when expanded).
     pub fn toggle_all_reasoning(&mut self) -> bool {
-        let mut any_collapsed = false;
-        let mut count = 0usize;
-        if let Some(exec) = &self.execution {
-            for b in &exec.reasoning {
-                count = count.saturating_add(1);
-                if !b.expanded {
-                    any_collapsed = true;
-                }
-            }
-        }
-        for entry in &self.transcript {
-            for b in &entry.reasoning {
-                count = count.saturating_add(1);
-                if !b.expanded {
-                    any_collapsed = true;
-                }
-            }
-        }
-        if count == 0 {
-            return false;
-        }
+        let next = !self.reasoning_expanded_default;
+        self.reasoning_expanded_default = next;
         if let Some(exec) = &mut self.execution {
             for b in &mut exec.reasoning {
-                b.expanded = any_collapsed;
+                b.expanded = next;
             }
         }
         for entry in &mut self.transcript {
             for b in &mut entry.reasoning {
-                b.expanded = any_collapsed;
+                b.expanded = next;
             }
         }
-        true
+        next
+    }
+
+    /// Toggles auto-expand for all existing and future tool cards.
+    ///
+    /// Returns the new global expanded state (`true` when expanded).
+    pub fn toggle_all_tools(&mut self) -> bool {
+        let next = !self.tools_expanded_default;
+        self.tools_expanded_default = next;
+        for card in self.tools.values_mut() {
+            card.expanded = next;
+        }
+        next
     }
 
     /// Toggles collapsed/expanded state on the chronologically latest tool card.

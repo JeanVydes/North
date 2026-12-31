@@ -84,7 +84,7 @@ impl ReplClient {
         state: &mut ReplState,
         conversation: &str,
         replace_transcript: bool,
-    ) -> Result<(), ReplClientError> {
+    ) -> Result<bool, ReplClientError> {
         let out: ReadConversationWire = self
             .invoke_sync(
                 "north.conversations.read",
@@ -93,6 +93,8 @@ impl ReplClient {
             )
             .await?;
 
+        let prev_tools = state.tools.clone();
+        let prev_activity = state.activity_line.clone();
         let mut prev_expanded: BTreeMap<(String, u32), bool> = BTreeMap::new();
         for entry in &state.transcript {
             for block in &entry.reasoning {
@@ -131,7 +133,7 @@ impl ReplClient {
                             let expanded = prev_expanded
                                 .get(&(entry_id.clone(), r_idx))
                                 .copied()
-                                .unwrap_or(false);
+                                .unwrap_or(state.reasoning_expanded_default);
                             reasoning.push(ReasoningBlock {
                                 index: r_idx,
                                 text: r.text,
@@ -214,9 +216,11 @@ impl ReplClient {
             }
         }
 
-        if replace_transcript {
+        let mut changed = state.tools != prev_tools || state.activity_line != prev_activity;
+        if replace_transcript && state.transcript != rebuilt {
             state.transcript = rebuilt;
+            changed = true;
         }
-        Ok(())
+        Ok(changed)
     }
 }

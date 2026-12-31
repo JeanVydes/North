@@ -2,6 +2,7 @@
 
 mod modals;
 
+use super::hit::{ClickTarget, RowHit, UiHitMap};
 use super::paint::{draw_rounded_box, paint_line, wrap_plain};
 use crate::repl::input::filtered_palette;
 use crate::repl::state::{ActiveOverlay, ReplState};
@@ -18,11 +19,12 @@ pub(super) fn render_overlay(
     area: Rect,
     buf: &mut Buffer,
     theme: &Theme,
+    hits: &mut UiHitMap,
 ) -> Option<Rect> {
     match &state.overlay {
         ActiveOverlay::None => None,
         ActiveOverlay::Palette { query, selected } => {
-            Some(render_palette(query, *selected, area, buf, theme))
+            Some(render_palette(query, *selected, area, buf, theme, hits))
         }
         ActiveOverlay::Help => Some(modals::render_help(area, buf, theme)),
         ActiveOverlay::Diff {
@@ -98,12 +100,17 @@ pub(super) fn centered(area: Rect, w: u16, h: u16) -> Rect {
     Rect::new(x, y, width, height)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "palette modal, scroll window, and row hits"
+)]
 fn render_palette(
     query: &str,
     selected: usize,
     area: Rect,
     buf: &mut Buffer,
     theme: &Theme,
+    hits: &mut UiHitMap,
 ) -> Rect {
     let items = filtered_palette(query);
     let rect = centered(area, 72, 16);
@@ -149,9 +156,11 @@ fn render_palette(
         ]),
     );
     let sel = selected.min(items.len().saturating_sub(1));
-    let rows = usize::from(inner.height.saturating_sub(2));
-    for (idx, item) in items.iter().take(rows).enumerate() {
-        let active = idx == sel;
+    let rows = usize::from(inner.height.saturating_sub(2)).max(1);
+    let start = sel.saturating_add(1).saturating_sub(rows);
+    for (idx, item) in items.iter().skip(start).take(rows).enumerate() {
+        let abs = start.saturating_add(idx);
+        let active = abs == sel;
         let bg = if active {
             theme.secondary
         } else {
@@ -196,6 +205,12 @@ fn render_palette(
                 Span::styled(" ".repeat(tail), Style::default().bg(bg)),
             ]),
         );
+        hits.rows.push(RowHit {
+            row: y,
+            x_start: inner.x,
+            x_end: inner.right(),
+            target: ClickTarget::SelectPaletteItem(abs),
+        });
     }
     rect
 }

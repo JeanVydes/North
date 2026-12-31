@@ -148,6 +148,16 @@ impl ActiveExecutionState {
 
     /// Appends one exposed reasoning summary chunk (collapsed by default).
     pub fn push_reasoning_delta(&mut self, index: u32, delta: &str) {
+        self.push_reasoning_delta_with_default(index, delta, false);
+    }
+
+    /// Appends one exposed reasoning summary chunk using `default_expanded` for new blocks.
+    pub fn push_reasoning_delta_with_default(
+        &mut self,
+        index: u32,
+        delta: &str,
+        default_expanded: bool,
+    ) {
         if self.text.is_empty() {
             self.phase = ExecutionPhaseView::Thinking;
         }
@@ -157,7 +167,7 @@ impl ActiveExecutionState {
             self.reasoning.push(ReasoningBlock {
                 index,
                 text: delta.to_owned(),
-                expanded: false,
+                expanded: default_expanded,
             });
         }
         if !self
