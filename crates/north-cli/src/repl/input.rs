@@ -24,6 +24,11 @@ pub enum ReplAction {
     Redraw,
     /// Submit the current composer buffer (slash command or prompt).
     Submit(String),
+    /// Submit the full inline [`ComposerDraft`](crate::repl::state::ComposerDraft) preserving
+    /// exact order of text and attachment chips.
+    SubmitDraft,
+    /// Read and paste text or image bytes from the system clipboard.
+    PasteClipboard,
     /// Cancel active execution (or clear composer / double-press quit).
     CancelOrExit,
     /// Open a new session tab.
@@ -68,13 +73,18 @@ pub fn handle_key_with(
 }
 
 /// Handles a bracketed paste event cleanly without prematurely submitting newlines.
+///
+/// Absolute dropped file paths / `file://` URIs pointing to supported media/documents are
+/// staged as inline attachment chips; pasted text longer than 64 characters becomes a visual chip.
 pub fn handle_paste(state: &mut ReplState, text: &str) -> ReplAction {
     if text.is_empty() {
         return ReplAction::None;
     }
     match &mut state.overlay {
         ActiveOverlay::None => {
-            state.composer_insert_str(text);
+            if !try_stage_dropped_file(state, text) {
+                let _ = state.composer_paste_text(text);
+            }
             refresh_suggestions(state);
             ReplAction::Redraw
         }
@@ -89,6 +99,67 @@ pub fn handle_paste(state: &mut ReplState, text: &str) -> ReplAction {
             ReplAction::None
         }
     }
+}
+
+fn try_stage_dropped_file(state: &mut ReplState, raw: &str) -> bool {
+    use crate::repl::precedence::resolve_selection;
+    use crate::repl::state::{detect_mime_with_path, stage_attachment};
+    use std::io::Read;
+    use std::path::Path;
+
+    let trimmed = raw.trim();
+    if trimmed.contains('\n') || trimmed.contains('\r') {
+        return false;
+    }
+    let unquoted = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .or_else(|| trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')))
+        .unwrap_or(trimmed);
+    let candidate = unquoted.strip_prefix("file://").unwrap_or(unquoted);
+    if !candidate.starts_with('/') {
+        return false;
+    }
+    let path = Path::new(candidate);
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let mut sample = [0u8; 4096];
+    let Ok(n) = std::fs::File::open(path).and_then(|mut f| f.read(&mut sample)) else {
+        return false;
+    };
+    let slice = sample.get(..n).unwrap_or(&[]);
+    if detect_mime_with_path(path, slice).is_none() {
+        return false;
+    }
+    let active_binding = state
+        .catalog
+        .as_ref()
+        .and_then(|c| resolve_selection(&state.layers, c).ok())
+        .map(|eff| eff.binding);
+    match stage_attachment(
+        path,
+        slice,
+        meta.len(),
+        state.draft.attachments().len(),
+        active_binding.as_ref(),
+    ) {
+        Ok(item) => {
+            let msg = format!(
+                "attached {} ({}, {} B)",
+                item.display_name(),
+                item.mime,
+                item.bytes
+            );
+            state.composer_insert_attachment(item);
+            state.set_toast(msg);
+        }
+        Err(err) => state.set_toast(err.to_string()),
+    }
+    true
 }
 
 fn active_context(state: &ReplState) -> KeyContext {

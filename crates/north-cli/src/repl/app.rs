@@ -2,9 +2,11 @@
 
 mod commands;
 mod session_switch;
+mod submit;
 
 use session_switch::hydrate_session;
 pub(super) use session_switch::{open_conversation_by_id, open_new_tab};
+pub use submit::handle_submit_draft;
 
 use super::ReplLaunchArgs;
 use super::client::{ReplClient, ReplClientError, connect_and_attach};

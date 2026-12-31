@@ -48,3 +48,106 @@ pub(super) fn copy_osc52(writer: &mut impl Write, text: &str) -> io::Result<()> 
     write!(writer, "\x1b]52;c;{encoded}\x07")?;
     writer.flush()
 }
+
+/// Content retrieved from the system clipboard via platform CLI tools (no extra crates).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ClipboardRead {
+    /// Raw image bytes captured from clipboard (`name` carries synthetic extension).
+    Image { name: String, data: Vec<u8> },
+    /// Plain UTF-8 text captured from clipboard.
+    Text(String),
+    /// No clipboard helper succeeded or clipboard was empty.
+    Unavailable,
+}
+
+/// Reads an image or text payload from the system clipboard (`wl-paste`, `xclip`, or `pbpaste`).
+#[must_use]
+pub(super) fn read_system_clipboard() -> ClipboardRead {
+    use std::process::{Command, Stdio};
+
+    for (mime, ext) in [
+        ("image/png", "png"),
+        ("image/jpeg", "jpg"),
+        ("image/webp", "webp"),
+        ("image/gif", "gif"),
+    ] {
+        if let Ok(out) = Command::new("wl-paste")
+            .args(["--no-newline", "--type", mime])
+            .stderr(Stdio::null())
+            .output()
+            && out.status.success()
+            && !out.stdout.is_empty()
+        {
+            return ClipboardRead::Image {
+                name: format!("clipboard-image.{ext}"),
+                data: out.stdout,
+            };
+        }
+        if let Ok(out) = Command::new("xclip")
+            .args(["-selection", "clipboard", "-t", mime, "-o"])
+            .stderr(Stdio::null())
+            .output()
+            && out.status.success()
+            && !out.stdout.is_empty()
+        {
+            return ClipboardRead::Image {
+                name: format!("clipboard-image.{ext}"),
+                data: out.stdout,
+            };
+        }
+    }
+    for (prog, args) in [
+        ("wl-paste", &["--no-newline"][..]),
+        ("xclip", &["-selection", "clipboard", "-o"][..]),
+        ("pbpaste", &[][..]),
+    ] {
+        if let Ok(out) = Command::new(prog).args(args).stderr(Stdio::null()).output()
+            && out.status.success()
+            && !out.stdout.is_empty()
+            && let Ok(text) = String::from_utf8(out.stdout)
+        {
+            return ClipboardRead::Text(text);
+        }
+    }
+    ClipboardRead::Unavailable
+}
+
+/// Applies a system clipboard read onto `state`, staging images as inline chips.
+pub(super) fn apply_system_clipboard(state: &mut crate::repl::state::ReplState) {
+    use crate::repl::precedence::resolve_selection;
+    use crate::repl::state::stage_attachment_bytes;
+
+    match read_system_clipboard() {
+        ClipboardRead::Image { name, data } => {
+            let active_binding = state
+                .catalog
+                .as_ref()
+                .and_then(|c| resolve_selection(&state.layers, c).ok())
+                .map(|eff| eff.binding);
+            match stage_attachment_bytes(
+                &name,
+                data,
+                state.draft.attachments().len(),
+                active_binding.as_ref(),
+            ) {
+                Ok(item) => {
+                    let msg = format!(
+                        "attached {} ({}, {} B)",
+                        item.display_name(),
+                        item.mime,
+                        item.bytes
+                    );
+                    state.composer_insert_attachment(item);
+                    state.set_toast(msg);
+                }
+                Err(err) => state.set_toast(err.to_string()),
+            }
+        }
+        ClipboardRead::Text(text) => {
+            let _ = crate::repl::input::handle_paste(state, &text);
+        }
+        ClipboardRead::Unavailable => {
+            state.set_toast("system clipboard unavailable (use terminal paste)");
+        }
+    }
+}

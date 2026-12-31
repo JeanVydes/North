@@ -177,6 +177,15 @@ pub struct AgentInfoWire {
 pub struct ModalityLimitWire {
     /// Modality name (`text`, `image`, `document`, etc.).
     pub modality: String,
+    /// Optional explicit MIME allow-list declared by the model/provider.
+    #[serde(default)]
+    pub mime_types: Vec<String>,
+    /// Optional maximum single-item byte size declared by the model/provider.
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+    /// Optional maximum items of this modality per prompt.
+    #[serde(default)]
+    pub max_count: Option<u32>,
 }
 
 /// Reasoning capability descriptor from catalog.

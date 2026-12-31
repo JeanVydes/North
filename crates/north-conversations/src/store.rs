@@ -4,6 +4,7 @@
 //! there is no open-transaction state between calls. Async consumers must
 //! run these operations as owned blocking work and collect completion.
 
+use crate::artifact::{ArtifactRecord, ConversationArtifactMeta, PutArtifact};
 use crate::commit::CommitReceipt;
 use crate::error::StoreError;
 use crate::history::{
@@ -16,47 +17,32 @@ use crate::mutation::{
     TransitionConversation,
 };
 use crate::writer::Wait;
+use norte_core::BlobId;
 
 /// Storage of complete conversational histories, independent of any
 /// execution, agent, model, or tool concepts.
 pub trait ConversationStore: Send + Sync {
     /// Non-clonable logical-writer ownership for one conversation.
-    ///
-    /// Owned by the caller. The service adapter explicitly calls
-    /// [`Self::release_writer`] on every path and also invokes that release
-    /// path from `ConversationWriter::drop` as a safety net. A backend writer
-    /// must therefore release any OS or logical resources when dropped,
-    /// including after a failed release, so an abandoned handle cannot retain
-    /// the conversation indefinitely.
     type Writer: Send;
 
     /// Creates a conversation atomically.
-    ///
     /// # Errors
-    ///
-    /// Returns the original receipt for an exact retry, `RetiredConversation`
-    /// for a deleted identity, and `AlreadyExists` for a different creation.
+    /// Returns the original receipt on retry, `RetiredConversation` if deleted, or `AlreadyExists`.
     fn create(&self, request: CreateConversation, wait: &Wait)
     -> Result<CommitReceipt, StoreError>;
 
     /// Lists conversations in identity order, isolating corrupt entries.
-    ///
     /// # Errors
-    ///
-    /// Fails only for backend enumeration failures or a cancelled/timed-out wait.
+    /// Fails only for enumeration failures or a cancelled/timed-out wait.
     fn list(&self, query: ConversationQuery, wait: &Wait) -> Result<ConversationPage, StoreError>;
 
     /// Returns active information, or `None` when absent.
-    ///
     /// # Errors
-    ///
     /// Returns `Corrupt` when the stored conversation is invalid.
     fn get(&self, id: ConversationId, wait: &Wait) -> Result<Option<ConversationInfo>, StoreError>;
 
     /// Returns a snapshot of the active segment head, or `None` when absent.
-    ///
     /// # Errors
-    ///
     /// Returns `Corrupt` when the stored conversation is invalid.
     fn head(
         &self,
@@ -64,11 +50,8 @@ pub trait ConversationStore: Send + Sync {
         wait: &Wait,
     ) -> Result<Option<ConversationSnapshot>, StoreError>;
 
-    /// Returns a snapshot of one published segment, or `None` when the
-    /// conversation or segment is not part of the published chain.
-    ///
+    /// Returns a snapshot of one published segment, or `None` when absent.
     /// # Errors
-    ///
     /// Returns `Corrupt` when the stored conversation is invalid.
     fn snapshot(
         &self,
@@ -77,14 +60,8 @@ pub trait ConversationStore: Send + Sync {
         wait: &Wait,
     ) -> Result<Option<ConversationSnapshot>, StoreError>;
 
-    /// Returns the published information of one segment belonging to the
-    /// conversation, or `None` when the conversation or segment is absent.
-    ///
-    /// Only committed successor segments are visible; prepared but
-    /// unpublished files are never exposed.
-    ///
+    /// Returns published info for one segment, or `None` when absent.
     /// # Errors
-    ///
     /// Returns `Corrupt` when the published chain is invalid.
     fn segment_info(
         &self,
@@ -94,20 +71,12 @@ pub trait ConversationStore: Send + Sync {
     ) -> Result<Option<ConversationInfo>, StoreError>;
 
     /// Reads one bounded page through a snapshot.
-    ///
     /// # Errors
-    ///
-    /// Returns `SnapshotUnavailable` when the snapshot is no longer readable
-    /// and `InvalidInput::InconsistentSnapshot` when it does not identify a
-    /// commit of its segment.
+    /// Returns `SnapshotUnavailable` or `InvalidInput::InconsistentSnapshot`.
     fn read(&self, request: ReadRequest, wait: &Wait) -> Result<MessagePage, StoreError>;
 
-    /// Resolves one historical message reference.
-    ///
-    /// Absence is `Ok(None)`.
-    ///
+    /// Resolves one historical message reference (`Ok(None)` when absent).
     /// # Errors
-    ///
     /// Returns `Corrupt` when the containing segment is invalid.
     fn resolve(
         &self,
@@ -115,14 +84,9 @@ pub trait ConversationStore: Send + Sync {
         wait: &Wait,
     ) -> Result<Option<MessageEntry>, StoreError>;
 
-    /// Finds the most recent published entry matching `item_id` anywhere in
-    /// `conversation`'s published segment chain, walking backwards from head.
-    ///
-    /// Absence is `Ok(None)`.
-    ///
+    /// Finds the latest published entry matching `item_id`, walking from head.
     /// # Errors
-    ///
-    /// Returns `Corrupt` when the published chain or containing segment is invalid.
+    /// Returns `Corrupt` when the chain or segment is invalid.
     fn find_item(
         &self,
         conversation: ConversationId,
@@ -260,8 +224,64 @@ pub trait ConversationStore: Send + Sync {
     /// Deletes a whole conversation and consumes its writer.
     ///
     /// # Errors
-    ///
-    /// Returns `DeleteIncomplete` when the durable deletion decision was
-    /// recorded but physical removal did not finish.
+    /// Returns `DeleteIncomplete` if durable deletion recorded before removal finishes.
     fn delete(&self, writer: Self::Writer, wait: &Wait) -> Result<(), StoreError>;
+
+    /// Persists an immutable artifact owned by `request.conversation`.
+    /// # Errors
+    /// Returns `Unsupported` when the backend does not store artifacts.
+    fn put_artifact(
+        &self,
+        _request: PutArtifact,
+        _wait: &Wait,
+    ) -> Result<ConversationArtifactMeta, StoreError> {
+        Err(StoreError::Unsupported)
+    }
+
+    /// Reads verified artifact bytes and metadata scoped to `conversation`.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported or `Corrupt` on digest mismatch.
+    fn get_artifact(
+        &self,
+        _conversation: ConversationId,
+        _id: BlobId,
+        _wait: &Wait,
+    ) -> Result<Option<ArtifactRecord>, StoreError> {
+        Err(StoreError::Unsupported)
+    }
+
+    /// Reads verified artifact metadata scoped to `conversation`.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported or `Corrupt` on invalid metadata.
+    fn artifact_meta(
+        &self,
+        _conversation: ConversationId,
+        _id: BlobId,
+        _wait: &Wait,
+    ) -> Result<Option<ConversationArtifactMeta>, StoreError> {
+        Err(StoreError::Unsupported)
+    }
+
+    /// Lists all artifacts owned by `conversation` in deterministic order.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported or `Corrupt` on invalid metadata.
+    fn list_artifacts(
+        &self,
+        _conversation: ConversationId,
+        _wait: &Wait,
+    ) -> Result<Vec<ConversationArtifactMeta>, StoreError> {
+        Err(StoreError::Unsupported)
+    }
+
+    /// Deletes one artifact from `conversation`; returns whether it existed.
+    /// # Errors
+    /// Returns `Unsupported` when unsupported or a backend failure.
+    fn delete_artifact(
+        &self,
+        _conversation: ConversationId,
+        _id: BlobId,
+        _wait: &Wait,
+    ) -> Result<bool, StoreError> {
+        Err(StoreError::Unsupported)
+    }
 }

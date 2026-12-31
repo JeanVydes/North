@@ -44,6 +44,7 @@ fn sample_catalog() -> CatalogSnapshot {
             is_default: true,
             max_context: Some(1_000_000),
             input_modalities: vec!["text".to_owned()],
+            modality_limits: Vec::new(),
             reasoning: ReasoningCapsView {
                 supported: true,
                 can_disable: true,
@@ -263,7 +264,6 @@ fn sessions_modal_filters_and_scroll_pill_resets_scroll() {
         ReplAction::OpenConversation("conv-22222222".to_owned())
     );
     assert!(matches!(state.overlay, ActiveOverlay::None));
-
     for i in 0..40 {
         state.push_entry(TranscriptEntry {
             id: format!("u-{i}"),

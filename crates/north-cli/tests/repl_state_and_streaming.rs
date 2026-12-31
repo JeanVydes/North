@@ -156,6 +156,7 @@ fn attachment_magic_detection_limits_and_modality_gating() -> Result<(), Box<dyn
         is_default: true,
         max_context: None,
         input_modalities: vec!["text".to_owned()],
+        modality_limits: Vec::new(),
         reasoning: ReasoningCapsView {
             supported: false,
             can_disable: true,

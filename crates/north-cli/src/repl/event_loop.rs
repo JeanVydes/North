@@ -4,7 +4,7 @@ mod clipboard;
 mod poll;
 
 use super::ReplLaunchArgs;
-use super::app::{ReplError, bootstrap_state, connect_initial, handle_submit};
+use super::app::{ReplError, bootstrap_state, connect_initial, handle_submit, handle_submit_draft};
 use super::client::ReplClient;
 use super::input::{ReplAction, handle_key, handle_mouse, handle_paste};
 use super::state::{ActiveOverlay, ReplState};
@@ -100,46 +100,14 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
                 // Always drain terminal input first so keystrokes, arrows, and clicks
                 // never stall behind background network polling.
                 while event::poll(Duration::ZERO)? {
-                    match event::read()? {
-                        Event::Key(key) => {
-                            let action = handle_key(&mut state, key);
-                            apply_action(
-                                action,
-                                &mut client,
-                                &mut state,
-                                &config_path,
-                                &mut last_observe,
-                                &mut dirty,
-                            )
-                            .await;
-                        }
-                        Event::Mouse(mouse) => {
-                            let action = handle_mouse(&mut state, mouse);
-                            apply_action(
-                                action,
-                                &mut client,
-                                &mut state,
-                                &config_path,
-                                &mut last_observe,
-                                &mut dirty,
-                            )
-                            .await;
-                        }
-                        Event::Paste(text) => {
-                            let action = handle_paste(&mut state, &text);
-                            apply_action(
-                                action,
-                                &mut client,
-                                &mut state,
-                                &config_path,
-                                &mut last_observe,
-                                &mut dirty,
-                            )
-                            .await;
-                        }
-                        Event::Resize(_, _) => dirty = true,
-                        _ => {}
-                    }
+                    let action = match event::read()? {
+                        Event::Key(key) => handle_key(&mut state, key),
+                        Event::Mouse(mouse) => handle_mouse(&mut state, mouse),
+                        Event::Paste(text) => handle_paste(&mut state, &text),
+                        Event::Resize(_, _) => ReplAction::Redraw,
+                        _ => ReplAction::None,
+                    };
+                    apply_action(action, &mut client, &mut state, &config_path, &mut last_observe, &mut dirty).await;
                     if state.should_exit {
                         break;
                     }
@@ -219,6 +187,22 @@ async fn apply_action(
             *last_observe = Instant::now()
                 .checked_sub(OBSERVE_INTERVAL)
                 .unwrap_or_else(Instant::now);
+            *dirty = true;
+        }
+        ReplAction::SubmitDraft => {
+            let text = state.draft.expanded_text();
+            state.record_history(&text);
+            handle_submit_draft(client, state).await;
+            if let Some(conn) = client.as_mut() {
+                let _ = conn.drain_buffered_events(state).await;
+            }
+            *last_observe = Instant::now()
+                .checked_sub(OBSERVE_INTERVAL)
+                .unwrap_or_else(Instant::now);
+            *dirty = true;
+        }
+        ReplAction::PasteClipboard => {
+            clipboard::apply_system_clipboard(state);
             *dirty = true;
         }
         ReplAction::CancelOrExit => {

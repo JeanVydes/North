@@ -99,6 +99,7 @@ pub(super) async fn serve_bound<
     let started = start_host(
         &supervisor,
         &owner,
+        Arc::clone(&artifacts),
         revoked.clone(),
         prepared,
         Arc::clone(&input.agents),
@@ -193,9 +194,11 @@ type HostOps = (
     Option<wire::TextServices>,
 );
 
+#[allow(clippy::too_many_arguments, reason = "wires host services")]
 async fn start_host<S, P>(
     supervisor: &Supervisor<S>,
     owner: &Owner,
+    artifacts: Arc<wire::ArtifactStore>,
     revoked: CancellationToken,
     prepared: Result<PreparedServices<S, P>, DaemonError<S::Error>>,
     agents: Arc<dyn north_agents::AgentRegistry>,
@@ -207,7 +210,7 @@ where
     P: Fn(&ScopeCheck) -> bool + Send + Sync + 'static,
 {
     let ((ops, permits), source, text) = prepared?;
-    let operations = OperationServices::new(ops, supervisor, owner, revoked, retention)
+    let operations = OperationServices::new(ops, supervisor, owner, artifacts, revoked, retention)
         .map_err(|_| DaemonError::Composition)?;
     let services = HostServices {
         inference: source,

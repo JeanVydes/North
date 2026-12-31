@@ -181,6 +181,19 @@ impl ReasoningCapsView {
     }
 }
 
+/// Per-modality capability limits reported by `north.agent-loop.catalog@0.1.0`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CatalogModalityLimit {
+    /// Modality identifier (`text`, `image`, `document`, `audio`, `video`).
+    pub modality: String,
+    /// Accepted MIME types when explicitly declared (empty means modality-level acceptance).
+    pub mime_types: Vec<String>,
+    /// Maximum single attachment size in bytes when declared.
+    pub max_bytes: Option<u64>,
+    /// Maximum attachments of this modality per request when declared.
+    pub max_count: Option<u32>,
+}
+
 /// Catalog descriptor of one authorized model binding (zero credentials).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogBinding {
@@ -196,6 +209,8 @@ pub struct CatalogBinding {
     pub max_context: Option<u64>,
     /// Supported input modalities (`text`, `image`, `document`, etc.).
     pub input_modalities: Vec<String>,
+    /// Detailed per-modality MIME, size, and count limits.
+    pub modality_limits: Vec<CatalogModalityLimit>,
     /// Effective reasoning capabilities.
     pub reasoning: ReasoningCapsView,
 }

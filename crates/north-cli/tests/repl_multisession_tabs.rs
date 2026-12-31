@@ -46,7 +46,7 @@ fn multisession_tabs_preserve_history_drafts_and_background_streams()
         reasoning: Vec::new(),
         tool_call_ids: Vec::new(),
     });
-    "draft-alpha".clone_into(&mut state.composer);
+    state.composer_set("draft-alpha".to_owned());
     state.execution = Some(ActiveExecutionState::new("exec-alpha".to_owned()));
 
     // Open a second tab; alpha's history, draft, and execution stay intact.
@@ -56,7 +56,7 @@ fn multisession_tabs_preserve_history_drafts_and_background_streams()
     assert_eq!(state.transcript, [] as [TranscriptEntry; 0]);
     assert_eq!(state.composer, "");
     assert!(state.execution.is_none());
-    "draft-beta".clone_into(&mut state.composer);
+    state.composer_set("draft-beta".to_owned());
     assert!(state.any_tab_streaming());
 
     // Simulate background polling on tab 0 while tab 1 remains focused.

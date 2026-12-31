@@ -218,7 +218,7 @@ fn attach_file(state: &mut ReplState, raw_path: &str) {
             return;
         }
     };
-    let mut header = [0u8; 16];
+    let mut header = [0u8; 4096];
     let n = match std::fs::File::open(path).and_then(|mut f| f.read(&mut header)) {
         Ok(n) => n,
         Err(err) => {
@@ -236,13 +236,13 @@ fn attach_file(state: &mut ReplState, raw_path: &str) {
         path,
         header_slice,
         meta.len(),
-        state.attachments.len(),
+        state.draft.attachments().len(),
         active_binding.as_ref(),
     ) {
         Ok(item) => {
             let mime = item.mime;
             let bytes = item.bytes;
-            state.attachments.push(item);
+            state.composer_insert_attachment(item);
             state.set_toast(format!("staged {raw_path} ({mime}, {bytes} B)"));
         }
         Err(err) => state.set_toast(err.to_string()),

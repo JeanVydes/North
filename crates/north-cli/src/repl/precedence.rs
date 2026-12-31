@@ -11,8 +11,8 @@ mod types;
 
 pub use resolve::{resolve_selection, validate_effort};
 pub use types::{
-    CatalogAgent, CatalogBinding, CatalogSnapshot, EffortSpec, ModelSelector, ReasoningCapsView,
-    SessionAgentPolicyView,
+    CatalogAgent, CatalogBinding, CatalogModalityLimit, CatalogSnapshot, EffortSpec, ModelSelector,
+    ReasoningCapsView, SessionAgentPolicyView,
 };
 
 use thiserror::Error;

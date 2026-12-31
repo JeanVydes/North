@@ -5,6 +5,7 @@ use crossterm::event::{KeyCode as Kc, KeyModifiers as Km};
 
 type BindingRow = (Ctx, Kc, Km, Cmd, &'static str, Option<&'static str>);
 
+#[allow(clippy::too_many_lines, reason = "declarative keybind table")]
 #[rustfmt::skip]
 pub(super) fn default_bindings() -> Vec<KeyBinding> {
     let (c, a, s, n) = (Km::CONTROL, Km::ALT, Km::SHIFT, Km::NONE);
@@ -72,6 +73,13 @@ pub(super) fn default_bindings() -> Vec<KeyBinding> {
         (Ctx::Composer, Kc::End, c, Cmd::ScrollBottom, "Jump to latest message", None),
         (Ctx::Composer, Kc::Left, n, Cmd::CursorLeft, "Move cursor left", None),
         (Ctx::Composer, Kc::Right, n, Cmd::CursorRight, "Move cursor right", None),
+        (Ctx::Composer, Kc::Left, s, Cmd::SelectLeft, "Extend selection left", None),
+        (Ctx::Composer, Kc::Right, s, Cmd::SelectRight, "Extend selection right", None),
+        (Ctx::Composer, Kc::Char('a'), c, Cmd::SelectAll, "Select entire draft", None),
+        (Ctx::Composer, Kc::Char('z'), c, Cmd::Undo, "Undo composer edit", None),
+        (Ctx::Composer, Kc::Char('y'), c, Cmd::Redo, "Redo composer edit", None),
+        (Ctx::Composer, Kc::Char('z'), a, Cmd::Redo, "Redo composer edit (alt)", None),
+        (Ctx::Composer, Kc::Char('v'), c, Cmd::PasteClipboard, "Paste text or image from clipboard", None),
         (Ctx::Composer, Kc::Home, n, Cmd::CursorHome, "Move cursor to line start", None),
         (Ctx::Composer, Kc::End, n, Cmd::CursorEnd, "Move cursor to line end", None),
         (Ctx::Composer, Kc::Delete, n, Cmd::DeleteForward, "Delete character forward", None),

@@ -164,6 +164,29 @@ pub(super) fn dispatch_command(
             state.history_cursor = None;
             ReplAction::Redraw
         }
+        KeyCommand::Undo => {
+            let _ = state.composer_undo();
+            super::helpers::refresh_suggestions(state);
+            ReplAction::Redraw
+        }
+        KeyCommand::Redo => {
+            let _ = state.composer_redo();
+            super::helpers::refresh_suggestions(state);
+            ReplAction::Redraw
+        }
+        KeyCommand::SelectLeft => {
+            let _ = state.composer_select_left();
+            ReplAction::Redraw
+        }
+        KeyCommand::SelectRight => {
+            let _ = state.composer_select_right();
+            ReplAction::Redraw
+        }
+        KeyCommand::SelectAll => {
+            state.composer_select_all();
+            ReplAction::Redraw
+        }
+        KeyCommand::PasteClipboard => ReplAction::PasteClipboard,
         KeyCommand::Submit => {
             if context == KeyContext::OverlayPalette {
                 return accept_palette(state);
@@ -171,15 +194,30 @@ pub(super) fn dispatch_command(
             if context == KeyContext::OverlaySessions {
                 return accept_sessions(state);
             }
-            let text = state.composer_take();
             state.suggestions.clear();
             state.selected_suggestion = 0;
             state.history_cursor = None;
             state.scroll_from_bottom = 0;
-            if text.trim().is_empty() {
-                ReplAction::Redraw
-            } else {
+            if !state.composer_has_submittable_content() {
+                state.composer_clear();
+                return ReplAction::Redraw;
+            }
+            if state.draft.attachments().is_empty() && state.attachments.is_empty() {
+                let text = state.composer_take();
                 ReplAction::Submit(text)
+            } else {
+                let text = state.draft.expanded_text();
+                if text.trim_start().starts_with('/')
+                    && matches!(
+                        crate::repl::command::parse_slash_command(&text),
+                        Ok(Some(_))
+                    )
+                {
+                    let cmd_text = state.composer_take_plain_keeping_attachments();
+                    ReplAction::Submit(cmd_text)
+                } else {
+                    ReplAction::SubmitDraft
+                }
             }
         }
         KeyCommand::HistoryPrev => history_step(state, true),

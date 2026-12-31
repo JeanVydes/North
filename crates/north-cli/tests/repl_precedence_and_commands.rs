@@ -42,6 +42,7 @@ fn fixture_catalog(policy: SessionAgentPolicyView, default_agent: Option<&str>) 
                 is_default: true,
                 max_context: Some(128_000),
                 input_modalities: vec!["text".to_owned(), "image".to_owned()],
+                modality_limits: Vec::new(),
                 reasoning: ReasoningCapsView {
                     supported: true,
                     can_disable: false,
@@ -58,6 +59,7 @@ fn fixture_catalog(policy: SessionAgentPolicyView, default_agent: Option<&str>) 
                 is_default: false,
                 max_context: Some(64_000),
                 input_modalities: vec!["text".to_owned()],
+                modality_limits: Vec::new(),
                 reasoning: ReasoningCapsView {
                     supported: true,
                     can_disable: true,
