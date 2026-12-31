@@ -85,6 +85,8 @@ pub struct ActiveExecutionState {
     pub steps: Vec<LiveStep>,
     /// Last observation cursor acknowledged locally.
     pub cursor: Option<u64>,
+    /// Most recent transient retry reason observed during this execution.
+    pub last_retry_reason: Option<String>,
     /// Monotonic start instant used for live elapsed timers.
     pub started_at: Instant,
 }
@@ -97,6 +99,7 @@ impl PartialEq for ActiveExecutionState {
             && self.reasoning == other.reasoning
             && self.steps == other.steps
             && self.cursor == other.cursor
+            && self.last_retry_reason == other.last_retry_reason
     }
 }
 
@@ -119,6 +122,7 @@ impl ActiveExecutionState {
             reasoning: Vec::new(),
             steps: Vec::new(),
             cursor: None,
+            last_retry_reason: None,
             started_at: Instant::now(),
         }
     }

@@ -9,7 +9,8 @@ use super::wire::{
     VisibilityWire,
 };
 use crate::repl::state::{
-    MessageVisibility, ReasoningBlock, ReplState, ToolCardStatus, TranscriptEntry, TranscriptRole,
+    ConversationSummary, MessageVisibility, ReasoningBlock, ReplState, ToolCardStatus,
+    TranscriptEntry, TranscriptRole,
 };
 use norte_core::Part;
 use std::collections::BTreeMap;
@@ -30,26 +31,39 @@ impl ReplClient {
         Ok(out.conversation)
     }
 
-    /// Lists existing conversation IDs via `north.conversations.list@0.2.0`.
+    /// Lists all persisted conversations via paginated `north.conversations.list@0.2.0`
+    /// ordered newest-first (`UUIDv7` descending).
     ///
     /// # Errors
     /// Returns [`ReplClientError`] on failure or denial.
-    pub async fn list_conversations(&mut self) -> Result<Vec<String>, ReplClientError> {
-        let out: ListedConversationsWire = self
-            .invoke_sync(
-                "north.conversations.list",
-                "0.2.0",
-                ListConversationsInput {
-                    after: None,
-                    limit: 64,
-                },
-            )
-            .await?;
-        Ok(out
-            .conversations
-            .into_iter()
-            .map(|c| c.conversation)
-            .collect())
+    pub async fn list_conversations(
+        &mut self,
+    ) -> Result<Vec<ConversationSummary>, ReplClientError> {
+        let mut after: Option<String> = None;
+        let mut all = Vec::new();
+        for _ in 0..4 {
+            let out: ListedConversationsWire = self
+                .invoke_sync(
+                    "north.conversations.list",
+                    "0.2.0",
+                    ListConversationsInput { after, limit: 64 },
+                )
+                .await?;
+            for item in out.conversations {
+                if !item.unavailable {
+                    all.push(ConversationSummary {
+                        id: item.conversation,
+                        name: item.name.unwrap_or_else(|| "repl".to_owned()),
+                    });
+                }
+            }
+            match out.next {
+                Some(cursor) if !cursor.is_empty() => after = Some(cursor),
+                _ => break,
+            }
+        }
+        all.reverse();
+        Ok(all)
     }
 
     /// Reads committed entries via `north.conversations.read@0.2.0`, preserving visibility rules.

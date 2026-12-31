@@ -116,6 +116,24 @@ pub enum LoopEventWire {
         #[serde(default)]
         strategy: String,
     },
+    /// A transient inference failure was scheduled for retry.
+    RetryScheduled {
+        /// Retry ordinal.
+        #[serde(default)]
+        retry_attempt: u32,
+        /// Bounded wait in milliseconds.
+        #[serde(default)]
+        delay_ms: u64,
+        /// Typed retry reason name.
+        #[serde(default)]
+        reason: String,
+    },
+    /// A scheduled retry attempt began.
+    RetryStarted {
+        /// Retry ordinal.
+        #[serde(default)]
+        retry_attempt: u32,
+    },
     /// One canonical message committed to the conversation store.
     MessageCommitted {},
     /// Terminal event carrying the final run outcome.

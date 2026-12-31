@@ -11,6 +11,7 @@ mod message;
 mod overlays;
 mod paint;
 mod reasoning;
+mod tabs;
 mod tool;
 mod transcript_view;
 

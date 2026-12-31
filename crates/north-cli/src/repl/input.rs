@@ -22,7 +22,13 @@ pub enum ReplAction {
     Submit(String),
     /// Cancel active execution (or clear composer / double-press quit).
     CancelOrExit,
-    /// Exit immediately (`Ctrl+Q` / `/exit`).
+    /// Open a new session tab.
+    NewTab,
+    /// Switch focus to an open session tab.
+    SwitchTab(usize),
+    /// Close an open session tab.
+    CloseTab(usize),
+    /// Exit immediately (`Alt+Q` / `Ctrl+Q` / `/exit`).
     Exit,
 }
 
@@ -230,6 +236,30 @@ fn dispatch_command(
             state.scroll_from_bottom = 0;
             ReplAction::Redraw
         }
+        KeyCommand::NewTab => ReplAction::NewTab,
+        KeyCommand::PrevTab => {
+            let count = state.tabs.len();
+            if count > 1 {
+                let target = if state.active_tab == 0 {
+                    count.saturating_sub(1)
+                } else {
+                    state.active_tab.saturating_sub(1)
+                };
+                return ReplAction::SwitchTab(target);
+            }
+            ReplAction::None
+        }
+        KeyCommand::NextTab => {
+            let count = state.tabs.len();
+            if count > 1 {
+                let next = state.active_tab.saturating_add(1);
+                let target = if next >= count { 0 } else { next };
+                return ReplAction::SwitchTab(target);
+            }
+            ReplAction::None
+        }
+        KeyCommand::CloseTab => ReplAction::CloseTab(state.active_tab),
+        KeyCommand::JumpTab(idx) => ReplAction::SwitchTab(usize::from(idx)),
     }
 }
 

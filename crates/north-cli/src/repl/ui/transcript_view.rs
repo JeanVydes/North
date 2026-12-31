@@ -127,9 +127,25 @@ pub(super) fn render_transcript(
         live::push_live_execution(&mut rows, state, exec, content_w, theme);
     }
 
-    if !state.shell_jobs.is_empty() {
+    let active_jobs: Vec<_> = state
+        .shell_jobs
+        .iter()
+        .filter(|job| {
+            let live = matches!(
+                job.status.to_ascii_lowercase().as_str(),
+                "running" | "started" | "detaching"
+            );
+            let owned = job
+                .call_id
+                .as_deref()
+                .is_some_and(|cid| state.tools.contains_key(cid));
+            live && owned
+        })
+        .cloned()
+        .collect();
+    if !active_jobs.is_empty() {
         push_gap(&mut rows);
-        for line in tool::render_jobs_lines(&state.shell_jobs, content_w, theme) {
+        for line in tool::render_jobs_lines(&active_jobs, content_w, theme) {
             rows.push(TranscriptRow::plain(line));
         }
     }

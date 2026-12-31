@@ -2,7 +2,7 @@
 
 use super::hit::UiHitMap;
 use super::paint::{fill_rect, paint_line, spinner_frame};
-use super::{composer, footer, overlays, transcript_view};
+use super::{composer, footer, overlays, tabs, transcript_view};
 use crate::repl::config::{ThemeName, resolve_theme};
 use crate::repl::state::{ReplState, SessionStatus};
 use ratatui::buffer::Buffer;
@@ -41,24 +41,49 @@ fn render_into(state: &ReplState, area: Rect, buf: &mut Buffer, hits: &mut UiHit
     fill_rect(buf, area, theme.background);
 
     let comp_h = composer::composer_height(state, area.width).min(area.height.saturating_sub(2));
-    let chunks = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(comp_h),
-        Constraint::Length(1),
-    ])
-    .split(area);
-
-    let (Some(&header_area), Some(&transcript_area), Some(&composer_area), Some(&footer_area)) =
-        (chunks.first(), chunks.get(1), chunks.get(2), chunks.get(3))
-    else {
-        return;
-    };
+    let (header_area, tab_area, transcript_area, composer_area, footer_area) =
+        if state.tabs.is_empty() {
+            let chunks = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(comp_h),
+                Constraint::Length(1),
+            ])
+            .split(area);
+            let (Some(&h), Some(&tr), Some(&c), Some(&f)) =
+                (chunks.first(), chunks.get(1), chunks.get(2), chunks.get(3))
+            else {
+                return;
+            };
+            (h, None, tr, c, f)
+        } else {
+            let chunks = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(1),
+                Constraint::Min(1),
+                Constraint::Length(comp_h),
+                Constraint::Length(1),
+            ])
+            .split(area);
+            let (Some(&h), Some(&tb), Some(&tr), Some(&c), Some(&f)) = (
+                chunks.first(),
+                chunks.get(1),
+                chunks.get(2),
+                chunks.get(3),
+                chunks.get(4),
+            ) else {
+                return;
+            };
+            (h, Some(tb), tr, c, f)
+        };
 
     hits.transcript_rect = transcript_area;
     hits.composer_rect = composer_area;
 
     render_header(state, header_area, buf, &theme);
+    if let Some(tb) = tab_area {
+        tabs::render_tabs(state, tb, buf, &theme, hits);
+    }
     transcript_view::render_transcript(state, transcript_area, buf, &theme, hits);
     hits.cursor_pos = composer::render_composer(state, composer_area, buf, &theme);
     hits.footer_mode_rect = footer::render_footer(state, footer_area, buf, &theme);

@@ -25,6 +25,12 @@ pub enum ClickTarget {
     SelectSuggestion(usize),
     /// Accept a command palette row.
     SelectPaletteItem(usize),
+    /// Switch focus to an open session tab.
+    FocusTab(usize),
+    /// Close an open session tab.
+    CloseTab(usize),
+    /// Open a brand-new session tab.
+    NewTab,
 }
 
 /// One clickable horizontal span on a single terminal row.

@@ -137,6 +137,16 @@ pub enum KeyCommand {
     DismissOverlay,
     /// Return focus cleanly to the prompt composer (dismissing suggestions/overlays).
     FocusComposer,
+    /// Open a new conversation tab.
+    NewTab,
+    /// Focus the previous conversation tab.
+    PrevTab,
+    /// Focus the next conversation tab.
+    NextTab,
+    /// Close the currently focused conversation tab.
+    CloseTab,
+    /// Jump directly to tab index `0..=8` (`Alt+1`..`Alt+9`).
+    JumpTab(u8),
 }
 
 /// One registered binding entry powering dispatch, `/help`, and footer hints.

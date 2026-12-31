@@ -111,6 +111,22 @@ pub fn apply_observe_page(state: &mut ReplState, page: ObservePageWire) -> bool 
                     state.conversation.last_compaction =
                         Some(CompactionNotice::ContextCompacted { detail });
                 }
+                LoopEventWire::RetryScheduled {
+                    retry_attempt,
+                    reason,
+                    ..
+                } => {
+                    if let Some(exec) = state.execution.as_mut() {
+                        exec.phase = ExecutionPhaseView::Retrying;
+                        exec.last_retry_reason = Some(reason.clone());
+                    }
+                    state.set_toast(format!("retrying (#{retry_attempt}): {reason}"));
+                }
+                LoopEventWire::RetryStarted { .. } => {
+                    if let Some(exec) = state.execution.as_mut() {
+                        exec.phase = ExecutionPhaseView::Preparing;
+                    }
+                }
                 LoopEventWire::MessageCommitted {} => {
                     should_sync = true;
                 }
@@ -131,9 +147,24 @@ pub fn apply_observe_page(state: &mut ReplState, page: ObservePageWire) -> bool 
         && let Some(finished) = state.execution.take()
     {
         should_sync = true;
+        let retry_detail = finished.last_retry_reason.clone();
         flush_finished_execution(state, finished);
         if reason != "completed" {
-            state.set_toast(format!("execution ended: {reason}"));
+            let msg = match retry_detail {
+                Some(detail) if !detail.is_empty() => {
+                    format!("execution ended: {reason} ({detail})")
+                }
+                _ => format!("execution ended: {reason}"),
+            };
+            state.set_toast(msg.clone());
+            state.push_entry(TranscriptEntry {
+                id: format!("term-{}", state.transcript.len()),
+                role: TranscriptRole::System,
+                visibility: MessageVisibility::UserVisible,
+                text: msg,
+                reasoning: Vec::new(),
+                tool_call_ids: Vec::new(),
+            });
         }
     }
     should_sync

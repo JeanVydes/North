@@ -131,7 +131,7 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
                     state.toast_set_at = None;
                     dirty = true;
                 }
-                if state.execution.is_some()
+                if state.any_tab_streaming()
                     && !state.config.ui.reduced_motion
                     && last_anim.elapsed() >= ANIMATION_TICK
                 {
@@ -139,9 +139,10 @@ pub async fn run(args: ReplLaunchArgs) -> Result<(), ReplError> {
                     state.anim_frame = state.anim_frame.wrapping_add(1);
                     dirty = true;
                 }
-                if state.execution.is_some() && last_observe.elapsed() >= OBSERVE_INTERVAL {
+                if state.any_tab_streaming() && last_observe.elapsed() >= OBSERVE_INTERVAL {
                     last_observe = Instant::now();
-                    if poll::poll_execution(&mut client, &mut state, &mut observe_errors).await {
+                    if poll::poll_all_executions(&mut client, &mut state, &mut observe_errors).await
+                    {
                         dirty = true;
                     }
                 } else if state.execution.is_none() && last_idle_poll.elapsed() >= IDLE_BG_INTERVAL
@@ -186,6 +187,21 @@ async fn apply_action(
         }
         ReplAction::CancelOrExit => {
             handle_cancel_signal(client, state).await;
+            *dirty = true;
+        }
+        ReplAction::NewTab => {
+            super::app::open_new_tab(client, state).await;
+            *dirty = true;
+        }
+        ReplAction::SwitchTab(idx) => {
+            if state.switch_to_tab(idx) {
+                *dirty = true;
+            }
+        }
+        ReplAction::CloseTab(idx) => {
+            if !state.close_tab(idx) {
+                state.set_toast("cannot close the only tab");
+            }
             *dirty = true;
         }
         ReplAction::Exit => state.should_exit = true,

@@ -5,5 +5,7 @@ mod completion;
 mod parser;
 
 pub use actions::{CommandCatalogItem, command_items};
-pub use completion::{Suggestion, complete_command, suggest_arguments};
+pub use completion::{
+    Suggestion, complete_command, suggest_arguments, suggest_arguments_with_conversations,
+};
 pub use parser::{CommandParseError, SlashCommand, parse_slash_command};

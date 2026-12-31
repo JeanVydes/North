@@ -3,6 +3,7 @@
 use super::actions::command_items;
 use crate::repl::config::{UiConfig, theme_suggestions};
 use crate::repl::precedence::{CatalogBinding, CatalogSnapshot};
+use crate::repl::state::ConversationSummary;
 
 /// One ranked completion or argument suggestion entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +48,31 @@ pub fn suggest_arguments(
     active_binding: Option<&CatalogBinding>,
     ui: &UiConfig,
     known_sessions: &[String],
+) -> Vec<Suggestion> {
+    let convs: Vec<ConversationSummary> = known_sessions
+        .iter()
+        .map(|id| ConversationSummary {
+            id: id.clone(),
+            name: "session".to_owned(),
+        })
+        .collect();
+    suggest_arguments_with_conversations(input, catalog, active_binding, ui, &convs, &[])
+}
+
+/// Returns contextual argument suggestions including all persisted conversations
+/// and marking currently open tabs with `(open)`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "contextual completion across all REPL slash commands"
+)]
+#[must_use]
+pub fn suggest_arguments_with_conversations(
+    input: &str,
+    catalog: Option<&CatalogSnapshot>,
+    active_binding: Option<&CatalogBinding>,
+    ui: &UiConfig,
+    known_conversations: &[ConversationSummary],
+    open_tab_ids: &[String],
 ) -> Vec<Suggestion> {
     let trimmed = input.trim_start();
     let Some((cmd, arg_prefix)) = trimmed.split_once(char::is_whitespace) else {
@@ -114,14 +140,23 @@ pub fn suggest_arguments(
             if "new".starts_with(&needle) {
                 out.push(Suggestion {
                     value: "/session new".to_owned(),
-                    detail: "create conversation".to_owned(),
+                    detail: "open new session tab".to_owned(),
                 });
             }
-            for session in known_sessions {
-                if session.to_ascii_lowercase().starts_with(&needle) {
+            for conv in known_conversations {
+                let id_match = conv.id.to_ascii_lowercase().starts_with(&needle)
+                    || conv.id.to_ascii_lowercase().contains(&needle);
+                let name_match = conv.name.to_ascii_lowercase().contains(&needle);
+                if needle.is_empty() || id_match || name_match {
+                    let open = open_tab_ids.iter().any(|id| id == &conv.id);
+                    let detail = if open {
+                        format!("{} (open)", conv.name)
+                    } else {
+                        conv.name.clone()
+                    };
                     out.push(Suggestion {
-                        value: format!("/session {session}"),
-                        detail: "existing session".to_owned(),
+                        value: format!("/session {}", conv.id),
+                        detail,
                     });
                 }
             }

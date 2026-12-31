@@ -2,6 +2,8 @@
 
 mod commands;
 
+pub(super) use commands::open_new_tab;
+
 use super::ReplLaunchArgs;
 use super::client::{ReplClient, ReplClientError, connect_and_attach};
 use super::command::parse_slash_command;
@@ -177,16 +179,38 @@ async fn hydrate_session(
         }
         Err(err) => state.toast = Some(format!("catalog error: {err}")),
     }
+    if let Ok(convs) = client.list_conversations().await {
+        state.known_conversations = convs;
+    }
     let conv_id = explicit_conv
         .map(ToOwned::to_owned)
         .or_else(|| state.config.session.default_conversation.clone());
     match conv_id {
         Some(id) => {
             let _ = client.sync_conversation(state, &id, true).await;
+            let title = state
+                .known_conversations
+                .iter()
+                .find(|c| c.id == id)
+                .map_or_else(|| "repl".to_owned(), |c| c.name.clone());
+            state.register_initial_tab(id.clone(), title);
+            if let Ok(Some(exec_id)) = client.active_execution(&id).await {
+                state.execution = Some(super::state::ActiveExecutionState::new(exec_id));
+            }
             state.conversation.conversation_id = Some(id);
         }
         None => match client.create_conversation("repl").await {
-            Ok(id) => state.conversation.conversation_id = Some(id),
+            Ok(id) => {
+                state.register_initial_tab(id.clone(), "repl".to_owned());
+                state.known_conversations.insert(
+                    0,
+                    super::state::ConversationSummary {
+                        id: id.clone(),
+                        name: "repl".to_owned(),
+                    },
+                );
+                state.conversation.conversation_id = Some(id);
+            }
             Err(err) => state.toast = Some(format!("conversation error: {err}")),
         },
     }

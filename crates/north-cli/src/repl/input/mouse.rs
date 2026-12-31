@@ -87,6 +87,9 @@ fn handle_left_click(state: &mut ReplState, col: u16, row: u16) -> ReplAction {
                 helpers::accept_suggestion(state, true)
             }
             ClickTarget::SelectPaletteItem(_) => ReplAction::None,
+            ClickTarget::FocusTab(idx) => ReplAction::SwitchTab(idx),
+            ClickTarget::CloseTab(idx) => ReplAction::CloseTab(idx),
+            ClickTarget::NewTab => ReplAction::NewTab,
             ClickTarget::OpenToolDiff(call_id) => {
                 if state.open_tool_diff(&call_id) {
                     ReplAction::Redraw

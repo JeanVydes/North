@@ -5,6 +5,8 @@ mod attachments;
 mod context;
 mod conversation;
 mod execution;
+mod tab;
+mod tabs;
 mod tools;
 mod transcript;
 
@@ -15,6 +17,7 @@ pub use attachments::{
 pub use context::{BudgetConfidenceView, ContextBudgetState};
 pub use conversation::{CompactionNotice, ConversationState, SessionStatus};
 pub use execution::{ActiveExecutionState, ExecutionPhaseView, LiveStep, ReasoningBlock};
+pub use tab::{ConversationSummary, ConversationTab};
 pub use tools::{BackgroundJobView, ToolCardState, ToolCardStatus, ToolStreamLine};
 pub use transcript::{MessageVisibility, TranscriptEntry, TranscriptRole};
 
@@ -103,6 +106,12 @@ pub struct ReplState {
     pub overlay: ActiveOverlay,
     /// Known session IDs observed during this run (for `/session` completion).
     pub known_sessions: Vec<String>,
+    /// All persisted conversations discovered via `north.conversations.list@0.2.0`.
+    pub known_conversations: Vec<ConversationSummary>,
+    /// Open conversation tabs for concurrent multi-session streaming.
+    pub tabs: Vec<ConversationTab>,
+    /// Index of the currently focused tab in [`Self::tabs`].
+    pub active_tab: usize,
     /// Prompt history for `Up`/`Down` recall.
     pub input_history: Vec<String>,
     /// Current cursor inside `input_history` (`None` when editing fresh draft).
@@ -170,6 +179,9 @@ impl ReplState {
             toast_set_at: None,
             overlay: ActiveOverlay::None,
             known_sessions: Vec::new(),
+            known_conversations: Vec::new(),
+            tabs: Vec::new(),
+            active_tab: 0,
             input_history: Vec::new(),
             history_cursor: None,
             last_ctrl_c: None,

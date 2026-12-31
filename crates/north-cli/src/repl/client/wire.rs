@@ -33,12 +33,18 @@ pub(super) struct ListConversationsInput {
 pub(super) struct ListedConversationsWire {
     #[serde(default)]
     pub(super) conversations: Vec<ConversationSummaryWire>,
+    #[serde(default)]
+    pub(super) next: Option<String>,
 }
 
 /// One listed conversation summary.
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct ConversationSummaryWire {
     pub(super) conversation: String,
+    #[serde(default)]
+    pub(super) name: Option<String>,
+    #[serde(default)]
+    pub(super) unavailable: bool,
 }
 
 /// Wire request for `north.conversations.read@0.2.0`.

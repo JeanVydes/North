@@ -1,6 +1,8 @@
 //! Helper routines for slash palette filtering, history recall, diff toggle, and smart cancel.
 
-use crate::repl::command::{CommandCatalogItem, command_items, suggest_arguments};
+use crate::repl::command::{
+    CommandCatalogItem, command_items, suggest_arguments_with_conversations,
+};
 use crate::repl::precedence::resolve_selection;
 use crate::repl::state::{ActiveOverlay, ReplState};
 use std::time::{Duration, Instant};
@@ -190,12 +192,18 @@ pub fn refresh_suggestions(state: &mut ReplState) {
         .as_ref()
         .and_then(|cat| resolve_selection(&state.layers, cat).ok())
         .map(|eff| eff.binding);
-    state.suggestions = suggest_arguments(
+    let open_ids: Vec<String> = state
+        .tabs
+        .iter()
+        .map(|t| t.conversation_id.clone())
+        .collect();
+    state.suggestions = suggest_arguments_with_conversations(
         &state.composer,
         state.catalog.as_ref(),
         active_binding.as_ref(),
         &state.config.ui,
-        &state.known_sessions,
+        &state.known_conversations,
+        &open_ids,
     );
     state.selected_suggestion = 0;
 }
