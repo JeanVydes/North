@@ -70,3 +70,17 @@ fn drained_worker<E: std::error::Error + 'static>(
         other => other.map_err(DaemonError::from),
     }
 }
+
+// Register synchronously before starting any owned daemon work. The
+// returned future waits on receivers that are already subscribed.
+pub(super) fn shutdown_signal() -> io::Result<impl Future<Output = ()> + Send> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => (),
+            _ = interrupt.recv() => (),
+        }
+    })
+}

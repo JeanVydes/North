@@ -1,7 +1,7 @@
 # `@north/domain`
 
 Specialized browser and Node.js (>= 22) adapter implementing `@raep/client`'s
-`DomainAdapter` for `north.domain@2` using `crates/north-domain-wasm`.
+`DomainAdapter` for `north.domain@3` using `crates/north-domain-wasm`.
 
 - Monomorphizes `raep_client::Client<NorthDomain, BrowserCarrier<NorthDomain>>`
   in Rust via `wasm-bindgen`; preserves full Rust-side validation of

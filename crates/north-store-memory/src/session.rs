@@ -1,19 +1,21 @@
 //! Session metadata helpers.
 use super::{MAX_SESSIONS, ResultOf, Session, Tables};
 use north_runtime::{
-    AdmissionGeneration, Fingerprint, Owner, RequestKey, SessionId, SessionKind, StoreError,
+    AdmissionGeneration, Fingerprint, Owner, RequestKey, SessionAgentBinding, SessionId,
+    SessionKind, StoreError,
 };
 
 impl Tables {
-    pub(super) fn create_with_agent_record(
+    pub(super) fn create_with_policy_record(
         &mut self,
         owner: &Owner,
         key: &RequestKey,
         fingerprint: &Fingerprint,
         session: &SessionId,
-        agent: String,
+        policy: SessionAgentBinding,
         generation: AdmissionGeneration,
     ) -> ResultOf<SessionId> {
+        policy.validate().map_err(|_| StoreError::Conflict)?;
         self.check_create_floor(owner, generation)?;
         if let Some(s) = self
             .sessions
@@ -21,8 +23,8 @@ impl Tables {
             .find(|s| &s.owner == owner && &s.key == key)
         {
             return if s.open && &s.fingerprint == fingerprint && s.generation == generation {
-                match &s.agent {
-                    Some(existing) if existing == &agent => Ok(s.id.clone()),
+                match &s.policy {
+                    Some(existing) if existing == &policy => Ok(s.id.clone()),
                     Some(_) | None => Err(StoreError::Conflict),
                 }
             } else {
@@ -46,39 +48,22 @@ impl Tables {
             fingerprint: fingerprint.clone(),
             id: session.clone(),
             open: true,
-            agent: Some(agent),
+            policy: Some(policy),
             generation,
             generation_floor: generation,
         });
         Ok(session.clone())
     }
 
-    pub(super) fn session_agent_of(&self, owner: &Owner, session: &SessionId) -> Option<String> {
+    pub(super) fn session_agent_policy_of(
+        &self,
+        owner: &Owner,
+        session: &SessionId,
+    ) -> Option<SessionAgentBinding> {
         self.sessions
             .iter()
             .find(|e| &e.owner == owner && &e.id == session && e.open)
-            .and_then(|e| e.agent.clone())
-    }
-
-    pub(super) fn record_session_agent_for(
-        &mut self,
-        owner: &Owner,
-        session: &SessionId,
-        agent: String,
-    ) -> ResultOf<()> {
-        let e = self
-            .sessions
-            .iter_mut()
-            .find(|e| &e.owner == owner && &e.id == session && e.open)
-            .ok_or(StoreError::Missing)?;
-        match &e.agent {
-            Some(existing) if existing == &agent => Ok(()),
-            Some(_) => Err(StoreError::Conflict),
-            None => {
-                e.agent = Some(agent);
-                Ok(())
-            }
-        }
+            .and_then(|e| e.policy.clone())
     }
 
     pub(super) fn session_kind_of(

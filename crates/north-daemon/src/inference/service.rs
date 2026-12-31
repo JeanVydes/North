@@ -34,12 +34,15 @@ pub(super) struct InferenceView<S: Store> {
     pub(super) activation: Arc<Activation>,
     pub(super) revoked: CancellationToken,
     pub(super) provenance: Arc<Provenance>,
+    pub(super) blobs: Arc<dyn norte::BlobStore>,
 }
 
 #[async_trait::async_trait]
 impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
     async fn infer(&self, request: InferenceRequest) -> Result<InferenceResult, InferenceError> {
-        let (binding, deployment, parent, model_request) = self.prepare(request)?;
+        let (binding, deployment, parent, mut model_request) = self.prepare(request)?;
+        self.resolve_media_blobs(&binding, &mut model_request)
+            .await?;
         // Dropping this call cancels its execution: the guard cancels the
         // token, and the execution's stop token observes it.
         let call = self.revoked.child_token();
@@ -80,7 +83,9 @@ impl<S: Store + Send + Sync + 'static> InferenceService for InferenceView<S> {
         &self,
         request: InferenceRequest,
     ) -> Result<InferenceStream, InferenceError> {
-        let (binding, deployment, parent, model_request) = self.prepare(request)?;
+        let (binding, deployment, parent, mut model_request) = self.prepare(request)?;
+        self.resolve_media_blobs(&binding, &mut model_request)
+            .await?;
         let call = self.revoked.child_token();
         // Admission can outlive the future waiting for its receipt.
         let admission = call.clone().drop_guard();
@@ -190,6 +195,47 @@ impl<S: Store> InferenceView<S> {
             .capabilities()
             .check_request(binding.reference(), &request.request)
             .map_err(|_| InferenceError::InvalidRequest)?;
+        binding
+            .capabilities()
+            .validate_request(&request.request)
+            .map_err(|_| InferenceError::InvalidRequest)?;
         Ok(binding)
+    }
+
+    async fn resolve_media_blobs(
+        &self,
+        binding: &BoundModel,
+        request: &mut norte_core::ModelRequest,
+    ) -> Result<(), InferenceError> {
+        let mut resolved_any = false;
+        for message in &mut request.messages {
+            for part in &mut message.parts {
+                if let norte_core::Part::Media(media) = part
+                    && let norte_core::MediaSource::Blob(blob_id) = media.source
+                {
+                    let bytes = self
+                        .blobs
+                        .get(blob_id)
+                        .await
+                        .map_err(|_| InferenceError::InvalidRequest)?;
+                    if norte_core::BlobId::of(&bytes) != blob_id {
+                        return Err(InferenceError::InvalidRequest);
+                    }
+                    media.source = norte_core::MediaSource::Inline(bytes);
+                    resolved_any = true;
+                }
+            }
+        }
+        if resolved_any {
+            binding
+                .capabilities()
+                .check_request(binding.reference(), request)
+                .map_err(|_| InferenceError::InvalidRequest)?;
+            binding
+                .capabilities()
+                .validate_request(request)
+                .map_err(|_| InferenceError::InvalidRequest)?;
+        }
+        Ok(())
     }
 }

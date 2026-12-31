@@ -35,11 +35,6 @@ pub(super) enum FaultKind {
 pub(super) enum WalOp {
     Snapshot(Box<PersistedTables>),
     CreateSession(Box<PersistedSession>),
-    RecordSessionAgent {
-        owner: PersistedOwner,
-        session: String,
-        agent: String,
-    },
     CloseSession {
         owner: PersistedOwner,
         session: String,

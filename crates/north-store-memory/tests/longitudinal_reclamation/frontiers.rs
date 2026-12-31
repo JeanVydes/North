@@ -1,7 +1,9 @@
 //! Regression tests for session creation generation floors (104-01) and
 //! closed-session floor monotonicity (104-02).
 
-use north_runtime::{AdmissionGeneration, Fingerprint, RequestKey, SessionId, Store, StoreError};
+use north_runtime::{
+    AdmissionGeneration, Fingerprint, RequestKey, SessionAgentBinding, SessionId, Store, StoreError,
+};
 use north_store_memory::Memory;
 
 use super::{Check, owner, run_to_terminal, sub};
@@ -25,13 +27,14 @@ async fn session_created_in_later_generation_rejects_earlier_submissions_and_low
         .await?;
 
     let agent_sid = SessionId::new("agent-gen5")?;
+    let policy = SessionAgentBinding::Fixed("agent-alpha".to_owned());
     store
-        .create_with_agent_in_generation(
+        .create_with_policy_in_generation(
             &who,
             &RequestKey::new("agent-gen5-k")?,
             &Fingerprint::new("sess")?,
             &agent_sid,
-            "agent-alpha",
+            &policy,
             gen5,
         )
         .await?;

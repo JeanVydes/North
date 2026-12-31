@@ -84,7 +84,7 @@ impl Admission for DirectAdmission {
 pub(super) fn contract(name: &str) -> Check<OperationContractId> {
     Ok(OperationContractId {
         name: name.parse()?,
-        version: "0.1.0".parse()?,
+        version: "0.2.0".parse()?,
     })
 }
 

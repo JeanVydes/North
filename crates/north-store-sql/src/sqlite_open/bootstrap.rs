@@ -20,7 +20,7 @@ use super::{
 
 const DDL: &str = include_str!("../schema/sqlite.sql");
 const APP: u32 = 0x4e52_5448;
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 const HOT_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 
 #[derive(Clone, Copy)]
@@ -197,7 +197,7 @@ pub(super) async fn provision(path: PathBuf) -> Result<(), OpenError> {
         tx.execute_unprepared(DDL)
             .await
             .map_err(|_| OpenError::Unavailable)?;
-        tx.execute_unprepared("PRAGMA application_id=1314018376; PRAGMA user_version=3")
+        tx.execute_unprepared("PRAGMA application_id=1314018376; PRAGMA user_version=4")
             .await
             .map_err(|_| OpenError::Unavailable)?;
         schema(&tx).await?;

@@ -3,6 +3,7 @@
 mod io;
 mod lifecycle;
 mod ops;
+mod transfer;
 
 use crate::catalog::InstanceCatalog;
 use crate::clock::ClientClock;

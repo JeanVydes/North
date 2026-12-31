@@ -1,11 +1,11 @@
-//! Deterministic TypeScript contract generator for `north.domain@2`.
+//! Deterministic TypeScript contract generator for `north.domain@3`.
 //!
 //! Run:
 //!   cargo run -p north-domain --example `generate_ts_types`
 //!   cargo run -p north-domain --example `generate_ts_types` -- --check
 use north_domain::{
-    Domain, NorthActivity, NorthDomain, NorthMessageEvent, NorthResource, NorthResourceKind,
-    NorthSessionTarget,
+    AgentWorkspaceScope, Domain, NorthActivity, NorthDomain, NorthMessageEvent, NorthResource,
+    NorthResourceKind, NorthSessionTarget,
 };
 use std::{error::Error, fs, path::PathBuf};
 
@@ -16,6 +16,18 @@ fn verify_wire_tags() -> Result<(), Box<dyn Error>> {
     assert_eq!(
         serde_json::to_string(&NorthSessionTarget::Service)?,
         r#"{"kind":"service"}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&NorthSessionTarget::AgentWorkspace(
+            AgentWorkspaceScope::AllAuthorized
+        ))?,
+        r#"{"kind":"agent_workspace","value":{"mode":"all_authorized"}}"#
+    );
+    assert_eq!(
+        serde_json::to_string(&NorthSessionTarget::AgentWorkspace(
+            AgentWorkspaceScope::AllowList(["build".parse()?].into_iter().collect())
+        ))?,
+        r#"{"kind":"agent_workspace","value":{"mode":"allow_list","agents":["build"]}}"#
     );
     assert_eq!(
         serde_json::to_string(&NorthResourceKind::Agent)?,

@@ -1,6 +1,8 @@
 //! Generation-scoped session creation and bounded admission reclamation on [`Supervisor`].
 
-use crate::{AdmissionGeneration, Fingerprint, Owner, RequestKey, SessionId, Store};
+use crate::{
+    AdmissionGeneration, Fingerprint, Owner, RequestKey, SessionAgentBinding, SessionId, Store,
+};
 
 use super::{Supervised, Supervisor, store_error};
 
@@ -15,20 +17,20 @@ impl<S: Store + Send + Sync + 'static> Supervisor<S> {
         key: &RequestKey,
         fingerprint: &Fingerprint,
         session: &SessionId,
-        agent: Option<&str>,
+        policy: Option<&SessionAgentBinding>,
         generation: AdmissionGeneration,
     ) -> Supervised<SessionId, S::Error> {
         self.shared.authorize(owner)?;
-        let id = match agent {
-            Some(agent) => {
+        let id = match policy {
+            Some(policy) => {
                 self.shared
                     .store
-                    .create_with_agent_in_generation(
+                    .create_with_policy_in_generation(
                         owner,
                         key,
                         fingerprint,
                         session,
-                        agent,
+                        policy,
                         generation,
                     )
                     .await

@@ -156,7 +156,7 @@ async fn secure_profile_hot_journal_recovers_committed_bytes() -> Test {
     db.execute_unprepared(
         "WITH RECURSIVE rows(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM rows WHERE i<300)
          INSERT INTO sessions SELECT zeroblob(256),zeroblob(256),CAST(printf('s%04d',i) AS BLOB),
-         CAST(printf('r%04d',i) AS BLOB),zeroblob(256),0 FROM rows",
+         CAST(printf('r%04d',i) AS BLOB),zeroblob(256),NULL,0 FROM rows",
     )
     .await?;
     super::close(db).await?;

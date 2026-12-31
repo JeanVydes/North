@@ -73,7 +73,7 @@ async function runMode(auth) {
     });
   }
   assert.equal(client.domain.name, "north.domain");
-  assert.equal(client.domain.version, "2");
+  assert.equal(client.domain.version, "3");
 
   const earlyDeliveries = [];
   const nextResponse = async (reqId) => {

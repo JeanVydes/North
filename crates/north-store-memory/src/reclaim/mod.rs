@@ -170,7 +170,7 @@ impl Tables {
             fingerprint: fingerprint.clone(),
             id: session.clone(),
             open: true,
-            agent: None,
+            policy: None,
             generation,
             generation_floor: generation,
         });

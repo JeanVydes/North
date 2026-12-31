@@ -18,13 +18,14 @@
 mod identity;
 mod lifecycle;
 mod result;
+mod session_policy;
 mod store;
 mod submission;
 pub mod supervisor;
 
 pub use identity::{
     AdmissionGeneration, ExecutionId, Fingerprint, InvalidInput, Owner, PrincipalId, RequestKey,
-    ScopeId, SessionId, SessionKind,
+    ScopeId, SessionId,
 };
 pub use lifecycle::{
     Change, Cursor, InvalidTransition, Observation, Outcome, Revision, Snapshot, State,
@@ -33,6 +34,7 @@ pub use norte_core::Usage;
 pub use result::{
     EncodedResult, ResultContract, ResultLifetime, ResultReadScope, RetainedStatus, RetentionPolicy,
 };
+pub use session_policy::{SessionAgentBinding, SessionKind};
 pub use store::{
     Admission, GenerationWatermarks, SessionWatermark, Store, StoreError, Stored, recover,
 };

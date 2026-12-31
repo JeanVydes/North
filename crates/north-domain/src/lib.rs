@@ -1,6 +1,7 @@
 //! The concrete North application vocabulary used with generic RAEP 3.0.
 #![warn(missing_docs)]
 
+mod artifact;
 mod encoding;
 mod exposure;
 mod identity;
@@ -8,25 +9,29 @@ mod interaction;
 mod message;
 
 pub use raep_types::{
-    AdvertisedCapability, AttachAccess, AttachMode, Attachment, AttachmentId, CancelRequest,
-    CapabilitySet, ClientId, CloseRequest, ConnectionId, ContractVersion, Control, Correlation,
-    DeliveryInterrupted, DetachRequest, DiscoverRequest, Domain, DomainIdentity, Envelope,
-    ErrorCode, EventPosition, ExecutionAccepted, ExecutionId, ExecutionLifecycle,
+    AdvertisedCapability, AttachAccess, AttachMode, Attachment, AttachmentId, BoundedBytes,
+    CancelRequest, CapabilitySet, ClientId, CloseRequest, ConnectionId, ContractVersion, Control,
+    Correlation, DeliveryInterrupted, DetachRequest, DiscoverRequest, Domain, DomainIdentity,
+    Envelope, ErrorCode, EventPosition, ExecutionAccepted, ExecutionId, ExecutionLifecycle,
     ExecutionObservation as DomainExecutionObservation, ExecutionOutcome, ExtensionName,
     ExtensionResourceRef, FrameId, Hello, HelloLimits, Idempotency, InteractionChallenge,
     InteractionId, InvocationId, InvocationMode, InvocationOutcome, Negotiate, Observed,
     OperationContractId, OperationReference, PresentationBudget, PresentationError,
     PresentationLimits, PresentationVocabulary, ProtocolError, ReplayGap, ResourceId, Scope,
     Sequence, SessionId, SideEffect, StandardCapability, StandardErrorCode, StandardScope,
-    StreamId, StreamPosition, Welcome,
+    StreamId, StreamPosition, TransferChunk, Welcome,
 };
 use serde::{Deserialize, Serialize};
 
+pub use artifact::{
+    ARTIFACT_EXTENSION_NAME, ArtifactId, ArtifactIdError, BLOB_RESOURCE_PREFIX,
+    TRANSFER_RESOURCE_PREFIX, artifact_resource_ref, is_transfer_resource_id,
+};
 pub use encoding::{EncodingError, encoded_len, encoded_len_limited};
 pub use exposure::{expose_message, expose_part, reasoning_exposed};
 pub use identity::{
-    NorthAgent, NorthAgentId, NorthIdentifierError, NorthMessageId, NorthResource,
-    NorthResourceKind, NorthSessionTarget,
+    AgentWorkspaceScope, NorthAgent, NorthAgentId, NorthIdentifierError, NorthMessageId,
+    NorthResource, NorthResourceKind, NorthSessionTarget,
 };
 pub use interaction::{NorthInteractionAnswer, NorthInteractionRequest};
 pub use message::{NorthActivity, NorthMessageEvent};
@@ -141,7 +146,7 @@ impl Domain for NorthDomain {
     fn identity() -> Result<DomainIdentity, raep_types::IdentifierError> {
         Ok(DomainIdentity::new(
             ExtensionName::new("north.domain")?,
-            raep_types::ContractVersion::new("2")?,
+            raep_types::ContractVersion::new("3")?,
         ))
     }
 
@@ -188,7 +193,9 @@ impl Domain for NorthDomain {
             NorthSessionTarget::Agent(id) => {
                 raep_types::ResourceRef::Domain(NorthResource::Agent(id.clone()))
             }
-            NorthSessionTarget::Service => raep_types::ResourceRef::Server,
+            NorthSessionTarget::AgentWorkspace(_) | NorthSessionTarget::Service => {
+                raep_types::ResourceRef::Server
+            }
             NorthSessionTarget::Extension(extension) => {
                 raep_types::ResourceRef::Extension(extension.clone())
             }

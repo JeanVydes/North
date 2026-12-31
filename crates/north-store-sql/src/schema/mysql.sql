@@ -10,6 +10,7 @@ CREATE TABLE sessions(
     session VARBINARY(256) NOT NULL CHECK(octet_length(session) BETWEEN 1 AND 256),
     request VARBINARY(256) NOT NULL CHECK(octet_length(request) BETWEEN 1 AND 256),
     fingerprint VARBINARY(256) NOT NULL CHECK(octet_length(fingerprint) BETWEEN 1 AND 256),
+    agent_policy VARBINARY(8192) CHECK(octet_length(agent_policy) BETWEEN 1 AND 8192),
     closed BOOLEAN NOT NULL CHECK(closed IN (0,1)),
     PRIMARY KEY(principal,scope,session),
     UNIQUE(principal,scope,request)

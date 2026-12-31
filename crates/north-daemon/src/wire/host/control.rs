@@ -41,7 +41,9 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl<NorthDomain> for Host<S>
                 Ok(None) => return Err(RuntimeError::NotFound),
                 Err(error) => return Err(failure(&error)),
             }
-            let (submitted, selected) = submit_message(&message)?;
+            let (mut submitted, selected) = submit_message(&message)?;
+            self.artifacts
+                .resolve_message_blobs(ctx.principal(), session, &mut submitted)?;
             let model = text.model(selected.as_ref())?;
             let (key, fingerprint) = identity(ctx, Some(&model.deployment()))?;
             let proposal = Submission::new(
@@ -56,6 +58,14 @@ impl<S: Store + Send + Sync + 'static> ExecutionControl<NorthDomain> for Host<S>
             // multi-part answer (reasoning, text, tool calls, media) is
             // admitted exactly as the SDK admits it.
             generation.limits = norte::StreamLimits::default();
+            model
+                .capabilities()
+                .check_request(model.reference(), &generation)
+                .map_err(|_| RuntimeError::Unsupported)?;
+            model
+                .capabilities()
+                .validate_request(&generation)
+                .map_err(|_| RuntimeError::Unsupported)?;
             let id = self
                 .supervisor
                 .submit(&self.owner, proposal, model.clone(), generation)

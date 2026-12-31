@@ -4,6 +4,7 @@ CREATE TABLE sessions(
     session BLOB NOT NULL CHECK(octet_length(session) BETWEEN 1 AND 256),
     request BLOB NOT NULL CHECK(octet_length(request) BETWEEN 1 AND 256),
     fingerprint BLOB NOT NULL CHECK(octet_length(fingerprint) BETWEEN 1 AND 256),
+    agent_policy BLOB CHECK(octet_length(agent_policy) BETWEEN 1 AND 8192),
     closed INTEGER NOT NULL CHECK(closed IN (0,1)),
     PRIMARY KEY(principal,scope,session),
     UNIQUE(principal,scope,request)

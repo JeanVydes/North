@@ -1,5 +1,5 @@
 /**
- * Re-exports canonical generated `north.domain@2` types and defines WASM error helpers.
+ * Re-exports canonical generated `north.domain@3` types and defines WASM error helpers.
  */
 export {
   GENERATED_NORTH_DOMAIN_IDENTITY,
@@ -11,6 +11,7 @@ export type {
   NorthAgent,
   NorthAgentDescriptor,
   NorthAgentId,
+  NorthAgentWorkspaceScope,
   NorthAttachAccess,
   NorthAttachment,
   NorthAttachmentId,

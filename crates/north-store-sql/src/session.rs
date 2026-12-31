@@ -1,5 +1,7 @@
-use north_runtime::{Fingerprint, Owner, RequestKey, SessionId, SessionKind, StoreError};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction};
+use north_runtime::{
+    Fingerprint, Owner, RequestKey, SessionAgentBinding, SessionId, SessionKind, StoreError,
+};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, DatabaseTransaction, Value};
 
 use crate::{ResultOf, bound, consistent_read, database, identity, mutation, owner_keys, unique};
 
@@ -68,19 +70,19 @@ pub(super) async fn session_kind(
     Ok(SessionKind::from_bound(&fingerprint))
 }
 
-/// Reads the concrete agent id bound to an open owned agent session.
+/// Reads the persisted agent-selection policy for an open owned session.
 ///
 /// # Errors
-/// Returns a storage failure or `Corrupt` for invalid stored identity bytes.
-pub(super) async fn session_agent(
+/// Returns a storage failure or `Corrupt` for invalid stored policy bytes.
+pub(super) async fn session_agent_policy(
     db: &DatabaseConnection,
     owner: &Owner,
     session: &SessionId,
-) -> ResultOf<Option<String>> {
+) -> ResultOf<Option<SessionAgentBinding>> {
     let tx = consistent_read(db).await?;
     let query = bound(
         tx.get_database_backend(),
-        "SELECT CASE WHEN octet_length(fingerprint) BETWEEN 1 AND 256 THEN fingerprint END AS fingerprint FROM sessions WHERE principal=? AND scope=? AND session=? AND closed=?",
+        "SELECT agent_policy FROM sessions WHERE principal=? AND scope=? AND session=? AND closed=?",
         owner_keys(owner)
             .into_iter()
             .chain([identity(session.as_str()), false.into()]),
@@ -89,13 +91,23 @@ pub(super) async fn session_agent(
         tx.commit().await.map_err(database)?;
         return Ok(None);
     };
-    let bytes: Vec<u8> = row
-        .try_get("", "fingerprint")
+    let bytes: Option<Vec<u8>> = row
+        .try_get("", "agent_policy")
         .map_err(|_| StoreError::Corrupt)?;
-    let raw = String::from_utf8(bytes).map_err(|_| StoreError::Corrupt)?;
-    let fingerprint = Fingerprint::new(raw).map_err(|_| StoreError::Corrupt)?;
     tx.commit().await.map_err(database)?;
-    Ok(SessionKind::agent_from_bound(&fingerprint).map(str::to_owned))
+    bytes
+        .map(|raw| {
+            let text = String::from_utf8(raw).map_err(|_| StoreError::Corrupt)?;
+            SessionAgentBinding::decode(&text).map_err(|_| StoreError::Corrupt)
+        })
+        .transpose()
+}
+
+fn encode_policy_value(policy: Option<&str>) -> Value {
+    match policy {
+        Some(text) => Value::Bytes(Some(text.as_bytes().to_vec())),
+        None => Value::Bytes(None),
+    }
 }
 
 async fn replay(
@@ -103,10 +115,11 @@ async fn replay(
     owner: &Owner,
     key: &RequestKey,
     fingerprint: &Fingerprint,
+    expected_policy: Option<&str>,
 ) -> ResultOf<Option<SessionId>> {
     let query = bound(
         tx.get_database_backend(),
-        "SELECT CASE WHEN octet_length(session) BETWEEN 1 AND 256 THEN session END AS session,CASE WHEN octet_length(fingerprint) BETWEEN 1 AND 256 THEN fingerprint END AS fingerprint,closed FROM sessions WHERE principal=? AND scope=? AND request=?",
+        "SELECT CASE WHEN octet_length(session) BETWEEN 1 AND 256 THEN session END AS session,CASE WHEN octet_length(fingerprint) BETWEEN 1 AND 256 THEN fingerprint END AS fingerprint,agent_policy,closed FROM sessions WHERE principal=? AND scope=? AND request=?",
         owner_keys(owner)
             .into_iter()
             .chain([identity(key.as_str())]),
@@ -117,8 +130,15 @@ async fn replay(
     let actual: Vec<u8> = row
         .try_get("", "fingerprint")
         .map_err(|_| StoreError::Corrupt)?;
+    let actual_policy: Option<Vec<u8>> = row
+        .try_get("", "agent_policy")
+        .map_err(|_| StoreError::Corrupt)?;
     let closed: bool = row.try_get("", "closed").map_err(database)?;
-    if actual != fingerprint.as_str().as_bytes() || closed {
+    let expected_bytes = expected_policy.map(str::as_bytes);
+    if actual != fingerprint.as_str().as_bytes()
+        || actual_policy.as_deref() != expected_bytes
+        || closed
+    {
         return Err(StoreError::Conflict);
     }
     let bytes: Vec<u8> = row
@@ -137,19 +157,27 @@ pub(super) async fn create(
     key: &RequestKey,
     fingerprint: &Fingerprint,
     session: &SessionId,
+    policy: Option<&SessionAgentBinding>,
 ) -> ResultOf<SessionId> {
+    let encoded = if let Some(policy) = policy {
+        policy.validate().map_err(|_| StoreError::Conflict)?;
+        Some(policy.encode())
+    } else {
+        None
+    };
     let tx = mutation(db, epoch).await?;
-    if let Some(id) = replay(&tx, owner, key, fingerprint).await? {
+    if let Some(id) = replay(&tx, owner, key, fingerprint, encoded.as_deref()).await? {
         tx.commit().await.map_err(database)?;
         return Ok(id);
     }
     let insert = bound(
         tx.get_database_backend(),
-        "INSERT INTO sessions (principal,scope,session,request,fingerprint,closed) VALUES (?,?,?,?,?,?)",
+        "INSERT INTO sessions (principal,scope,session,request,fingerprint,agent_policy,closed) VALUES (?,?,?,?,?,?,?)",
         owner_keys(owner).into_iter().chain([
             identity(session.as_str()),
             identity(key.as_str()),
             identity(fingerprint.as_str()),
+            encode_policy_value(encoded.as_deref()),
             false.into(),
         ]),
     )?;
@@ -162,7 +190,7 @@ pub(super) async fn create(
         Err(error) if unique(&error) => {
             tx.rollback().await.map_err(database)?;
             let check = consistent_read(db).await?;
-            let id = replay(&check, owner, key, fingerprint).await?;
+            let id = replay(&check, owner, key, fingerprint, encoded.as_deref()).await?;
             check.commit().await.map_err(database)?;
             id.ok_or(StoreError::Conflict)
         }

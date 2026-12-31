@@ -2,7 +2,7 @@ use std::num::NonZeroUsize;
 
 use north_runtime::{
     Admission, Change, Cursor, ExecutionId, Fingerprint, Observation, Owner, RequestKey, Revision,
-    SessionId, SessionKind, Snapshot, Store, Submission,
+    SessionAgentBinding, SessionId, SessionKind, Snapshot, Store, Submission,
 };
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
@@ -30,7 +30,36 @@ impl Store for RelationalStore {
         fingerprint: &Fingerprint,
         id: &SessionId,
     ) -> ResultOf<SessionId> {
-        session::create(&self.db, self.epoch.as_ref(), owner, key, fingerprint, id).await
+        session::create(
+            &self.db,
+            self.epoch.as_ref(),
+            owner,
+            key,
+            fingerprint,
+            id,
+            None,
+        )
+        .await
+    }
+
+    async fn create_with_policy(
+        &self,
+        owner: &Owner,
+        key: &RequestKey,
+        fingerprint: &Fingerprint,
+        id: &SessionId,
+        policy: &SessionAgentBinding,
+    ) -> ResultOf<SessionId> {
+        session::create(
+            &self.db,
+            self.epoch.as_ref(),
+            owner,
+            key,
+            fingerprint,
+            id,
+            Some(policy),
+        )
+        .await
     }
 
     async fn exists(&self, owner: &Owner, id: &SessionId) -> ResultOf<bool> {
@@ -44,8 +73,12 @@ impl Store for RelationalStore {
         session::session_kind(&self.db, owner, id).await
     }
 
-    async fn session_agent(&self, owner: &Owner, id: &SessionId) -> ResultOf<Option<String>> {
-        session::session_agent(&self.db, owner, id).await
+    async fn session_agent_policy(
+        &self,
+        owner: &Owner,
+        id: &SessionId,
+    ) -> ResultOf<Option<SessionAgentBinding>> {
+        session::session_agent_policy(&self.db, owner, id).await
     }
 
     async fn close(&self, owner: &Owner, id: &SessionId) -> ResultOf<()> {

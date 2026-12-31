@@ -36,7 +36,7 @@ pub(crate) enum ConfigError {
     Invalid,
     #[error("the database needs a private absolute directory")]
     Directory,
-    #[error("set NORTH_DAEMON_TOKEN to an independent credential")]
+    #[error("set NORTH_DAEMON_TOKEN or daemon.token to an independent credential")]
     Credential,
     #[cfg(not(feature = "stock-sqlite"))]
     #[error("SQLite persistence requires stock-sqlite")]
@@ -78,6 +78,8 @@ struct DaemonSettings {
     listen: SocketAddr,
     principal: String,
     scope: String,
+    #[serde(default)]
+    token: Option<String>,
 }
 
 /// Standard Agents configuration: one operator-owned TOML directory holding
@@ -184,7 +186,7 @@ impl Instance {
         let storage = resolve_storage(storage)?;
         let principal = PrincipalId::new(daemon.principal).map_err(|_| ConfigError::Invalid)?;
         let scope = ScopeId::new(daemon.scope).map_err(|_| ConfigError::Invalid)?;
-        let bearer = std::env::var("NORTH_DAEMON_TOKEN").map_err(|_| ConfigError::Credential)?;
+        let bearer = resolve_daemon_bearer(std::env::var("NORTH_DAEMON_TOKEN"), daemon.token)?;
         let runtime = RuntimeSettings {
             listen: daemon.listen,
             bearer,
@@ -221,6 +223,17 @@ impl Instance {
             inference_default: inference.default_binding,
             retention,
         })
+    }
+}
+
+fn resolve_daemon_bearer(
+    env_result: Result<String, std::env::VarError>,
+    fallback: Option<String>,
+) -> Result<String, ConfigError> {
+    match env_result {
+        Ok(value) => Ok(value),
+        Err(std::env::VarError::NotPresent) => fallback.ok_or(ConfigError::Credential),
+        Err(std::env::VarError::NotUnicode(_)) => Err(ConfigError::Credential),
     }
 }
 
