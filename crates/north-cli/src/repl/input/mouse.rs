@@ -1,0 +1,110 @@
+//! Mouse click and wheel translation against the latest [`UiHitMap`].
+
+use super::ReplAction;
+use super::helpers;
+use crate::repl::state::{ActiveOverlay, ReplState};
+use crate::repl::ui::{ClickTarget, UiHitMap};
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+/// Translates one terminal mouse event into a [`ReplAction`].
+pub fn handle_mouse(state: &mut ReplState, mouse: MouseEvent) -> ReplAction {
+    match mouse.kind {
+        MouseEventKind::ScrollUp => {
+            state.scroll_from_bottom = state.scroll_from_bottom.saturating_add(3);
+            ReplAction::Redraw
+        }
+        MouseEventKind::ScrollDown => {
+            state.scroll_from_bottom = state.scroll_from_bottom.saturating_sub(3);
+            ReplAction::Redraw
+        }
+        MouseEventKind::Down(MouseButton::Left) => {
+            handle_left_click(state, mouse.column, mouse.row)
+        }
+        _ => ReplAction::None,
+    }
+}
+
+fn handle_left_click(state: &mut ReplState, col: u16, row: u16) -> ReplAction {
+    if !matches!(state.overlay, ActiveOverlay::None) {
+        let in_composer = UiHitMap::contains(state.hit_map.composer_rect, col, row);
+        let in_overlay = state
+            .hit_map
+            .overlay_rect
+            .is_some_and(|r| UiHitMap::contains(r, col, row));
+        if in_composer || !in_overlay {
+            state.overlay = ActiveOverlay::None;
+            return ReplAction::Redraw;
+        }
+        return ReplAction::None;
+    }
+
+    if let Some(target) = state.hit_map.hit_row(col, row).cloned() {
+        return match target {
+            ClickTarget::SelectSuggestion(idx) => {
+                state.selected_suggestion = idx;
+                helpers::accept_suggestion(state, true)
+            }
+            ClickTarget::OpenToolDiff(call_id) => {
+                if state.open_tool_diff(&call_id) {
+                    ReplAction::Redraw
+                } else {
+                    ReplAction::None
+                }
+            }
+            ClickTarget::ToggleTool(call_id) => {
+                if let Some(card) = state.tools.get_mut(&call_id) {
+                    card.expanded = !card.expanded;
+                    ReplAction::Redraw
+                } else {
+                    ReplAction::None
+                }
+            }
+            ClickTarget::ToggleEntryReasoning {
+                entry_idx,
+                block_idx,
+            } => {
+                if let Some(block) = state
+                    .transcript
+                    .get_mut(entry_idx)
+                    .and_then(|e| e.reasoning.get_mut(block_idx))
+                {
+                    block.expanded = !block.expanded;
+                    ReplAction::Redraw
+                } else {
+                    ReplAction::None
+                }
+            }
+            ClickTarget::ToggleLiveReasoning { block_idx } => {
+                if let Some(block) = state
+                    .execution
+                    .as_mut()
+                    .and_then(|e| e.reasoning.iter_mut().find(|b| b.index == block_idx))
+                {
+                    block.expanded = !block.expanded;
+                    ReplAction::Redraw
+                } else {
+                    ReplAction::None
+                }
+            }
+        };
+    }
+
+    if state
+        .hit_map
+        .footer_mode_rect
+        .is_some_and(|r| UiHitMap::contains(r, col, row))
+    {
+        let next = state.config.session.delivery.cycle();
+        state.config.session.delivery = next;
+        state.set_toast(format!("delivery mode: {}", next.as_str()));
+        return ReplAction::Redraw;
+    }
+    if UiHitMap::contains(state.hit_map.composer_rect, col, row) {
+        if !state.suggestions.is_empty() && !state.composer.trim_start().starts_with('/') {
+            state.suggestions.clear();
+            state.selected_suggestion = 0;
+        }
+        return ReplAction::Redraw;
+    }
+    ReplAction::None
+}

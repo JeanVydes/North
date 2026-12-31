@@ -135,6 +135,8 @@ pub enum KeyCommand {
     ToggleDiffSplit,
     /// Dismiss active overlay modal.
     DismissOverlay,
+    /// Return focus cleanly to the prompt composer (dismissing suggestions/overlays).
+    FocusComposer,
 }
 
 /// One registered binding entry powering dispatch, `/help`, and footer hints.

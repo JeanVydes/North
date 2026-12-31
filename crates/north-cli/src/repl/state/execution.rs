@@ -55,8 +55,19 @@ pub struct ReasoningBlock {
     pub index: u32,
     /// Exposed summary text (redacted chunks never enter this buffer).
     pub text: String,
-    /// Collapsed by default; toggled via keyboard (`Ctrl+T`).
+    /// Collapsed by default; toggled via keyboard (`Ctrl+R` / click).
     pub expanded: bool,
+}
+
+/// One chronological step emitted during an in-flight turn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiveStep {
+    /// Exposed reasoning summary block indexed by [`ReasoningBlock::index`].
+    Reasoning(u32),
+    /// Provisional assistant text segment.
+    Text(String),
+    /// Tool call card referenced by `CallId`.
+    Tool(String),
 }
 
 /// Active in-flight execution reconciled from `ObservationEvent` pages.
@@ -70,6 +81,8 @@ pub struct ActiveExecutionState {
     pub text: String,
     /// Exposed provisional reasoning blocks (collapsed by default).
     pub reasoning: Vec<ReasoningBlock>,
+    /// Chronological timeline of live reasoning, text, and tool steps.
+    pub steps: Vec<LiveStep>,
     /// Last observation cursor acknowledged locally.
     pub cursor: Option<u64>,
     /// Monotonic start instant used for live elapsed timers.
@@ -82,6 +95,7 @@ impl PartialEq for ActiveExecutionState {
             && self.phase == other.phase
             && self.text == other.text
             && self.reasoning == other.reasoning
+            && self.steps == other.steps
             && self.cursor == other.cursor
     }
 }
@@ -103,6 +117,7 @@ impl ActiveExecutionState {
             phase: ExecutionPhaseView::Preparing,
             text: String::new(),
             reasoning: Vec::new(),
+            steps: Vec::new(),
             cursor: None,
             started_at: Instant::now(),
         }
@@ -124,6 +139,11 @@ impl ActiveExecutionState {
     pub fn push_text_delta(&mut self, delta: &str) {
         self.phase = ExecutionPhaseView::Inferring;
         self.text.push_str(delta);
+        if let Some(LiveStep::Text(buf)) = self.steps.last_mut() {
+            buf.push_str(delta);
+        } else {
+            self.steps.push(LiveStep::Text(delta.to_owned()));
+        }
     }
 
     /// Appends one exposed reasoning summary chunk (collapsed by default).
@@ -139,6 +159,24 @@ impl ActiveExecutionState {
                 text: delta.to_owned(),
                 expanded: false,
             });
+        }
+        if !self
+            .steps
+            .iter()
+            .any(|s| matches!(s, LiveStep::Reasoning(i) if *i == index))
+        {
+            self.steps.push(LiveStep::Reasoning(index));
+        }
+    }
+
+    /// Records a tool call at its exact chronological position in the live turn.
+    pub fn record_tool_call(&mut self, call_id: &str) {
+        if !self
+            .steps
+            .iter()
+            .any(|s| matches!(s, LiveStep::Tool(id) if id == call_id))
+        {
+            self.steps.push(LiveStep::Tool(call_id.to_owned()));
         }
     }
 }

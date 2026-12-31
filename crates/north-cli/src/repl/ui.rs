@@ -4,6 +4,7 @@
 
 mod composer;
 mod footer;
+mod hit;
 mod layout;
 pub mod markdown;
 mod message;
@@ -11,5 +12,7 @@ mod overlays;
 mod paint;
 mod reasoning;
 mod tool;
+mod transcript_view;
 
-pub use layout::{build_tree, render_state};
+pub use hit::{ClickTarget, RowHit, UiHitMap};
+pub use layout::{build_tree, render_state, render_state_interactive};

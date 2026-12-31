@@ -1,5 +1,6 @@
 //! Client-side state model for North's official interactive REPL.
 
+mod actions;
 mod attachments;
 mod context;
 mod conversation;
@@ -13,7 +14,7 @@ pub use attachments::{
 };
 pub use context::{BudgetConfidenceView, ContextBudgetState};
 pub use conversation::{CompactionNotice, ConversationState, SessionStatus};
-pub use execution::{ActiveExecutionState, ExecutionPhaseView, ReasoningBlock};
+pub use execution::{ActiveExecutionState, ExecutionPhaseView, LiveStep, ReasoningBlock};
 pub use tools::{BackgroundJobView, ToolCardState, ToolCardStatus, ToolStreamLine};
 pub use transcript::{MessageVisibility, TranscriptEntry, TranscriptRole};
 
@@ -74,6 +75,10 @@ pub struct ReplState {
     pub execution: Option<ActiveExecutionState>,
     /// Correlated tool cards indexed by `CallId`.
     pub tools: BTreeMap<String, ToolCardState>,
+    /// Chronological insertion order of tool `CallId`s.
+    pub tool_order: Vec<String>,
+    /// Latest rendered mouse hit-test map and composer cursor coordinates.
+    pub hit_map: crate::repl::ui::UiHitMap,
     /// Tracked background shell jobs from `north.shell.query`.
     pub shell_jobs: Vec<BackgroundJobView>,
     /// Latest context token budget observation.
@@ -147,6 +152,8 @@ impl ReplState {
             transcript: Vec::new(),
             execution: None,
             tools: BTreeMap::new(),
+            tool_order: Vec::new(),
+            hit_map: crate::repl::ui::UiHitMap::default(),
             shell_jobs: Vec::new(),
             budget: ContextBudgetState::default(),
             attachments: Vec::new(),
@@ -201,67 +208,5 @@ impl ReplState {
             }
             MessageVisibility::Internal => {}
         }
-    }
-
-    /// Toggles collapsed/expanded state on the latest reasoning block.
-    pub fn toggle_latest_reasoning(&mut self) -> bool {
-        if let Some(exec) = &mut self.execution
-            && let Some(block) = exec.reasoning.last_mut()
-        {
-            block.expanded = !block.expanded;
-            return true;
-        }
-        for entry in self.transcript.iter_mut().rev() {
-            if let Some(block) = entry.reasoning.last_mut() {
-                block.expanded = !block.expanded;
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Toggles all reasoning blocks in the transcript and live execution.
-    pub fn toggle_all_reasoning(&mut self) -> bool {
-        let mut any_collapsed = false;
-        let mut count = 0usize;
-        if let Some(exec) = &self.execution {
-            for b in &exec.reasoning {
-                count = count.saturating_add(1);
-                if !b.expanded {
-                    any_collapsed = true;
-                }
-            }
-        }
-        for entry in &self.transcript {
-            for b in &entry.reasoning {
-                count = count.saturating_add(1);
-                if !b.expanded {
-                    any_collapsed = true;
-                }
-            }
-        }
-        if count == 0 {
-            return false;
-        }
-        if let Some(exec) = &mut self.execution {
-            for b in &mut exec.reasoning {
-                b.expanded = any_collapsed;
-            }
-        }
-        for entry in &mut self.transcript {
-            for b in &mut entry.reasoning {
-                b.expanded = any_collapsed;
-            }
-        }
-        true
-    }
-
-    /// Toggles collapsed/expanded state on the latest tool card.
-    pub fn toggle_latest_tool(&mut self) -> bool {
-        if let Some((_, card)) = self.tools.iter_mut().next_back() {
-            card.expanded = !card.expanded;
-            return true;
-        }
-        false
     }
 }

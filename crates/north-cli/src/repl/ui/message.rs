@@ -28,6 +28,7 @@ pub(super) fn render_message_lines(
         TranscriptRole::System => {
             render_notice_box("system", &entry.text, width, theme, theme.warning)
         }
+        TranscriptRole::Tool => Vec::new(),
     }
 }
 

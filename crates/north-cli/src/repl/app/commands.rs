@@ -65,6 +65,12 @@ pub(super) async fn handle_command(
             if let Some(sel) = ModelSelector::parse(&raw, bindings) {
                 state.toast = Some(format!("model set to {}", sel.display()));
                 state.layers.model_override = Some(sel);
+                if let Some(cat) = state.catalog.as_ref()
+                    && let Ok(eff) = crate::repl::precedence::resolve_selection(&state.layers, cat)
+                    && let Some(limit) = eff.binding.max_context
+                {
+                    state.budget.seed_limit(limit);
+                }
             }
         }
         SlashCommand::EffortShow => {

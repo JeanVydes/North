@@ -1,8 +1,10 @@
-//! Keyboard event translation powered by [`KeybindRegistry`].
+//! Keyboard and mouse event translation powered by [`KeybindRegistry`].
 
 mod helpers;
+mod mouse;
 
 pub use helpers::{filtered_palette, refresh_suggestions, toggle_latest_diff};
+pub use mouse::handle_mouse;
 
 use crate::repl::keybinds::{KeyCommand, KeyContext, KeybindRegistry};
 use crate::repl::state::{ActiveOverlay, ReplState};
@@ -125,6 +127,14 @@ fn dispatch_command(
         }
         KeyCommand::DismissOverlay => {
             state.overlay = ActiveOverlay::None;
+            ReplAction::Redraw
+        }
+        KeyCommand::FocusComposer => {
+            state.overlay = ActiveOverlay::None;
+            if !state.composer.trim_start().starts_with('/') {
+                state.suggestions.clear();
+                state.selected_suggestion = 0;
+            }
             ReplAction::Redraw
         }
         KeyCommand::ToggleDiffSplit => {

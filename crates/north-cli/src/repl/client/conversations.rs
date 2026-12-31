@@ -1,13 +1,18 @@
 //! Typed wrappers for `north.conversations.{create,list,read}@0.2.0`.
 
+mod extract;
+
 use super::connection::{ReplClient, ReplClientError};
 use super::wire::{
     CreateConversationInput, CreatedConversationWire, ListConversationsInput,
     ListedConversationsWire, ProvenanceWire, ReadConversationInput, ReadConversationWire,
     VisibilityWire,
 };
-use crate::repl::state::{MessageVisibility, TranscriptEntry, TranscriptRole};
-use norte_core::{Part, Role};
+use crate::repl::state::{
+    MessageVisibility, ReasoningBlock, ReplState, ToolCardStatus, TranscriptEntry, TranscriptRole,
+};
+use norte_core::Part;
+use std::collections::BTreeMap;
 
 impl ReplClient {
     /// Creates a new conversation via `north.conversations.create@0.2.0`.
@@ -55,6 +60,31 @@ impl ReplClient {
         &mut self,
         conversation: &str,
     ) -> Result<Vec<TranscriptEntry>, ReplClientError> {
+        let mut scratch = ReplState::new(crate::repl::config::ReplConfig::default());
+        self.sync_conversation(&mut scratch, conversation, true)
+            .await?;
+        Ok(scratch.transcript)
+    }
+
+    /// Synchronizes canonical conversation history and tool metadata into `state`.
+    ///
+    /// When `replace_transcript` is `true`, rebuilds `state.transcript` in exact
+    /// canonical `sequence` order while preserving expanded reasoning state.
+    /// When `false`, only enriches `state.tools` (summaries, diffs, and outputs)
+    /// so active streaming turns remain smooth.
+    ///
+    /// # Errors
+    /// Returns [`ReplClientError`] on failure or denial.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "single chronological pass extracting messages, reasoning, tool calls, diffs, and outputs"
+    )]
+    pub async fn sync_conversation(
+        &mut self,
+        state: &mut ReplState,
+        conversation: &str,
+        replace_transcript: bool,
+    ) -> Result<(), ReplClientError> {
         let out: ReadConversationWire = self
             .invoke_sync(
                 "north.conversations.read",
@@ -62,7 +92,15 @@ impl ReplClient {
                 ReadConversationInput { conversation },
             )
             .await?;
-        let mut entries = Vec::with_capacity(out.entries.len());
+
+        let mut prev_expanded: BTreeMap<(String, u32), bool> = BTreeMap::new();
+        for entry in &state.transcript {
+            for block in &entry.reasoning {
+                prev_expanded.insert((entry.id.clone(), block.index), block.expanded);
+            }
+        }
+
+        let mut rebuilt = Vec::with_capacity(out.entries.len());
         for entry in out.entries {
             let (role, visibility) = match entry.provenance {
                 ProvenanceWire::User => (TranscriptRole::User, MessageVisibility::UserVisible),
@@ -77,32 +115,108 @@ impl ReplClient {
                     };
                     (TranscriptRole::Extension, vis)
                 }
-                ProvenanceWire::Other => {
-                    let role = match entry.message.role {
-                        Role::User => TranscriptRole::User,
-                        Role::Assistant => TranscriptRole::Assistant,
-                        _ => TranscriptRole::System,
-                    };
-                    (role, MessageVisibility::Internal)
-                }
+                ProvenanceWire::Other => (TranscriptRole::System, MessageVisibility::Internal),
             };
+            let entry_id = format!("seq-{}", entry.sequence);
             let mut text = String::new();
+            let mut reasoning = Vec::new();
+            let mut r_idx: u32 = 0;
+            let mut tool_ids = Vec::new();
+
             for part in entry.message.parts {
-                if let Part::Text(t) = part {
-                    text.push_str(&t.text);
+                match part {
+                    Part::Text(t) => text.push_str(&t.text),
+                    Part::Reasoning(r) => {
+                        if !r.text.is_empty() {
+                            let expanded = prev_expanded
+                                .get(&(entry_id.clone(), r_idx))
+                                .copied()
+                                .unwrap_or(false);
+                            reasoning.push(ReasoningBlock {
+                                index: r_idx,
+                                text: r.text,
+                                expanded,
+                            });
+                            r_idx = r_idx.saturating_add(1);
+                        }
+                    }
+                    Part::ToolCall(tc) => {
+                        let call_id = tc.call_id.to_string();
+                        let name = tc.name.as_str().to_owned();
+                        let meta = extract::extract_tool_meta(&name, &tc.arguments);
+                        let card = state.ensure_tool_card(call_id.clone(), name);
+                        if !meta.summary.is_empty() {
+                            card.summary = meta.summary;
+                        }
+                        if card.old_text.is_none() {
+                            card.old_text = meta.old_text;
+                        }
+                        if card.new_text.is_none() {
+                            card.new_text = meta.new_text;
+                        }
+                        tool_ids.push(call_id);
+                    }
+                    Part::ToolResult(tr) => {
+                        let call_id = tr.call_id.to_string();
+                        let mut result_text = String::new();
+                        for inner in tr.parts {
+                            if let Part::Text(t) = inner {
+                                result_text.push_str(&t.text);
+                            }
+                        }
+                        let card = state.ensure_tool_card(call_id, "tool".to_owned());
+                        if !matches!(
+                            card.status,
+                            ToolCardStatus::DisclosureDenied | ToolCardStatus::Cancelled
+                        ) {
+                            card.status = if tr.is_error {
+                                ToolCardStatus::Failed
+                            } else {
+                                ToolCardStatus::Completed
+                            };
+                        }
+                        if card.output.is_empty() && !result_text.is_empty() {
+                            for line in result_text.lines().take(200) {
+                                card.output.push(crate::repl::state::ToolStreamLine {
+                                    is_stderr: tr.is_error,
+                                    text: line.to_owned(),
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
-            if !text.is_empty() {
-                entries.push(TranscriptEntry {
-                    id: format!("seq-{}", entry.sequence),
-                    role,
-                    visibility,
-                    text,
-                    reasoning: Vec::new(),
-                    tool_call_ids: Vec::new(),
-                });
+
+            if replace_transcript && visibility == MessageVisibility::UserVisible {
+                if !text.is_empty() || !reasoning.is_empty() {
+                    rebuilt.push(TranscriptEntry {
+                        id: entry_id,
+                        role,
+                        visibility,
+                        text,
+                        reasoning,
+                        tool_call_ids: tool_ids.clone(),
+                    });
+                }
+                for call_id in tool_ids {
+                    rebuilt.push(TranscriptEntry {
+                        id: call_id.clone(),
+                        role: TranscriptRole::Tool,
+                        visibility: MessageVisibility::UserVisible,
+                        text: String::new(),
+                        reasoning: Vec::new(),
+                        tool_call_ids: vec![call_id],
+                    });
+                }
+            } else if replace_transcript && visibility == MessageVisibility::ActivityOnly {
+                state.activity_line = Some(text);
             }
         }
-        Ok(entries)
+
+        if replace_transcript {
+            state.transcript = rebuilt;
+        }
+        Ok(())
     }
 }

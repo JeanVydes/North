@@ -12,22 +12,29 @@ use ratatui::text::{Line, Span};
 use terminalui::Theme;
 use unicode_width::UnicodeWidthStr;
 
-/// Renders the active modal overlay centered over `area`.
-pub(super) fn render_overlay(state: &ReplState, area: Rect, buf: &mut Buffer, theme: &Theme) {
+/// Renders the active modal overlay centered over `area`, returning its bounds.
+pub(super) fn render_overlay(
+    state: &ReplState,
+    area: Rect,
+    buf: &mut Buffer,
+    theme: &Theme,
+) -> Option<Rect> {
     match &state.overlay {
-        ActiveOverlay::None => {}
+        ActiveOverlay::None => None,
         ActiveOverlay::Palette { query, selected } => {
-            render_palette(query, *selected, area, buf, theme);
+            Some(render_palette(query, *selected, area, buf, theme))
         }
-        ActiveOverlay::Help => modals::render_help(area, buf, theme),
+        ActiveOverlay::Help => Some(modals::render_help(area, buf, theme)),
         ActiveOverlay::Diff {
             title,
             old_text,
             new_text,
             split,
-        } => modals::render_diff(title, old_text, new_text, *split, area, buf, theme),
+        } => Some(modals::render_diff(
+            title, old_text, new_text, *split, area, buf, theme,
+        )),
         ActiveOverlay::Notice { title, message } => {
-            modals::render_notice(title, message, area, buf, theme);
+            Some(modals::render_notice(title, message, area, buf, theme))
         }
     }
 }
@@ -91,7 +98,13 @@ pub(super) fn centered(area: Rect, w: u16, h: u16) -> Rect {
     Rect::new(x, y, width, height)
 }
 
-fn render_palette(query: &str, selected: usize, area: Rect, buf: &mut Buffer, theme: &Theme) {
+fn render_palette(
+    query: &str,
+    selected: usize,
+    area: Rect,
+    buf: &mut Buffer,
+    theme: &Theme,
+) -> Rect {
     let items = filtered_palette(query);
     let rect = centered(area, 72, 16);
     let inner = draw_rounded_box(
@@ -100,14 +113,14 @@ fn render_palette(query: &str, selected: usize, area: Rect, buf: &mut Buffer, th
         Style::default().fg(theme.primary),
         theme.background,
         Some(Line::from(Span::styled(
-            " Command Palette · Ctrl+P ",
+            " Command Palette · Ctrl+K / F2 ",
             Style::default()
                 .fg(theme.primary)
                 .add_modifier(Modifier::BOLD),
         ))),
     );
     if inner.height < 2 {
-        return;
+        return rect;
     }
     paint_line(
         buf,
@@ -184,4 +197,5 @@ fn render_palette(query: &str, selected: usize, area: Rect, buf: &mut Buffer, th
             ]),
         );
     }
+    rect
 }

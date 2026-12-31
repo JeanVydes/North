@@ -1,4 +1,4 @@
-//! Pure rounded tool card boxes and background shell job strip.
+//! Pure rounded tool card boxes (with inline diff preview) and background shell job strip.
 
 use super::paint::spinner_frame;
 use crate::repl::state::{BackgroundJobView, ToolCardState, ToolCardStatus};
@@ -7,21 +7,37 @@ use ratatui::text::{Line, Span};
 use terminalui::Theme;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+/// Rendered tool card lines plus optional `[diff ^D]` column range on row 0.
+pub(super) struct RenderedToolCard {
+    pub(super) lines: Vec<Line<'static>>,
+    /// Relative `(x_start, x_end)` cell range of the clickable `[diff ^D]` badge on row 0.
+    pub(super) diff_badge_cols: Option<(u16, u16)>,
+}
+
+const DIFF_BADGE: &str = "[diff ^D]";
+
 /// Renders one `CallId`-correlated tool call card as a rounded bordered box.
+#[allow(
+    clippy::too_many_lines,
+    reason = "single-pass header, diff badge range, inline diff preview, and output lines"
+)]
 #[must_use]
-pub(super) fn render_tool_lines(
+pub(super) fn render_tool_card(
     card: &ToolCardState,
     width: u16,
     theme: &Theme,
     anim_frame: usize,
     reduced_motion: bool,
-) -> Vec<Line<'static>> {
+) -> RenderedToolCard {
     let w = usize::from(width);
     if w < 6 {
-        return vec![Line::from(Span::styled(
-            format!("{} [{}]", card.name, card.status.label()),
-            Style::default().fg(theme.muted),
-        ))];
+        return RenderedToolCard {
+            lines: vec![Line::from(Span::styled(
+                format!("{} [{}]", card.name, card.status.label()),
+                Style::default().fg(theme.muted),
+            ))],
+            diff_badge_cols: None,
+        };
     }
     let (icon, accent) = match card.status {
         ToolCardStatus::Started | ToolCardStatus::Running => (
@@ -38,6 +54,7 @@ pub(super) fn render_tool_lines(
         ToolCardStatus::DisclosureDenied => ("⊘", theme.destructive),
         ToolCardStatus::NotExecuted => ("·", theme.muted),
     };
+    let has_diff = card.old_text.is_some() && card.new_text.is_some();
     let border_style = Style::default().fg(theme.muted);
     let duration = card
         .duration_ms
@@ -48,47 +65,141 @@ pub(super) fn render_tool_lines(
     } else {
         format!(" · {}", card.summary)
     };
-    let hint = if !card.output.is_empty() && !card.expanded {
-        format!(" · {} lines · Ctrl+O", card.output.len())
+    let hint = if (!card.output.is_empty() || has_diff) && !card.expanded {
+        if has_diff {
+            " · ^E/click".to_owned()
+        } else {
+            format!(" · {} lines · ^E/click", card.output.len())
+        }
     } else {
         String::new()
     };
     let title = format!(" {icon} {arrow} {}{summary}{duration}{hint} ", card.name);
-    let clipped = clip_cells(&title, w.saturating_sub(4));
-    let top_fill = w.saturating_sub(3).saturating_sub(clipped.width());
-    let mut lines = vec![Line::from(vec![
+    let badge_reserve = if has_diff && w > 22 {
+        DIFF_BADGE.width().saturating_add(3)
+    } else {
+        0
+    };
+    let clipped = clip_cells(&title, w.saturating_sub(4).saturating_sub(badge_reserve));
+    let mut header_spans = vec![
         Span::styled("╭─", border_style),
         Span::styled(
-            clipped,
+            clipped.clone(),
             Style::default().fg(accent).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!("{}╮", "─".repeat(top_fill)), border_style),
-    ])];
+    ];
+    let diff_badge_cols = if badge_reserve > 0 {
+        let used = 2usize.saturating_add(clipped.width());
+        let fill = w
+            .saturating_sub(1)
+            .saturating_sub(used)
+            .saturating_sub(DIFF_BADGE.width())
+            .saturating_sub(2);
+        let badge_start = used.saturating_add(fill);
+        let badge_end = badge_start
+            .saturating_add(DIFF_BADGE.width())
+            .saturating_add(2);
+        header_spans.push(Span::styled("─".repeat(fill), border_style));
+        header_spans.push(Span::styled(
+            format!(" {DIFF_BADGE} "),
+            Style::default()
+                .fg(theme.primary)
+                .add_modifier(Modifier::BOLD),
+        ));
+        header_spans.push(Span::styled("╮", border_style));
+        Some((
+            u16::try_from(badge_start).unwrap_or(u16::MAX),
+            u16::try_from(badge_end).unwrap_or(u16::MAX),
+        ))
+    } else {
+        let top_fill = w.saturating_sub(3).saturating_sub(clipped.width());
+        header_spans.push(Span::styled(
+            format!("{}╮", "─".repeat(top_fill)),
+            border_style,
+        ));
+        None
+    };
+    let mut lines = vec![Line::from(header_spans)];
 
     let inner_w = w.saturating_sub(4);
-    if card.expanded && !card.output.is_empty() {
-        let shown = card.output.iter().rev().take(12).collect::<Vec<_>>();
-        for entry in shown.into_iter().rev() {
-            let line_text = entry.text.trim_end_matches('\n');
-            let body = clip_cells(line_text, inner_w);
-            let pad = inner_w.saturating_sub(body.width());
-            let fg = if entry.is_stderr {
-                theme.warning
-            } else {
-                theme.foreground
-            };
-            lines.push(Line::from(vec![
-                Span::styled("│ ", border_style),
-                Span::styled(body, Style::default().fg(fg)),
-                Span::styled(format!("{} │", " ".repeat(pad)), border_style),
-            ]));
+    if card.expanded {
+        if let (Some(old_text), Some(new_text)) = (&card.old_text, &card.new_text) {
+            let old_lines: Vec<&str> = old_text.lines().collect();
+            let new_lines: Vec<&str> = new_text.lines().collect();
+            for line in old_lines.iter().take(6) {
+                push_body_line(
+                    &mut lines,
+                    &format!("- {line}"),
+                    inner_w,
+                    border_style,
+                    Style::default().fg(theme.destructive),
+                );
+            }
+            for line in new_lines.iter().take(6) {
+                push_body_line(
+                    &mut lines,
+                    &format!("+ {line}"),
+                    inner_w,
+                    border_style,
+                    Style::default().fg(theme.success),
+                );
+            }
+            if old_lines.len() > 6 || new_lines.len() > 6 {
+                push_body_line(
+                    &mut lines,
+                    "… press ^D or click [diff ^D] for full view",
+                    inner_w,
+                    border_style,
+                    Style::default()
+                        .fg(theme.muted)
+                        .add_modifier(Modifier::ITALIC),
+                );
+            }
+        }
+        if !card.output.is_empty() {
+            let shown = card.output.iter().rev().take(12).collect::<Vec<_>>();
+            for entry in shown.into_iter().rev() {
+                let fg = if card.status == ToolCardStatus::Failed {
+                    theme.destructive
+                } else if entry.is_stderr {
+                    theme.warning
+                } else {
+                    theme.foreground
+                };
+                push_body_line(
+                    &mut lines,
+                    entry.text.trim_end_matches('\n'),
+                    inner_w,
+                    border_style,
+                    Style::default().fg(fg),
+                );
+            }
         }
     }
     lines.push(Line::from(Span::styled(
         format!("╰{}╯", "─".repeat(w.saturating_sub(2))),
         border_style,
     )));
-    lines
+    RenderedToolCard {
+        lines,
+        diff_badge_cols,
+    }
+}
+
+fn push_body_line(
+    out: &mut Vec<Line<'static>>,
+    text: &str,
+    inner_w: usize,
+    border_style: Style,
+    text_style: Style,
+) {
+    let body = clip_cells(text, inner_w);
+    let pad = inner_w.saturating_sub(body.width());
+    out.push(Line::from(vec![
+        Span::styled("│ ", border_style),
+        Span::styled(body, text_style),
+        Span::styled(format!("{} │", " ".repeat(pad)), border_style),
+    ]));
 }
 
 /// Renders compact background shell jobs reported by `north.shell.query`.

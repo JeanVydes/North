@@ -116,6 +116,8 @@ pub enum LoopEventWire {
         #[serde(default)]
         strategy: String,
     },
+    /// One canonical message committed to the conversation store.
+    MessageCommitted {},
     /// Terminal event carrying the final run outcome.
     Terminal {
         /// Final run outcome.

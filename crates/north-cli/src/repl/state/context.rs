@@ -60,6 +60,25 @@ impl ContextBudgetState {
         self.source = source;
     }
 
+    /// Seeds the known model context ceiling from the catalog before the first
+    /// host `ContextBudgetUpdated` observation arrives.
+    pub fn seed_limit(&mut self, limit: u64) {
+        if limit == 0 {
+            return;
+        }
+        self.limit_tokens = Some(limit);
+        let used = self.used_tokens;
+        self.remaining_tokens = Some(limit.saturating_sub(used));
+        let pct = u128::from(used)
+            .saturating_mul(100)
+            .checked_div(u128::from(limit))
+            .unwrap_or(0);
+        self.percent_used = Some(u8::try_from(pct.min(100)).unwrap_or(100));
+        if self.confidence == BudgetConfidenceView::Unavailable {
+            self.confidence = BudgetConfidenceView::Estimated;
+        }
+    }
+
     /// Fraction in `0.0..=1.0` suitable for `terminalui::components::gauge::Gauge`.
     #[must_use]
     pub fn ratio(&self) -> f64 {

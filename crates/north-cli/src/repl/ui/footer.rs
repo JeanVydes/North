@@ -11,14 +11,20 @@ use ratatui::text::{Line, Span};
 use terminalui::Theme;
 use unicode_width::UnicodeWidthStr;
 
-/// Renders the compact 1-row status footer inside `area`.
+/// Renders the compact 1-row status footer inside `area`, returning the clickable
+/// `mode:<policy>` hit rectangle when it fits.
 #[allow(
     clippy::too_many_lines,
     reason = "single-pass status, selection, compact gauge, and keybind hint layout"
 )]
-pub(super) fn render_footer(state: &ReplState, area: Rect, buf: &mut Buffer, theme: &Theme) {
+pub(super) fn render_footer(
+    state: &ReplState,
+    area: Rect,
+    buf: &mut Buffer,
+    theme: &Theme,
+) -> Option<Rect> {
     if area.width == 0 || area.height == 0 {
-        return;
+        return None;
     }
     let bar_bg = theme.secondary;
     let base_style = Style::default().fg(theme.foreground).bg(bar_bg);
@@ -45,6 +51,12 @@ pub(super) fn render_footer(state: &ReplState, area: Rect, buf: &mut Buffer, the
         ),
         Span::styled(status_text, base_style),
     ];
+    let mut mode_span_range: Option<(usize, usize)> = None;
+    let prefix_w = |spans: &[Span<'_>]| -> usize {
+        spans
+            .iter()
+            .fold(0usize, |acc, s| acc.saturating_add(s.content.width()))
+    };
     match selection {
         Some(Ok(eff)) => {
             let effort = eff
@@ -62,12 +74,18 @@ pub(super) fn render_footer(state: &ReplState, area: Rect, buf: &mut Buffer, the
                     .bg(bar_bg)
                     .add_modifier(Modifier::BOLD),
             ));
-            let mode = state.config.session.delivery.as_str();
             left_spans.push(Span::styled(
                 format!(
-                    " · {}/{} · effort:{effort} · mode:{mode}",
+                    " · {}/{} · effort:{effort} · ",
                     eff.binding.provider, eff.binding.model
                 ),
+                Style::default().fg(theme.muted).bg(bar_bg),
+            ));
+            let mode_text = format!("mode:{}", state.config.session.delivery.as_str());
+            let start = prefix_w(&left_spans);
+            mode_span_range = Some((start, mode_text.width()));
+            left_spans.push(Span::styled(
+                mode_text,
                 Style::default().fg(theme.muted).bg(bar_bg),
             ));
         }
@@ -79,11 +97,14 @@ pub(super) fn render_footer(state: &ReplState, area: Rect, buf: &mut Buffer, the
         }
         None => {
             left_spans.push(Span::styled(
-                format!(
-                    " · theme:{} · mode:{}",
-                    state.config.ui.theme,
-                    state.config.session.delivery.as_str()
-                ),
+                format!(" · theme:{} · ", state.config.ui.theme),
+                Style::default().fg(theme.muted).bg(bar_bg),
+            ));
+            let mode_text = format!("mode:{}", state.config.session.delivery.as_str());
+            let start = prefix_w(&left_spans);
+            mode_span_range = Some((start, mode_text.width()));
+            left_spans.push(Span::styled(
+                mode_text,
                 Style::default().fg(theme.muted).bg(bar_bg),
             ));
         }
@@ -95,14 +116,14 @@ pub(super) fn render_footer(state: &ReplState, area: Rect, buf: &mut Buffer, the
             let pct = state.budget.percent_used.unwrap_or(0);
             format!(
                 "ctx {}/{} ({}) [{gauge}] {pct}%",
-                state.budget.used_tokens,
-                limit,
+                format_tokens(state.budget.used_tokens),
+                format_tokens(limit),
                 state.budget.confidence.label()
             )
         }
         None if state.budget.used_tokens > 0 => format!(
             "ctx {} ({})",
-            state.budget.used_tokens,
+            format_tokens(state.budget.used_tokens),
             state.budget.confidence.label()
         ),
         None => "ctx n/a".to_owned(),
@@ -110,7 +131,7 @@ pub(super) fn render_footer(state: &ReplState, area: Rect, buf: &mut Buffer, the
     let hints = KeybindRegistry::default_registry()
         .footer_hints()
         .join(" · ");
-    let right_full = if area.width >= 96 {
+    let right_full = if area.width >= 104 {
         format!("{ctx_text}  │  {hints} ")
     } else {
         format!("{ctx_text} ")
@@ -132,4 +153,34 @@ pub(super) fn render_footer(state: &ReplState, area: Rect, buf: &mut Buffer, the
             Style::default().fg(theme.muted).bg(bar_bg),
         )),
     );
+    mode_span_range.and_then(|(start, width)| {
+        let sx = u16::try_from(start).ok()?;
+        let sw = u16::try_from(width).ok()?;
+        if sx < left_max {
+            Some(Rect::new(
+                area.x.saturating_add(sx),
+                area.y,
+                sw.min(left_max.saturating_sub(sx)),
+                1,
+            ))
+        } else {
+            None
+        }
+    })
+}
+
+fn format_tokens(count: u64) -> String {
+    if count >= 1_000_000 {
+        let whole = count / 1_000_000;
+        let tenth = (count % 1_000_000) / 100_000;
+        if tenth == 0 {
+            format!("{whole}M")
+        } else {
+            format!("{whole}.{tenth}M")
+        }
+    } else if count >= 100_000 {
+        format!("{}k", count / 1_000)
+    } else {
+        count.to_string()
+    }
 }

@@ -115,12 +115,16 @@ fn transcript_markdown_boxes_collapsible_thinking_and_compact_footer() {
     // Footer sits on the very last row with compact inline gauge (not full-width).
     let last_row = collapsed.lines().last().unwrap_or("");
     assert!(last_row.contains("ctx 4000/16000 (exact)"));
-    assert!(last_row.contains("^Q quit"));
+    assert!(last_row.contains("Alt+Q quit"));
+    assert!(last_row.contains("^K cmds"));
+    assert!(last_row.contains("^R think"));
+    assert!(last_row.contains("^E tool"));
+    assert!(last_row.contains("^D diff"));
     assert!(last_row.contains("[██░░░░░░] 25%"));
 
-    // Toggle thinking expanded via Ctrl+T -> Markdown rendered inside rounded box.
-    let ctrl_t = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL);
-    assert_eq!(handle_key(&mut state, ctrl_t), ReplAction::Redraw);
+    // Toggle thinking expanded via Zellij-safe Ctrl+R -> Markdown rendered inside rounded box.
+    let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+    assert_eq!(handle_key(&mut state, ctrl_r), ReplAction::Redraw);
     let mut expanded_buf = Buffer::empty(area);
     render_state(&state, area, &mut expanded_buf);
     let expanded = buffer_text(&expanded_buf);
@@ -155,7 +159,14 @@ fn autocomplete_popup_and_extensible_keybinds_work() {
     assert!(text.contains("/session"));
     assert!(text.contains("Tab complete"));
 
-    // Ctrl+Q exits immediately.
+    // Alt+Q (Zellij-safe primary) and Ctrl+Q (alias) both exit immediately.
+    assert_eq!(
+        handle_key(
+            &mut state,
+            KeyEvent::new(KeyCode::Char('q'), KeyModifiers::ALT)
+        ),
+        ReplAction::Exit
+    );
     assert_eq!(
         handle_key(
             &mut state,

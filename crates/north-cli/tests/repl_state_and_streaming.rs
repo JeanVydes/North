@@ -73,10 +73,14 @@ fn observe_page_reconciles_streaming_reasoning_tools_budget_and_compaction()
     let term_page: ObservePageWire = serde_json::from_str(term_raw)?;
     apply_observe_page(&mut state, term_page);
     assert!(state.execution.is_none());
-    assert_eq!(state.transcript.len(), 1);
+    assert_eq!(state.transcript.len(), 2);
     assert_eq!(
         state.transcript.first().map(|e| e.text.as_str()),
         Some("hello world")
+    );
+    assert_eq!(
+        state.transcript.get(1).map(|e| (e.role, e.id.as_str())),
+        Some((TranscriptRole::Tool, "c1"))
     );
 
     // Terminal reason with empty events array still finalizes the execution cleanly.

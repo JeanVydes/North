@@ -33,7 +33,7 @@ pub(super) fn smart_cancel(state: &mut ReplState) -> ReplAction {
         return ReplAction::Exit;
     }
     state.last_ctrl_c = Some(now);
-    state.set_toast("Press Ctrl+C again or Ctrl+Q to quit");
+    state.set_toast("Press Ctrl+C again or Alt+Q to quit");
     ReplAction::Redraw
 }
 
@@ -153,23 +153,24 @@ pub fn toggle_latest_diff(state: &mut ReplState) {
         state.overlay = ActiveOverlay::None;
         return;
     }
-    let found =
-        state
-            .tools
-            .values()
-            .rev()
-            .find_map(|card| match (&card.old_text, &card.new_text) {
-                (Some(old_text), Some(new_text)) => Some((
-                    if card.summary.is_empty() {
-                        card.name.clone()
-                    } else {
-                        card.summary.clone()
-                    },
-                    old_text.clone(),
-                    new_text.clone(),
-                )),
-                _ => None,
-            });
+    let found = state
+        .tool_order
+        .iter()
+        .rev()
+        .filter_map(|id| state.tools.get(id))
+        .chain(state.tools.values().rev())
+        .find_map(|card| match (&card.old_text, &card.new_text) {
+            (Some(old_text), Some(new_text)) => Some((
+                if card.summary.is_empty() {
+                    card.name.clone()
+                } else {
+                    card.summary.clone()
+                },
+                old_text.clone(),
+                new_text.clone(),
+            )),
+            _ => None,
+        });
     if let Some((title, old_text, new_text)) = found {
         state.overlay = ActiveOverlay::Diff {
             title,

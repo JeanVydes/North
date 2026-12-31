@@ -43,21 +43,21 @@ pub(super) fn render_reasoning_lines(
             spinner_frame(anim_frame)
         };
         if block.expanded {
-            format!(" {spin} {arrow} Thinking · {elapsed} · Ctrl+T hide ")
+            format!(" {spin} {arrow} Thinking · {elapsed} · ^R/click hide ")
         } else {
             format!(
-                " {spin} {arrow} Thinking · {elapsed} · {} chars · Ctrl+T ",
+                " {spin} {arrow} Thinking · {elapsed} · {} chars · ^R/click ",
                 block.text.len()
             )
         }
     } else if block.expanded {
         format!(
-            " {arrow} Thought · {} chars · Ctrl+T hide ",
+            " {arrow} Thought · {} chars · ^R/click hide ",
             block.text.len()
         )
     } else {
         format!(
-            " {arrow} Thought · {} chars · Ctrl+T expand ",
+            " {arrow} Thought · {} chars · ^R/click expand ",
             block.text.len()
         )
     };

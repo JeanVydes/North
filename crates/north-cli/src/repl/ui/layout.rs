@@ -1,10 +1,10 @@
 //! Exact-constraint vertical layout renderer (Header | Transcript | Composer | Footer).
 
+use super::hit::UiHitMap;
 use super::paint::{fill_rect, paint_line, spinner_frame};
-use super::{composer, footer, message, overlays, reasoning, tool};
+use super::{composer, footer, overlays, transcript_view};
 use crate::repl::config::{ThemeName, resolve_theme};
-use crate::repl::precedence::resolve_selection;
-use crate::repl::state::{MessageVisibility, ReplState, SessionStatus};
+use crate::repl::state::{ReplState, SessionStatus};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -21,6 +21,18 @@ pub fn build_tree(state: &ReplState, _area: Rect) -> Tree {
 
 /// Renders [`ReplState`] purely into `buf` inside `area` (zero I/O, zero panics).
 pub fn render_state(state: &ReplState, area: Rect, buf: &mut Buffer) {
+    let mut hits = UiHitMap::default();
+    render_into(state, area, buf, &mut hits);
+}
+
+/// Renders [`ReplState`] into `buf` and updates `state.hit_map` for mouse & cursor handling.
+pub fn render_state_interactive(state: &mut ReplState, area: Rect, buf: &mut Buffer) {
+    let mut hits = UiHitMap::default();
+    render_into(state, area, buf, &mut hits);
+    state.hit_map = hits;
+}
+
+fn render_into(state: &ReplState, area: Rect, buf: &mut Buffer, hits: &mut UiHitMap) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -43,13 +55,16 @@ pub fn render_state(state: &ReplState, area: Rect, buf: &mut Buffer) {
         return;
     };
 
+    hits.transcript_rect = transcript_area;
+    hits.composer_rect = composer_area;
+
     render_header(state, header_area, buf, &theme);
-    render_transcript(state, transcript_area, buf, &theme);
-    composer::render_composer(state, composer_area, buf, &theme);
-    footer::render_footer(state, footer_area, buf, &theme);
-    composer::render_autocomplete(state, composer_area, buf, &theme);
+    transcript_view::render_transcript(state, transcript_area, buf, &theme, hits);
+    hits.cursor_pos = composer::render_composer(state, composer_area, buf, &theme);
+    hits.footer_mode_rect = footer::render_footer(state, footer_area, buf, &theme);
+    composer::render_autocomplete(state, composer_area, buf, &theme, hits);
     overlays::render_toast(state, area, buf, &theme);
-    overlays::render_overlay(state, area, buf, &theme);
+    hits.overlay_rect = overlays::render_overlay(state, area, buf, &theme);
 }
 
 fn render_header(state: &ReplState, area: Rect, buf: &mut Buffer, theme: &terminalui::Theme) {
@@ -122,144 +137,4 @@ fn render_header(state: &ReplState, area: Rect, buf: &mut Buffer, theme: &termin
                 .add_modifier(Modifier::BOLD),
         )),
     );
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "assembles transcript lines, scrolling window, and scrollbar rail"
-)]
-fn render_transcript(state: &ReplState, area: Rect, buf: &mut Buffer, theme: &terminalui::Theme) {
-    if area.width < 3 || area.height == 0 {
-        return;
-    }
-    let pad_x = 1u16;
-    let content_w = area
-        .width
-        .saturating_sub(pad_x.saturating_mul(2))
-        .saturating_sub(1);
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    let push_gap = |lines: &mut Vec<Line<'static>>| {
-        if !lines.is_empty() {
-            lines.push(Line::default());
-        }
-    };
-
-    for entry in &state.transcript {
-        if entry.visibility == MessageVisibility::UserVisible {
-            push_gap(&mut lines);
-            lines.extend(message::render_message_lines(
-                entry,
-                content_w,
-                theme,
-                state.anim_frame,
-                state.config.ui.reduced_motion,
-            ));
-        }
-    }
-    for card in state.tools.values() {
-        push_gap(&mut lines);
-        lines.extend(tool::render_tool_lines(
-            card,
-            content_w,
-            theme,
-            state.anim_frame,
-            state.config.ui.reduced_motion,
-        ));
-    }
-    if let Some(exec) = &state.execution {
-        push_gap(&mut lines);
-        lines.push(Line::from(Span::styled(
-            "◆ north",
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        )));
-        let elapsed = exec.elapsed_label();
-        for block in &exec.reasoning {
-            lines.extend(reasoning::render_reasoning_lines(
-                block,
-                content_w,
-                theme,
-                Some(&elapsed),
-                state.anim_frame,
-                state.config.ui.reduced_motion,
-            ));
-        }
-        if !exec.text.is_empty() {
-            lines.extend(message::render_streaming_text(
-                &exec.text,
-                content_w,
-                theme,
-                state.anim_frame,
-                state.config.ui.reduced_motion,
-            ));
-        }
-    }
-    if !state.shell_jobs.is_empty() {
-        push_gap(&mut lines);
-        lines.extend(tool::render_jobs_lines(&state.shell_jobs, content_w, theme));
-    }
-    if lines.is_empty() {
-        let model_hint = state
-            .catalog
-            .as_ref()
-            .and_then(|cat| resolve_selection(&state.layers, cat).ok())
-            .map_or_else(
-                || "Type a prompt or press / to browse commands.".to_owned(),
-                |eff| {
-                    format!(
-                        "Connected to {}/{} · Type a prompt or / for commands.",
-                        eff.binding.provider, eff.binding.model
-                    )
-                },
-            );
-        lines.push(Line::from(Span::styled(
-            model_hint,
-            Style::default().fg(theme.muted),
-        )));
-    }
-
-    let view_h = usize::from(area.height);
-    let total = lines.len();
-    let max_scroll = total.saturating_sub(view_h);
-    let scroll = state.scroll_from_bottom.min(max_scroll);
-    let end = total.saturating_sub(scroll);
-    let start = end.saturating_sub(view_h);
-    for (row_idx, line) in lines.iter().skip(start).take(view_h).enumerate() {
-        let y = area
-            .y
-            .saturating_add(u16::try_from(row_idx).unwrap_or(u16::MAX));
-        paint_line(buf, area.x.saturating_add(pad_x), y, content_w, line);
-    }
-
-    if total > view_h {
-        let rail_x = area.right().saturating_sub(1);
-        let thumb_h = view_h
-            .saturating_mul(view_h)
-            .checked_div(total)
-            .unwrap_or(1)
-            .max(1);
-        let track = view_h.saturating_sub(thumb_h);
-        let thumb_top = if max_scroll == 0 {
-            0
-        } else {
-            max_scroll
-                .saturating_sub(scroll)
-                .saturating_mul(track)
-                .checked_div(max_scroll)
-                .unwrap_or(0)
-        };
-        for row in 0..view_h {
-            let y = area
-                .y
-                .saturating_add(u16::try_from(row).unwrap_or(u16::MAX));
-            let in_thumb = row >= thumb_top && row < thumb_top.saturating_add(thumb_h);
-            let sym = if in_thumb { "┃" } else { "│" };
-            let color = if in_thumb { theme.accent } else { theme.muted };
-            if let Some(cell) = buf.cell_mut((rail_x, y)) {
-                cell.set_symbol(sym);
-                cell.set_style(Style::default().fg(color));
-            }
-        }
-    }
 }

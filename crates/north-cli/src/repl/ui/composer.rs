@@ -1,5 +1,6 @@
 //! Pure rounded composer box and floating slash-command autocomplete popup.
 
+use super::hit::{ClickTarget, RowHit, UiHitMap};
 use super::paint::{draw_rounded_box, paint_line, spinner_frame, wrap_plain};
 use crate::repl::state::{AttachmentStage, ReplState};
 use ratatui::buffer::Buffer;
@@ -28,14 +29,17 @@ pub(super) fn composer_height(state: &ReplState, width: u16) -> u16 {
     u16::try_from(h).unwrap_or(3)
 }
 
-/// Renders the rounded composer box inside `area`.
-#[allow(
-    clippy::too_many_lines,
-    reason = "single-pass border, chips, prompt, and wrapped draft painting"
-)]
-pub(super) fn render_composer(state: &ReplState, area: Rect, buf: &mut Buffer, theme: &Theme) {
+/// Renders the rounded composer box inside `area`, returning the terminal
+/// cursor coordinate inside the input line when visible.
+#[allow(clippy::too_many_lines, reason = "border, chips, prompt, and draft")]
+pub(super) fn render_composer(
+    state: &ReplState,
+    area: Rect,
+    buf: &mut Buffer,
+    theme: &Theme,
+) -> Option<(u16, u16)> {
     if area.width < 4 || area.height < 3 {
-        return;
+        return None;
     }
     let (border_color, title) = if let Some(exec) = &state.execution {
         let spin = if state.config.ui.reduced_motion {
@@ -114,7 +118,7 @@ pub(super) fn render_composer(state: &ReplState, area: Rect, buf: &mut Buffer, t
     let text_w = inner.width.saturating_sub(4);
     let avail_rows = usize::from(inner.bottom().saturating_sub(row_y)).max(1);
     if text_w == 0 {
-        return;
+        return None;
     }
     paint_line(
         buf,
@@ -140,7 +144,7 @@ pub(super) fn render_composer(state: &ReplState, area: Rect, buf: &mut Buffer, t
                 Style::default().fg(theme.muted),
             )),
         );
-        return;
+        return Some((text_x, row_y));
     }
     let mut wrapped = Vec::new();
     for raw in state.composer.split('\n') {
@@ -148,6 +152,7 @@ pub(super) fn render_composer(state: &ReplState, area: Rect, buf: &mut Buffer, t
     }
     let skip = wrapped.len().saturating_sub(avail_rows);
     let visible: Vec<&String> = wrapped.iter().skip(skip).collect();
+    let mut cursor_pos = None;
     for (idx, text) in visible.iter().enumerate() {
         let y = row_y.saturating_add(u16::try_from(idx).unwrap_or(u16::MAX));
         if y >= inner.bottom() {
@@ -158,6 +163,10 @@ pub(super) fn render_composer(state: &ReplState, area: Rect, buf: &mut Buffer, t
             Style::default().fg(theme.foreground),
         )];
         if idx.saturating_add(1) == visible.len() {
+            let cx_off = u16::try_from(text.width())
+                .unwrap_or(u16::MAX)
+                .min(text_w.saturating_sub(1));
+            cursor_pos = Some((text_x.saturating_add(cx_off), y));
             spans.push(Span::styled(
                 "▏",
                 Style::default()
@@ -167,14 +176,17 @@ pub(super) fn render_composer(state: &ReplState, area: Rect, buf: &mut Buffer, t
         }
         paint_line(buf, text_x, y, text_w, &Line::from(spans));
     }
+    cursor_pos
 }
 
 /// Renders the floating slash-command autocomplete popup directly above `composer_area`.
+#[allow(clippy::too_many_lines, reason = "popup border, rows, hits, and hint")]
 pub(super) fn render_autocomplete(
     state: &ReplState,
     composer_area: Rect,
     buf: &mut Buffer,
     theme: &Theme,
+    hits: &mut UiHitMap,
 ) {
     if state.suggestions.is_empty() || !state.composer.trim_start().starts_with('/') {
         return;
@@ -260,6 +272,12 @@ pub(super) fn render_autocomplete(
                 Span::styled(" ".repeat(tail), det_style),
             ]),
         );
+        hits.rows.push(RowHit {
+            row: y,
+            x_start: inner.x,
+            x_end: inner.right(),
+            target: ClickTarget::SelectSuggestion(abs),
+        });
     }
     if inner.height >= 2 {
         let hint_y = inner.bottom().saturating_sub(1);

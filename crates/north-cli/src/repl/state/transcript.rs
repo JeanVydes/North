@@ -21,6 +21,8 @@ pub enum TranscriptRole {
     User,
     /// Assistant/model response.
     Assistant,
+    /// Inline tool call card positioned chronologically inside the transcript.
+    Tool,
     /// Visible extension notification (e.g., completed shell job).
     Extension,
     /// Local REPL system/compaction notice.

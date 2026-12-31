@@ -167,7 +167,14 @@ async fn hydrate_session(
     explicit_conv: Option<&str>,
 ) {
     match client.fetch_catalog().await {
-        Ok(catalog) => state.catalog = Some(catalog),
+        Ok(catalog) => {
+            if let Ok(eff) = resolve_selection(&state.layers, &catalog)
+                && let Some(limit) = eff.binding.max_context
+            {
+                state.budget.seed_limit(limit);
+            }
+            state.catalog = Some(catalog);
+        }
         Err(err) => state.toast = Some(format!("catalog error: {err}")),
     }
     let conv_id = explicit_conv
@@ -175,12 +182,7 @@ async fn hydrate_session(
         .or_else(|| state.config.session.default_conversation.clone());
     match conv_id {
         Some(id) => {
-            if let Ok(entries) = client.read_conversation(&id).await {
-                state.transcript.clear();
-                for entry in entries {
-                    state.push_entry(entry);
-                }
-            }
+            let _ = client.sync_conversation(state, &id, true).await;
             state.conversation.conversation_id = Some(id);
         }
         None => match client.create_conversation("repl").await {
