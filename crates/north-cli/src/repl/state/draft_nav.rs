@@ -3,10 +3,12 @@
 use super::draft::{ComposerDraft, DraftSegment};
 
 impl ComposerDraft {
-    /// Maps a byte offset in [`Self::expanded_text`] to the corresponding logical cursor offset
-    /// (skipping over inline attachment slots, each of which occupies 1 logical unit).
+    /// Maps a byte offset in [`Self::expanded_text`] to the corresponding logical cursor offset.
+    ///
+    /// When `is_start` is `true`, advances past zero-width attachment chips sitting at
+    /// `expanded_pos` so range edits never swallow adjacent attachments.
     #[must_use]
-    pub fn expanded_to_logical(&self, expanded_pos: usize) -> usize {
+    pub fn expanded_to_logical(&self, expanded_pos: usize, is_start: bool) -> usize {
         let mut logical = 0usize;
         let mut expanded = 0usize;
         for seg in &self.segments {
@@ -14,23 +16,30 @@ impl ComposerDraft {
             match seg {
                 DraftSegment::Text(t) => {
                     let seg_exp_end = expanded.saturating_add(t.len());
-                    if expanded_pos <= seg_exp_end {
+                    if expanded_pos < seg_exp_end || (!is_start && expanded_pos == seg_exp_end) {
                         return logical.saturating_add(expanded_pos.saturating_sub(expanded));
                     }
                     expanded = seg_exp_end;
                 }
-                DraftSegment::Chip(chip) => {
-                    if let super::draft::ChipKind::PastedText { content, .. } = &chip.kind {
+                DraftSegment::Chip(chip) => match &chip.kind {
+                    super::draft::ChipKind::PastedText { content, .. } => {
                         let seg_exp_end = expanded.saturating_add(content.len());
-                        if expanded_pos <= expanded {
-                            return logical;
-                        }
-                        if expanded_pos < seg_exp_end {
-                            return logical.saturating_add(len);
+                        if expanded_pos < seg_exp_end || (!is_start && expanded_pos == seg_exp_end)
+                        {
+                            return if expanded_pos <= expanded || is_start {
+                                logical
+                            } else {
+                                logical.saturating_add(len)
+                            };
                         }
                         expanded = seg_exp_end;
                     }
-                }
+                    super::draft::ChipKind::Attachment(_) => {
+                        if !is_start && expanded_pos == expanded {
+                            return logical;
+                        }
+                    }
+                },
             }
             logical = logical.saturating_add(len);
         }
@@ -185,12 +194,13 @@ impl ComposerDraft {
     /// Moves cursor left atomically (extending selection when `extend_selection` is true).
     pub fn move_left(&mut self, extend_selection: bool) -> bool {
         if extend_selection {
-            if self.selection_anchor.is_none() {
-                self.selection_anchor = Some(self.cursor);
-            }
+            let anchor = *self.selection_anchor.get_or_insert(self.cursor);
             let prev = self.prev_boundary(self.cursor);
             let moved = prev != self.cursor;
             self.cursor = prev;
+            if self.cursor == anchor {
+                self.selection_anchor = None;
+            }
             return moved;
         }
         if let Some(range) = self.selection_range() {
@@ -198,6 +208,7 @@ impl ComposerDraft {
             self.selection_anchor = None;
             return true;
         }
+        self.selection_anchor = None;
         let prev = self.prev_boundary(self.cursor);
         let moved = prev != self.cursor;
         self.cursor = prev;
@@ -207,12 +218,13 @@ impl ComposerDraft {
     /// Moves cursor right atomically (extending selection when `extend_selection` is true).
     pub fn move_right(&mut self, extend_selection: bool) -> bool {
         if extend_selection {
-            if self.selection_anchor.is_none() {
-                self.selection_anchor = Some(self.cursor);
-            }
+            let anchor = *self.selection_anchor.get_or_insert(self.cursor);
             let next = self.next_boundary(self.cursor);
             let moved = next != self.cursor;
             self.cursor = next;
+            if self.cursor == anchor {
+                self.selection_anchor = None;
+            }
             return moved;
         }
         if let Some(range) = self.selection_range() {
@@ -220,6 +232,7 @@ impl ComposerDraft {
             self.selection_anchor = None;
             return true;
         }
+        self.selection_anchor = None;
         let next = self.next_boundary(self.cursor);
         let moved = next != self.cursor;
         self.cursor = next;

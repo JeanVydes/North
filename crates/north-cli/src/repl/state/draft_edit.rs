@@ -209,8 +209,15 @@ impl ComposerDraft {
 
     /// Replaces the text in plain-text range `start..end` (used by `@file` completion).
     pub fn replace_plain_range(&mut self, start: usize, end: usize, replacement: &str) {
-        let lo = self.snap_cursor(self.expanded_to_logical(start), false);
-        let hi = self.snap_cursor(self.expanded_to_logical(end), true);
+        let (lo, hi) = if start == end {
+            let at = self.snap_cursor(self.expanded_to_logical(start, false), false);
+            (at, at)
+        } else {
+            (
+                self.snap_cursor(self.expanded_to_logical(start, true), false),
+                self.snap_cursor(self.expanded_to_logical(end, false), true),
+            )
+        };
         self.push_undo();
         self.delete_range_raw(lo, hi);
         self.cursor = lo;

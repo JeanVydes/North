@@ -55,7 +55,7 @@ fn paste_threshold_is_strictly_above_64_chars() {
     let mut state = ReplState::new(ReplConfig::default());
     let exact_64 = "a".repeat(TEXT_CHIP_THRESHOLD);
     assert!(!state.composer_paste_text(&exact_64));
-    assert!(state.draft.chip_spans().is_empty());
+    assert_eq!(state.draft.chip_spans().len(), 0);
     assert_eq!(state.composer, exact_64);
 
     let mut state2 = ReplState::new(ReplConfig::default());
@@ -93,7 +93,7 @@ fn multiline_intermediate_chip_cursor_selection_delete_and_undo_redo() {
 
     // Backspace deletes the ENTIRE chip atomically in one step.
     assert!(state.composer_backspace());
-    assert!(state.draft.chip_spans().is_empty());
+    assert_eq!(state.draft.chip_spans().len(), 0);
     assert_eq!(state.composer, "head\n\ntail");
 
     // Undo restores the whole chip and cursor; redo deletes it again.
@@ -101,7 +101,7 @@ fn multiline_intermediate_chip_cursor_selection_delete_and_undo_redo() {
     assert_eq!(state.draft.chip_spans().len(), 1);
     assert_eq!(state.composer, expected);
     assert!(state.composer_redo());
-    assert!(state.draft.chip_spans().is_empty());
+    assert_eq!(state.draft.chip_spans().len(), 0);
     assert_eq!(state.composer, "head\n\ntail");
 
     // Undo again, then select across partial chip boundary and delete atomically.
@@ -228,20 +228,14 @@ fn tabs_isolate_chips_and_visual_render_shows_pills() -> Result<(), Box<dyn std:
     let mut buf = Buffer::empty(area);
     render_state(&state, area, &mut buf);
     let rendered = buffer_text(&buf, area);
-    assert!(
-        rendered.contains("paste 2L · 71ch"),
-        "rendered:\n{rendered}"
-    );
+    assert!(rendered.contains("paste 2L · 71ch"), "{rendered}");
     assert!(rendered.contains("spec.pdf · application/pdf · local"));
-    // Plain text mirror never contains pill labels.
     assert!(!state.composer.contains("paste 2L"));
     assert_eq!(state.draft.segments().len(), 2);
     assert!(matches!(state.draft.segments()[0], DraftSegment::Chip(_)));
-
-    // Opening a second tab isolates drafts completely.
     let _ = state.open_or_focus_tab("conv-2".to_owned(), "two".to_owned(), None);
     assert!(state.draft.is_empty());
-    assert!(state.attachments.is_empty());
+    assert_eq!(state.attachments.len(), 0);
     assert!(state.switch_to_tab(0));
     assert_eq!(state.draft.chip_spans().len(), 2);
     assert_eq!(state.attachments.len(), 1);
@@ -252,6 +246,8 @@ fn tabs_isolate_chips_and_visual_render_shows_pills() -> Result<(), Box<dyn std:
 #[test]
 fn slash_command_preserves_attachments_and_stage_transitions_plus_plain_replace()
 -> Result<(), Box<dyn std::error::Error>> {
+    let enter =
+        |s: &mut ReplState| handle_key(s, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     let mut state = ReplState::new(ReplConfig::default());
     let mut img = stage_attachment_bytes("a.png", PNG.to_vec(), 0, None)?;
     assert_eq!(img.stage_label(), "local");
@@ -260,26 +256,35 @@ fn slash_command_preserves_attachments_and_stage_transitions_plus_plain_replace(
     };
     assert_eq!(img.stage_label(), "uploaded");
     state.composer_insert_attachment(img);
-
-    // Typing a slash command while an attachment is staged runs the command and keeps the chip.
     state.composer_insert_str("/model fast");
-    let act = handle_key(
-        &mut state,
-        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+    assert_eq!(
+        enter(&mut state),
+        ReplAction::Submit("/model fast".to_owned())
     );
-    assert_eq!(act, ReplAction::Submit("/model fast".to_owned()));
-    assert_eq!(state.draft.attachments().len(), 1);
-    assert_eq!(state.composer, "");
-
-    // Uploaded -> Persisted stage transition.
+    assert_eq!(
+        (state.draft.attachments().len(), state.composer.as_str()),
+        (1, "")
+    );
     state.draft.mark_attachments_persisted();
     assert_eq!(state.draft.attachments()[0].stage_label(), "persisted");
-
-    // Plain-range replacement after an inline attachment maps offsets past the attachment slot.
-    state.composer_insert_str("check @Ca");
-    assert_eq!(state.composer, "check @Ca");
-    state.composer_replace_range(6, 9, "@Cargo.toml ");
-    assert_eq!(state.composer, "check @Cargo.toml ");
+    state.composer_clear();
+    state.composer_insert_str("hi ");
+    state.composer_insert_attachment(stage_attachment_bytes("b.png", PNG.to_vec(), 0, None)?);
+    state.composer_insert_str("@foo");
+    state.composer_replace_range(3, 7, "@src/main.rs ");
+    assert_eq!(
+        (state.composer.as_str(), state.draft.attachments().len()),
+        ("hi @src/main.rs ", 1)
+    );
+    state.composer_clear();
+    state.composer_insert_attachment(stage_attachment_bytes("c.png", PNG.to_vec(), 0, None)?);
+    state.composer_insert_str("/bogus");
+    assert_eq!(enter(&mut state), ReplAction::Submit("/bogus".to_owned()));
     assert_eq!(state.draft.attachments().len(), 1);
+    state.composer_clear();
+    state.composer_insert_str("abcd");
+    assert!(state.composer_select_left() && state.composer_select_right());
+    assert!(state.draft.selection_range().is_none() && state.composer_move_left());
+    assert!(state.draft.selection_range().is_none());
     Ok(())
 }

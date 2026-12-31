@@ -208,10 +208,7 @@ pub(super) fn dispatch_command(
             } else {
                 let text = state.draft.expanded_text();
                 if text.trim_start().starts_with('/')
-                    && matches!(
-                        crate::repl::command::parse_slash_command(&text),
-                        Ok(Some(_))
-                    )
+                    && !matches!(crate::repl::command::parse_slash_command(&text), Ok(None))
                 {
                     let cmd_text = state.composer_take_plain_keeping_attachments();
                     ReplAction::Submit(cmd_text)
