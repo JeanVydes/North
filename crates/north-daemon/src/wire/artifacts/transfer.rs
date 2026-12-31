@@ -3,7 +3,7 @@
 use super::{ArtifactStore, StagingUpload, StoredBlob, failed};
 use north_domain::{
     ARTIFACT_EXTENSION_NAME, ArtifactId, NorthDomain, TRANSFER_RESOURCE_PREFIX,
-    is_transfer_resource_id,
+    is_release_resource_id, is_transfer_resource_id,
 };
 use north_operation_api::{InvocationContext, ResourceRef};
 use raep_ports::{ContentTransfer, RuntimeError, RuntimeFuture};
@@ -24,6 +24,16 @@ impl ArtifactStore {
         if tables.staging.len() >= self.limits.in_flight {
             return Err(failed("too many concurrent artifact transfers", true));
         }
+        let scope = (principal.clone(), session.clone());
+        let usage = tables.sessions.get(&scope).copied().unwrap_or_default();
+        if usage.in_flight >= self.limits.session_in_flight {
+            return Err(failed("session concurrent transfer limit reached", true));
+        }
+        let next_session_bytes = usage
+            .bytes
+            .checked_add(chunk.len())
+            .filter(|bytes| *bytes <= self.limits.session_bytes)
+            .ok_or_else(|| failed("session artifact capacity exhausted", true))?;
         let next_total = tables
             .total_bytes
             .checked_add(chunk.len())
@@ -40,6 +50,9 @@ impl ArtifactStore {
                 bytes: chunk.to_vec(),
             },
         );
+        let entry = tables.sessions.entry(scope).or_default();
+        entry.bytes = next_session_bytes;
+        entry.in_flight = entry.in_flight.saturating_add(1);
         tables.total_bytes = next_total;
         Ok(resource_id)
     }
@@ -59,6 +72,7 @@ impl ArtifactStore {
         if &entry.principal != principal {
             return Err(RuntimeError::NotFound);
         }
+        let scope = (entry.principal.clone(), entry.session.clone());
         check_offset(entry.bytes.len(), offset)?;
         if entry
             .bytes
@@ -68,6 +82,12 @@ impl ArtifactStore {
         {
             return Err(failed("artifact exceeds maximum size", false));
         }
+        let usage = tables.sessions.get(&scope).copied().unwrap_or_default();
+        let next_session_bytes = usage
+            .bytes
+            .checked_add(chunk.len())
+            .filter(|bytes| *bytes <= self.limits.session_bytes)
+            .ok_or_else(|| failed("session artifact capacity exhausted", true))?;
         let next_total = tables
             .total_bytes
             .checked_add(chunk.len())
@@ -75,6 +95,9 @@ impl ArtifactStore {
             .ok_or_else(|| failed("artifact storage capacity exhausted", true))?;
         if let Some(entry_mut) = tables.staging.get_mut(key) {
             entry_mut.bytes.extend_from_slice(chunk);
+        }
+        if let Some(session_usage) = tables.sessions.get_mut(&scope) {
+            session_usage.bytes = next_session_bytes;
         }
         tables.total_bytes = next_total;
         Ok(resource_id.clone())
@@ -99,25 +122,51 @@ impl ArtifactStore {
             return Err(RuntimeError::NotFound);
         };
         let entry_len = entry.bytes.len();
+        let scope = (entry.principal.clone(), entry.session.clone());
+        if let Some(usage) = tables.sessions.get_mut(&scope) {
+            usage.in_flight = usage.in_flight.saturating_sub(1);
+        }
         let blob_id = norte::BlobId::of(&entry.bytes);
         if tables.blobs.contains_key(&blob_id) {
-            tables.total_bytes = tables.total_bytes.saturating_sub(entry_len);
-            if let Some(existing) = tables.blobs.get_mut(&blob_id) {
-                existing
-                    .owners
-                    .entry(entry.principal)
-                    .or_default()
-                    .insert(entry.session);
+            let owned = tables
+                .blobs
+                .get(&blob_id)
+                .and_then(|b| b.owners.get(&entry.principal))
+                .is_some_and(|s| s.contains(&entry.session));
+            if owned {
+                release_staging_charge(&mut tables, &scope, entry_len);
+            } else if tables.sessions.get(&scope).map_or(0, |u| u.blobs)
+                >= self.limits.session_blobs
+            {
+                release_staging_charge(&mut tables, &scope, entry_len);
+                return Err(failed("session artifact blob count limit reached", true));
+            } else {
+                tables.total_bytes = tables.total_bytes.saturating_sub(entry_len);
+                if let Some(blob) = tables.blobs.get_mut(&blob_id) {
+                    blob.owners
+                        .entry(entry.principal)
+                        .or_default()
+                        .insert(entry.session);
+                }
+                if let Some(usage) = tables.sessions.get_mut(&scope) {
+                    usage.blobs = usage.blobs.saturating_add(1);
+                }
             }
         } else {
-            if tables.blobs.len() >= self.limits.blobs {
-                tables.total_bytes = tables.total_bytes.saturating_sub(entry_len);
-                return Err(failed("artifact blob count limit reached", true));
+            let session_full =
+                tables.sessions.get(&scope).map_or(0, |u| u.blobs) >= self.limits.session_blobs;
+            if tables.blobs.len() >= self.limits.blobs || session_full {
+                release_staging_charge(&mut tables, &scope, entry_len);
+                return Err(failed(
+                    if session_full {
+                        "session artifact blob count limit reached"
+                    } else {
+                        "artifact blob count limit reached"
+                    },
+                    true,
+                ));
             }
-            let mut sessions = BTreeSet::new();
-            sessions.insert(entry.session);
-            let mut owners = BTreeMap::new();
-            owners.insert(entry.principal, sessions);
+            let owners = BTreeMap::from([(entry.principal, BTreeSet::from([entry.session]))]);
             tables.blobs.insert(
                 blob_id,
                 StoredBlob {
@@ -126,6 +175,9 @@ impl ArtifactStore {
                     bytes: entry.bytes,
                 },
             );
+            if let Some(usage) = tables.sessions.get_mut(&scope) {
+                usage.blobs = usage.blobs.saturating_add(1);
+            }
         }
         ArtifactId::new(blob_id)
             .to_resource_id()
@@ -147,10 +199,26 @@ impl ArtifactStore {
             return Err(RuntimeError::NotFound);
         }
         if let Some(removed) = tables.staging.remove(key) {
-            tables.total_bytes = tables.total_bytes.saturating_sub(removed.bytes.len());
+            let scope = (removed.principal, removed.session);
+            if let Some(usage) = tables.sessions.get_mut(&scope) {
+                usage.in_flight = usage.in_flight.saturating_sub(1);
+            }
+            release_staging_charge(&mut tables, &scope, removed.bytes.len());
         }
         Ok(resource_id.clone())
     }
+}
+
+fn release_staging_charge(
+    tables: &mut super::ArtifactTables,
+    scope: &(Principal, SessionId),
+    bytes: usize,
+) {
+    tables.total_bytes = tables.total_bytes.saturating_sub(bytes);
+    if let Some(usage) = tables.sessions.get_mut(scope) {
+        usage.bytes = usage.bytes.saturating_sub(bytes);
+    }
+    tables.prune_session(scope);
 }
 
 fn transfer_key(resource_id: &ResourceId) -> Result<&str, RuntimeError> {
@@ -202,6 +270,12 @@ impl ContentTransfer<NorthDomain> for ArtifactStore {
                         && is_transfer_resource_id(&ext.id) =>
                 {
                     self.abort(ctx.principal(), &ext.id)
+                }
+                (ResourceRef::Extension(ext), TransferChunk::Abort)
+                    if ext.kind.as_str() == ARTIFACT_EXTENSION_NAME
+                        && is_release_resource_id(&ext.id) =>
+                {
+                    self.release_by_resource(ctx.principal(), &ext.id)
                 }
                 _ => Err(RuntimeError::InvalidIdentifier),
             }

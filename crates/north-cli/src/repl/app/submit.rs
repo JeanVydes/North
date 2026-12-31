@@ -4,9 +4,10 @@ use super::commands;
 use crate::repl::client::ReplClient;
 use crate::repl::precedence::resolve_selection;
 use crate::repl::state::{
-    ActiveOverlay, MessageVisibility, ReplState, SubmissionPart, TranscriptEntry, TranscriptRole,
-    validate_attachments_for_binding,
+    ActiveOverlay, AttachmentStage, MessageVisibility, ReplState, SubmissionPart, TranscriptEntry,
+    TranscriptRole, prepare_attachments_for_upload,
 };
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 /// Processes the currently staged [`ComposerDraft`](crate::repl::state::ComposerDraft),
@@ -43,52 +44,50 @@ pub async fn handle_submit_draft(client: &mut Option<ReplClient>, state: &mut Re
         }
     };
     let snapshot_atts: Vec<_> = draft.attachments().into_iter().cloned().collect();
-    if let Err(err) = validate_attachments_for_binding(&snapshot_atts, &selection.binding) {
-        state.composer_restore_draft(draft);
-        state.overlay = ActiveOverlay::Notice {
-            title: "Attachment Rejected".to_owned(),
-            message: err.to_string(),
-        };
-        return;
-    }
-    for att in draft.attachments_mut() {
-        if let Err(err) = conn.upload_staged_attachment(att).await {
+    let payloads = match prepare_attachments_for_upload(&snapshot_atts, &selection.binding) {
+        Ok(list) => list,
+        Err(err) => {
+            state.composer_restore_draft(draft);
+            state.overlay = ActiveOverlay::Notice {
+                title: "Attachment Rejected".to_owned(),
+                message: err.to_string(),
+            };
+            return;
+        }
+    };
+    for (att, payload) in draft.attachments_mut().into_iter().zip(payloads) {
+        if let Some(verified) = payload
+            && let Err(err) = conn.upload_verified_attachment(att, &verified.bytes).await
+        {
             state.composer_restore_draft(draft);
             state.set_toast(format!("upload failed: {err}"));
             return;
         }
     }
     let parts = draft.to_submission_parts();
+    let uploaded_blobs: BTreeSet<String> = draft
+        .attachments()
+        .into_iter()
+        .filter_map(|att| match &att.stage {
+            AttachmentStage::Uploaded { blob_id } => Some(blob_id.clone()),
+            _ => None,
+        })
+        .collect();
     let delivery = state.config.session.delivery;
     match conn
         .submit_prompt_parts(&conv_id, &selection, &parts, delivery)
         .await
     {
         Ok(receipt) => {
-            draft.mark_attachments_persisted();
-            let mut summary = String::new();
-            for part in draft.to_submission_parts() {
-                match part {
-                    SubmissionPart::Text(t) => summary.push_str(&t),
-                    SubmissionPart::Attachment(item) => {
-                        if !summary.is_empty() && !summary.ends_with('\n') {
-                            summary.push(' ');
-                        }
-                        let _ = write!(
-                            summary,
-                            "[{} · {} · {}]",
-                            item.display_name(),
-                            item.mime,
-                            item.stage_label()
-                        );
-                    }
-                }
+            for hex in uploaded_blobs {
+                conn.release_uploaded_blob(&hex).await;
             }
+            draft.mark_attachments_persisted();
             state.push_entry(TranscriptEntry {
                 id: format!("user-{}", state.transcript.len()),
                 role: TranscriptRole::User,
                 visibility: MessageVisibility::UserVisible,
-                text: summary,
+                text: format_submitted_summary(&draft),
                 reasoning: Vec::new(),
                 tool_call_ids: Vec::new(),
             });
@@ -99,4 +98,26 @@ pub async fn handle_submit_draft(client: &mut Option<ReplClient>, state: &mut Re
             state.set_toast(format!("send failed: {err}"));
         }
     }
+}
+
+fn format_submitted_summary(draft: &crate::repl::state::ComposerDraft) -> String {
+    let mut summary = String::new();
+    for part in draft.to_submission_parts() {
+        match part {
+            SubmissionPart::Text(t) => summary.push_str(&t),
+            SubmissionPart::Attachment(item) => {
+                if !summary.is_empty() && !summary.ends_with('\n') {
+                    summary.push(' ');
+                }
+                let _ = write!(
+                    summary,
+                    "[{} · {} · {}]",
+                    item.display_name(),
+                    item.mime,
+                    item.stage_label()
+                );
+            }
+        }
+    }
+    summary
 }

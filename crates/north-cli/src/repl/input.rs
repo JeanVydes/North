@@ -103,8 +103,7 @@ pub fn handle_paste(state: &mut ReplState, text: &str) -> ReplAction {
 
 fn try_stage_dropped_file(state: &mut ReplState, raw: &str) -> bool {
     use crate::repl::precedence::resolve_selection;
-    use crate::repl::state::{detect_mime_with_path, stage_attachment};
-    use std::io::Read;
+    use crate::repl::state::{AttachmentValidationError, stage_attachment_file};
     use std::path::Path;
 
     let trimmed = raw.trim();
@@ -121,18 +120,7 @@ fn try_stage_dropped_file(state: &mut ReplState, raw: &str) -> bool {
         return false;
     }
     let path = Path::new(candidate);
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    let mut sample = [0u8; 4096];
-    let Ok(n) = std::fs::File::open(path).and_then(|mut f| f.read(&mut sample)) else {
-        return false;
-    };
-    let slice = sample.get(..n).unwrap_or(&[]);
-    if detect_mime_with_path(path, slice).is_none() {
+    if !path.is_file() {
         return false;
     }
     let active_binding = state
@@ -140,10 +128,8 @@ fn try_stage_dropped_file(state: &mut ReplState, raw: &str) -> bool {
         .as_ref()
         .and_then(|c| resolve_selection(&state.layers, c).ok())
         .map(|eff| eff.binding);
-    match stage_attachment(
+    match stage_attachment_file(
         path,
-        slice,
-        meta.len(),
         state.draft.attachments().len(),
         active_binding.as_ref(),
     ) {
@@ -156,10 +142,16 @@ fn try_stage_dropped_file(state: &mut ReplState, raw: &str) -> bool {
             );
             state.composer_insert_attachment(item);
             state.set_toast(msg);
+            true
         }
-        Err(err) => state.set_toast(err.to_string()),
+        Err(AttachmentValidationError::UnsupportedMime | AttachmentValidationError::Io { .. }) => {
+            false
+        }
+        Err(err) => {
+            state.set_toast(err.to_string());
+            true
+        }
     }
-    true
 }
 
 fn active_context(state: &ReplState) -> KeyContext {

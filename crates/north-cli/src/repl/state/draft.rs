@@ -202,6 +202,27 @@ impl ComposerDraft {
         self.selection_anchor = None;
     }
 
+    /// Resets any `Uploaded` chip matching `blob_id` inside undo/redo history back to `Staged`
+    /// so undoing deletion of a released temporary blob re-uploads cleanly on next submit.
+    pub fn reset_uploaded_blob_in_history(&mut self, blob_id: &str) {
+        let reset = |stack: &mut Vec<DraftSnapshot>| {
+            for snap in stack.iter_mut() {
+                for seg in &mut snap.segments {
+                    if let DraftSegment::Chip(ComposerChip {
+                        kind: ChipKind::Attachment(item),
+                        ..
+                    }) = seg
+                        && matches!(&item.stage, super::AttachmentStage::Uploaded { blob_id: id } if id == blob_id)
+                    {
+                        item.stage = super::AttachmentStage::Staged;
+                    }
+                }
+            }
+        };
+        reset(&mut self.undo_stack);
+        reset(&mut self.redo_stack);
+    }
+
     /// Takes the draft contents, leaving an empty draft behind.
     #[must_use]
     pub fn take(&mut self) -> Self {

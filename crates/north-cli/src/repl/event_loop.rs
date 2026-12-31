@@ -172,9 +172,28 @@ async fn apply_action(
     last_observe: &mut Instant,
     dirty: &mut bool,
 ) {
+    if matches!(action, ReplAction::Redraw) {
+        *dirty = true;
+    } else if !matches!(action, ReplAction::None) {
+        dispatch_action(action, client, state, config_path, last_observe, dirty).await;
+        if let Some(conn) = client.as_mut() {
+            for hex in std::mem::take(&mut state.pending_blob_releases) {
+                conn.release_uploaded_blob(&hex).await;
+            }
+        }
+    }
+}
+
+async fn dispatch_action(
+    action: ReplAction,
+    client: &mut Option<ReplClient>,
+    state: &mut ReplState,
+    config_path: &Path,
+    last_observe: &mut Instant,
+    dirty: &mut bool,
+) {
     match action {
-        ReplAction::None => {}
-        ReplAction::Redraw => *dirty = true,
+        ReplAction::None | ReplAction::Redraw => {}
         ReplAction::Submit(line) => {
             state.record_history(&line);
             handle_submit(client, state, config_path, &line).await;

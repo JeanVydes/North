@@ -103,6 +103,27 @@ impl<C: Carrier<NorthDomain>, K: ClientClock> NorthClient<C, K> {
         Ok(())
     }
 
+    /// Releases this session's ownership of a finalized temporary artifact blob.
+    ///
+    /// Underlying bytes are evicted on the server only when no other session or
+    /// host pin retains the same content-addressed digest.
+    ///
+    /// # Errors
+    /// As for [`Self::send_transfer_chunk`] or [`ClientCoreError::NotAttached`].
+    pub async fn release_artifact(
+        &mut self,
+        artifact: ArtifactId,
+    ) -> Result<(), ClientCoreError<C::Error>> {
+        let session = self.require_attachment()?.session.clone();
+        let resource = artifact
+            .to_release_resource_ref(&session)
+            .map_err(|_| ClientCoreError::Protocol("invalid artifact release resource id"))?;
+        let _ = self
+            .send_transfer_chunk(resource, 0, TransferChunk::Abort)
+            .await?;
+        Ok(())
+    }
+
     /// Uploads `bytes` in bounded chunks over the active session's negotiated
     /// `content_transfer` capability, aborting the staging transfer on failure.
     ///

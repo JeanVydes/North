@@ -4,6 +4,7 @@ use super::attachments_mime::{
     detect_mime_from_bytes, detect_mime_with_path, validate_item_against_binding,
 };
 use crate::repl::precedence::CatalogBinding;
+use north_domain::ArtifactId;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -68,6 +69,8 @@ pub struct AttachmentItem {
     pub mime: &'static str,
     /// Exact byte size.
     pub bytes: u64,
+    /// Canonical 64-char SHA-256 hex digest captured at staging time.
+    pub digest: String,
     /// Current upload stage.
     pub stage: AttachmentStage,
 }
@@ -159,6 +162,22 @@ pub enum AttachmentValidationError {
         /// Model's declared count limit.
         max_count: u32,
     },
+    /// I/O error while opening or reading an attachment file.
+    #[error("cannot read attachment '{path}': {detail}")]
+    Io {
+        /// Source file path.
+        path: String,
+        /// Human-readable OS error.
+        detail: String,
+    },
+    /// File changed size, MIME type, modality, or content digest after staging.
+    #[error("attachment '{name}' changed since staging: {detail}")]
+    ModifiedSinceStaged {
+        /// Display name of the staged attachment.
+        name: String,
+        /// Concrete mismatch detail.
+        detail: String,
+    },
 }
 
 /// Validates and stages a file attachment against limits and effective model capabilities.
@@ -167,7 +186,7 @@ pub enum AttachmentValidationError {
 /// Returns [`AttachmentValidationError`] when count, size, MIME, or capability checks fail.
 pub fn stage_attachment(
     path: &Path,
-    header: &[u8],
+    content: &[u8],
     bytes: u64,
     current_count: usize,
     active_binding: Option<&CatalogBinding>,
@@ -182,13 +201,15 @@ pub fn stage_attachment(
         return Err(AttachmentValidationError::TooLarge { bytes });
     }
     let (kind, mime) =
-        detect_mime_with_path(path, header).ok_or(AttachmentValidationError::UnsupportedMime)?;
+        detect_mime_with_path(path, content).ok_or(AttachmentValidationError::UnsupportedMime)?;
+    let digest = ArtifactId::of(content).to_string();
     let item = AttachmentItem {
         path: path.to_path_buf(),
         source: AttachmentSource::File(path.to_path_buf()),
         kind,
         mime,
         bytes,
+        digest,
         stage: AttachmentStage::Staged,
     };
     if let Some(binding) = active_binding {
@@ -219,6 +240,7 @@ pub fn stage_attachment_bytes(
     }
     let (kind, mime) =
         detect_mime_from_bytes(name, &data).ok_or(AttachmentValidationError::UnsupportedMime)?;
+    let digest = ArtifactId::of(&data).to_string();
     let item = AttachmentItem {
         path: PathBuf::from(name),
         source: AttachmentSource::Bytes {
@@ -228,6 +250,7 @@ pub fn stage_attachment_bytes(
         kind,
         mime,
         bytes,
+        digest,
         stage: AttachmentStage::Staged,
     };
     if let Some(binding) = active_binding {
