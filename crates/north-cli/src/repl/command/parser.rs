@@ -46,6 +46,21 @@ pub enum SlashCommand {
     ThemeSet(String),
     /// Clear the local display viewport without mutating server history.
     Clear,
+    /// List authorized jobs in the active session via `north.jobs.query`.
+    JobsList,
+    /// Inspect one authorized job and preview its output.
+    JobInspect(String),
+    /// Wait for a job to settle (with optional timeout in ms).
+    JobWait {
+        /// Target job ID or unique prefix.
+        id: String,
+        /// Optional bounded wait duration in milliseconds.
+        timeout_ms: Option<u64>,
+    },
+    /// Cancel a running job via `north.jobs.control`.
+    JobKill(String),
+    /// Detach a running foreground job into background mode.
+    JobDetach(String),
     /// Show help overlay.
     Help,
     /// Exit the REPL cleanly.
@@ -198,6 +213,11 @@ pub fn parse_slash_command(input: &str) -> Result<Option<SlashCommand>, CommandP
             }
         }
         "/clear" => no_args(&lower, rest, SlashCommand::Clear)?,
+        "/jobs" => no_args(&lower, rest, SlashCommand::JobsList)?,
+        "/job" => single_arg(&lower, rest, "expected a job id").map(SlashCommand::JobInspect)?,
+        "/kill" => single_arg(&lower, rest, "expected a job id").map(SlashCommand::JobKill)?,
+        "/bg" => single_arg(&lower, rest, "expected a job id").map(SlashCommand::JobDetach)?,
+        "/fg" | "/wait" => parse_wait(&lower, rest)?,
         "/help" => no_args(&lower, rest, SlashCommand::Help)?,
         "/exit" | "/quit" => no_args(&lower, rest, SlashCommand::Exit)?,
         _ => return Err(CommandParseError::Unknown { command: lower }),
@@ -214,4 +234,45 @@ fn no_args(cmd: &str, rest: &str, value: SlashCommand) -> Result<SlashCommand, C
             reason: "this command takes no arguments",
         })
     }
+}
+
+fn single_arg(cmd: &str, rest: &str, reason: &'static str) -> Result<String, CommandParseError> {
+    if !rest.is_empty() && !rest.chars().any(char::is_whitespace) {
+        Ok(rest.to_owned())
+    } else {
+        Err(CommandParseError::InvalidArgs {
+            command: cmd.to_owned(),
+            reason,
+        })
+    }
+}
+
+fn parse_wait(cmd: &str, rest: &str) -> Result<SlashCommand, CommandParseError> {
+    let mut parts = rest.split_whitespace();
+    let Some(id) = parts.next() else {
+        return Err(CommandParseError::InvalidArgs {
+            command: cmd.to_owned(),
+            reason: "expected a job id and optional timeout_ms",
+        });
+    };
+    let timeout_ms = match parts.next() {
+        None => None,
+        Some(raw) => Some(
+            raw.parse::<u64>()
+                .map_err(|_| CommandParseError::InvalidArgs {
+                    command: cmd.to_owned(),
+                    reason: "timeout_ms must be an unsigned integer",
+                })?,
+        ),
+    };
+    if parts.next().is_some() {
+        return Err(CommandParseError::InvalidArgs {
+            command: cmd.to_owned(),
+            reason: "expected at most two arguments",
+        });
+    }
+    Ok(SlashCommand::JobWait {
+        id: id.to_owned(),
+        timeout_ms,
+    })
 }

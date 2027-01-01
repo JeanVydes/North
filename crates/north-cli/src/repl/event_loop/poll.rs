@@ -1,7 +1,7 @@
 //! Concurrent multi-tab execution observation and idle detached-job polling.
 
 use crate::repl::client::{ReplClient, ReplClientError, apply_observe_page};
-use crate::repl::state::{ActiveExecutionState, BackgroundJobView, ReplState};
+use crate::repl::state::{ActiveExecutionState, JobSummary, ReplState};
 use std::collections::BTreeSet;
 
 const MAX_OBSERVE_ERRORS: u8 = 5;
@@ -63,8 +63,8 @@ async fn poll_active_slot(
                     let _ = conn.sync_conversation(state, &conv_id, replace).await;
                 }
                 if state.execution.is_none() {
-                    if let Ok(jobs) = conn.list_shell_jobs(16).await {
-                        state.shell_jobs = jobs;
+                    if let Ok(jobs) = conn.list_jobs(Some(16), false).await {
+                        state.jobs = jobs;
                     }
                     if let Some(conv_id) = state.conversation.conversation_id.clone()
                         && let Ok(Some(next_id)) = conn.active_execution(&conv_id).await
@@ -102,29 +102,26 @@ async fn poll_active_slot(
     }
 }
 
-fn changed_job_call_ids(
-    prev: &[BackgroundJobView],
-    next: &[BackgroundJobView],
-) -> BTreeSet<String> {
+fn changed_job_call_ids(prev: &[JobSummary], next: &[JobSummary]) -> BTreeSet<String> {
     let mut changed = BTreeSet::new();
     for job in prev {
         if !next.contains(job)
             && let Some(cid) = &job.call_id
         {
-            changed.insert(cid.clone());
+            changed.insert(cid.to_string());
         }
     }
     for job in next {
         if !prev.contains(job)
             && let Some(cid) = &job.call_id
         {
-            changed.insert(cid.clone());
+            changed.insert(cid.to_string());
         }
     }
     changed
 }
 
-/// Polls read-only host state while idle across open tabs so detached shell jobs
+/// Polls read-only host state while idle across open tabs so detached jobs
 /// and extension-initiated turns surface automatically without user input.
 pub(super) async fn poll_idle_background(
     client: &mut Option<ReplClient>,
@@ -139,16 +136,16 @@ pub(super) async fn poll_idle_background(
     {
         if let Ok(Some(exec_id)) = conn.active_execution(&conv_id).await {
             state.execution = Some(ActiveExecutionState::new(exec_id));
-            if let Ok(jobs) = conn.list_shell_jobs(16).await {
-                state.shell_jobs = jobs;
+            if let Ok(jobs) = conn.list_jobs(Some(16), false).await {
+                state.jobs = jobs;
             }
             let _ = conn.sync_conversation(state, &conv_id, false).await;
             changed = true;
-        } else if let Ok(jobs) = conn.list_shell_jobs(16).await
-            && jobs != state.shell_jobs
+        } else if let Ok(jobs) = conn.list_jobs(Some(16), false).await
+            && jobs != state.jobs
         {
-            let changed_calls = changed_job_call_ids(&state.shell_jobs, &jobs);
-            state.shell_jobs = jobs;
+            let changed_calls = changed_job_call_ids(&state.jobs, &jobs);
+            state.jobs = jobs;
             let _ = conn.sync_conversation(state, &conv_id, true).await;
             changed = true;
             if !changed_calls.is_empty() {

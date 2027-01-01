@@ -161,30 +161,3 @@ pub struct CompactionResult {
 pub(super) struct CompactionStatusWire {
     pub(super) compactions_applied: u64,
 }
-
-/// Wire response for `north.shell.query@0.1.0`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct ShellQueryResponse {
-    /// Returned shell job summaries.
-    #[serde(default)]
-    pub jobs: Vec<ShellJobWire>,
-}
-
-/// One shell job summary from `north.shell.query@0.1.0`.
-#[derive(Clone, Debug, Deserialize)]
-pub struct ShellJobWire {
-    /// Job ID.
-    pub job_id: String,
-    /// Optional correlated `CallId`.
-    #[serde(default)]
-    pub call_id: Option<String>,
-    /// Bounded command text.
-    #[serde(default)]
-    pub command: String,
-    /// Lifecycle phase string.
-    #[serde(default)]
-    pub phase: String,
-    /// Execution mode (`pipes` / `pty`).
-    #[serde(default)]
-    pub mode: Option<String>,
-}

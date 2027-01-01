@@ -6,6 +6,7 @@ mod encoding;
 mod exposure;
 mod identity;
 mod interaction;
+pub mod jobs;
 mod message;
 
 pub use raep_types::{

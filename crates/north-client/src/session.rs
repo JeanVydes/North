@@ -1,6 +1,7 @@
 //! High-level, presentation-agnostic North client session over RAEP 3.0.
 
 mod io;
+mod jobs;
 mod lifecycle;
 mod ops;
 mod transfer;
