@@ -11,10 +11,10 @@ use north_domain::{
     ContractVersion, ExtensionName, OperationContractId, ResourceRef, Scope, SessionId,
     StandardScope,
 };
+use north_operation_api::ScopeCheck;
 use north_operation_api::jobs::{
     JobScope, JobsError, JobsProvider, jobs_control_source, jobs_query_source,
 };
-use north_operation_api::ScopeCheck;
 use raep_types::{Principal, SubjectId};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
