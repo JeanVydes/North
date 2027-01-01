@@ -1,7 +1,7 @@
 //! Pure rounded tool card boxes (with inline diff preview) and background shell job strip.
 
 use super::paint::spinner_frame;
-use crate::repl::state::{BackgroundJobView, ToolCardState, ToolCardStatus};
+use crate::repl::state::{JobLifecycle, JobStatus, JobSummary, ToolCardState, ToolCardStatus};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use terminalui::Theme;
@@ -235,21 +235,28 @@ fn push_body_line(
     ]));
 }
 
-/// Renders compact background shell jobs reported by `north.shell.query`.
+/// Renders compact active jobs reported by `north.jobs.query@0.1.0`.
 #[must_use]
 pub(super) fn render_jobs_lines(
-    jobs: &[BackgroundJobView],
+    jobs: &[JobSummary],
     width: u16,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     for job in jobs.iter().take(4) {
-        let mode = if job.is_pty { "pty" } else { "pipe" };
+        let mode = match job.lifecycle {
+            JobLifecycle::Foreground => "fg",
+            JobLifecycle::Background => "bg",
+            JobLifecycle::Detached => "detached",
+        };
+        let status = match job.status {
+            JobStatus::Running => "running",
+            JobStatus::Cancelling => "cancelling",
+            JobStatus::Finished => "finished",
+        };
+        let interactive = if job.interactive { "/interactive" } else { "" };
         let text = clip_cells(
-            &format!(
-                "⚙ bg {} [{mode}/{}] {}",
-                job.job_id, job.status, job.command
-            ),
+            &format!("⚙ {mode} {} [{status}{interactive}] {}", job.id, job.label),
             usize::from(width),
         );
         out.push(Line::from(Span::styled(

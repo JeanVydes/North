@@ -63,7 +63,7 @@ pub struct ToolCardState {
     pub old_text: Option<String>,
     /// Optional new text for `edit` diff overlay.
     pub new_text: Option<String>,
-    /// Optional background job ID returned by `north.shell`.
+    /// Optional correlated job ID reported by the host.
     pub job_id: Option<String>,
     /// Whether this card is expanded in the transcript.
     pub expanded: bool,
@@ -95,19 +95,4 @@ impl ToolCardState {
         }
         self.output.push(ToolStreamLine { is_stderr, text });
     }
-}
-
-/// Summary of one background shell job from `north.shell.query`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BackgroundJobView {
-    /// Stable shell job identifier.
-    pub job_id: String,
-    /// Originating `CallId`, when correlated.
-    pub call_id: Option<String>,
-    /// Bounded command text.
-    pub command: String,
-    /// Job status string (`running`, `completed`, `failed`, etc.).
-    pub status: String,
-    /// Whether this job uses PTY mode.
-    pub is_pty: bool,
 }

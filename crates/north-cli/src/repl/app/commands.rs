@@ -168,6 +168,13 @@ pub(super) async fn handle_command(
             open_conversation_by_id(client, state, &target).await;
         }
         SlashCommand::Compact => run_compact(client, state).await,
+        SlashCommand::JobsList => super::jobs::handle_list_jobs(client, state).await,
+        SlashCommand::JobInspect(id) => super::jobs::handle_inspect_job(client, state, &id).await,
+        SlashCommand::JobWait { id, timeout_ms } => {
+            super::jobs::handle_wait_job(client, state, &id, timeout_ms).await;
+        }
+        SlashCommand::JobKill(id) => super::jobs::handle_kill_job(client, state, &id).await,
+        SlashCommand::JobDetach(id) => super::jobs::handle_detach_job(client, state, &id).await,
     }
 }
 

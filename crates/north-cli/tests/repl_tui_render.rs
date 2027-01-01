@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use north_cli::repl::config::ReplConfig;
 use north_cli::repl::input::{ReplAction, handle_key};
 use north_cli::repl::state::{
-    ActiveExecutionState, ActiveOverlay, BackgroundJobView, BudgetConfidenceView,
+    ActiveExecutionState, ActiveOverlay, BudgetConfidenceView, JobLifecycle, JobStatus, JobSummary,
     MessageVisibility, ReplState, SessionStatus, ToolCardState, ToolCardStatus, TranscriptEntry,
     TranscriptRole,
 };
@@ -59,19 +59,26 @@ fn populated_state() -> ReplState {
     exec.push_text_delta("streaming **reply**");
     state.execution = Some(exec);
 
-    let mut card = ToolCardState::new("c1".to_owned(), "shell".to_owned());
+    let call_id = north_domain::CallId::new();
+    let mut card = ToolCardState::new(call_id.to_string(), "shell".to_owned());
     "cargo test".clone_into(&mut card.summary);
     card.status = ToolCardStatus::Completed;
     card.duration_ms = Some(150);
     card.push_output(false, "test result: ok\n".to_owned());
-    state.tools.insert("c1".to_owned(), card);
+    state.tools.insert(call_id.to_string(), card);
 
-    state.shell_jobs.push(BackgroundJobView {
-        job_id: "j7".to_owned(),
-        call_id: Some("c1".to_owned()),
-        command: "tail -f app.log".to_owned(),
-        status: "running".to_owned(),
-        is_pty: true,
+    state.jobs.push(JobSummary {
+        id: north_domain::jobs::JobId::generate(),
+        execution_id: None,
+        call_id: Some(call_id),
+        label: "tail -f app.log".to_owned(),
+        lifecycle: JobLifecycle::Background,
+        status: JobStatus::Running,
+        outcome: None,
+        elapsed_ms: 42,
+        output_bytes: 128,
+        output_truncated: false,
+        interactive: true,
     });
     state.budget.apply(
         4_000,

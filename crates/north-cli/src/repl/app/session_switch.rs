@@ -12,7 +12,7 @@ fn seeded_limit(state: &ReplState) -> Option<u64> {
         .and_then(|eff| eff.binding.max_context)
 }
 
-/// Hydrates catalog, conversation list, initial tab, compaction count, and shell jobs.
+/// Hydrates catalog, conversation list, initial tab, compaction count, and active jobs.
 pub(super) async fn hydrate_session(
     client: &mut ReplClient,
     state: &mut ReplState,
@@ -69,8 +69,8 @@ pub(super) async fn hydrate_session(
     if let Ok(count) = client.compaction_status().await {
         state.conversation.compactions_applied = count;
     }
-    if let Ok(jobs) = client.list_shell_jobs(16).await {
-        state.shell_jobs = jobs;
+    if let Ok(jobs) = client.list_jobs(Some(16), false).await {
+        state.jobs = jobs;
     }
 }
 

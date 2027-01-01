@@ -126,17 +126,17 @@ pub(super) fn render_transcript(
     }
 
     let active_jobs: Vec<_> = state
-        .shell_jobs
+        .jobs
         .iter()
         .filter(|job| {
             let live = matches!(
-                job.status.to_ascii_lowercase().as_str(),
-                "running_attached" | "running_detached" | "running" | "started" | "detaching"
+                job.status,
+                crate::repl::state::JobStatus::Running | crate::repl::state::JobStatus::Cancelling
             );
             let owned = job
                 .call_id
-                .as_deref()
-                .is_some_and(|cid| state.tools.contains_key(cid));
+                .as_ref()
+                .is_some_and(|cid| state.tools.contains_key(&cid.to_string()));
             live && owned
         })
         .cloned()

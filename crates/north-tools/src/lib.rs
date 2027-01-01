@@ -8,6 +8,7 @@
 
 mod adapter;
 pub mod composition;
+pub mod context_scope;
 pub mod contribution;
 pub mod discovery;
 pub mod error;

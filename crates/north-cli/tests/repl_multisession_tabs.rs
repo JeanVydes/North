@@ -8,8 +8,8 @@ use north_cli::repl::command::suggest_arguments_with_conversations;
 use north_cli::repl::config::{ReplConfig, UiConfig};
 use north_cli::repl::input::{ReplAction, handle_key, handle_mouse};
 use north_cli::repl::state::{
-    ActiveExecutionState, BackgroundJobView, ConversationSummary, MessageVisibility, ReplState,
-    SessionStatus, TranscriptEntry, TranscriptRole,
+    ActiveExecutionState, ConversationSummary, JobLifecycle, JobOutcome, JobStatus, JobSummary,
+    MessageVisibility, ReplState, SessionStatus, TranscriptEntry, TranscriptRole,
 };
 use north_cli::repl::ui::{ClickTarget, render_state_interactive};
 use ratatui::buffer::Buffer;
@@ -166,40 +166,63 @@ fn multisession_tabs_preserve_history_drafts_and_background_streams()
 }
 
 #[test]
-fn shell_jobs_are_scoped_to_active_tab_and_active_status() {
+fn jobs_are_scoped_to_active_tab_and_active_status() {
     let mut state = ReplState::new(ReplConfig::default());
     state.conversation.status = SessionStatus::Connected;
-    let _ = state.ensure_tool_card("owned-call".to_owned(), "shell".to_owned());
-    state.shell_jobs = vec![
-        BackgroundJobView {
-            job_id: "JOB_OWNED_LIVE".to_owned(),
-            call_id: Some("owned-call".to_owned()),
-            command: "sleep 10".to_owned(),
-            status: "running".to_owned(),
-            is_pty: false,
+    let owned_call = north_domain::CallId::new();
+    let foreign_call = north_domain::CallId::new();
+    let _ = state.ensure_tool_card(owned_call.to_string(), "shell".to_owned());
+    let live_id = north_domain::jobs::JobId::generate();
+    let other_id = north_domain::jobs::JobId::generate();
+    let done_id = north_domain::jobs::JobId::generate();
+    state.jobs = vec![
+        JobSummary {
+            id: live_id,
+            execution_id: None,
+            call_id: Some(owned_call),
+            label: "sleep 10".to_owned(),
+            lifecycle: JobLifecycle::Background,
+            status: JobStatus::Running,
+            outcome: None,
+            elapsed_ms: 10,
+            output_bytes: 0,
+            output_truncated: false,
+            interactive: false,
         },
-        BackgroundJobView {
-            job_id: "JOB_OTHER_SESSION".to_owned(),
-            call_id: Some("foreign-call".to_owned()),
-            command: "echo hi".to_owned(),
-            status: "running".to_owned(),
-            is_pty: false,
+        JobSummary {
+            id: other_id,
+            execution_id: None,
+            call_id: Some(foreign_call),
+            label: "echo hi".to_owned(),
+            lifecycle: JobLifecycle::Background,
+            status: JobStatus::Running,
+            outcome: None,
+            elapsed_ms: 10,
+            output_bytes: 0,
+            output_truncated: false,
+            interactive: false,
         },
-        BackgroundJobView {
-            job_id: "JOB_FINISHED".to_owned(),
-            call_id: Some("owned-call".to_owned()),
-            command: "ls".to_owned(),
-            status: "completed".to_owned(),
-            is_pty: false,
+        JobSummary {
+            id: done_id,
+            execution_id: None,
+            call_id: Some(owned_call),
+            label: "ls".to_owned(),
+            lifecycle: JobLifecycle::Background,
+            status: JobStatus::Finished,
+            outcome: Some(JobOutcome::Succeeded),
+            elapsed_ms: 5,
+            output_bytes: 12,
+            output_truncated: false,
+            interactive: false,
         },
     ];
     let area = Rect::new(0, 0, 120, 24);
     let mut buf = Buffer::empty(area);
     render_state_interactive(&mut state, area, &mut buf);
     let text = buffer_text(&buf);
-    assert!(text.contains("JOB_OWNED_LIVE"));
-    assert!(!text.contains("JOB_OTHER_SESSION"));
-    assert!(!text.contains("JOB_FINISHED"));
+    assert!(text.contains(&live_id.to_string()));
+    assert!(!text.contains(&other_id.to_string()));
+    assert!(!text.contains(&done_id.to_string()));
 }
 
 #[test]

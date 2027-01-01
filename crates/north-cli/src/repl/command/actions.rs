@@ -16,7 +16,10 @@ pub struct CommandCatalogItem {
 /// Canonical ordered list of supported REPL slash commands.
 #[must_use]
 pub const fn command_items() -> &'static [CommandCatalogItem] {
-    &[
+    COMMAND_ITEMS
+}
+
+const COMMAND_ITEMS: &[CommandCatalogItem] = &[
         CommandCatalogItem {
             name: "/session",
             usage: "/session [new | <session-id>]",
@@ -78,6 +81,36 @@ pub const fn command_items() -> &'static [CommandCatalogItem] {
             summary: "Clear the local transcript viewport (keeps host history)",
         },
         CommandCatalogItem {
+            name: "/jobs",
+            usage: "/jobs",
+            summary: "List authorized jobs in the active session",
+        },
+        CommandCatalogItem {
+            name: "/job",
+            usage: "/job <id>",
+            summary: "Inspect one authorized job and preview its output",
+        },
+        CommandCatalogItem {
+            name: "/wait",
+            usage: "/wait <id> [timeout_ms]",
+            summary: "Wait for an authorized job to finish",
+        },
+        CommandCatalogItem {
+            name: "/kill",
+            usage: "/kill <id>",
+            summary: "Request cancellation of an authorized job",
+        },
+        CommandCatalogItem {
+            name: "/bg",
+            usage: "/bg <id>",
+            summary: "Detach a foreground job into background execution",
+        },
+        CommandCatalogItem {
+            name: "/fg",
+            usage: "/fg <id> [timeout_ms]",
+            summary: "Wait in the foreground for a background job",
+        },
+        CommandCatalogItem {
             name: "/help",
             usage: "/help",
             summary: "Show slash commands and keybindings",
@@ -87,5 +120,4 @@ pub const fn command_items() -> &'static [CommandCatalogItem] {
             usage: "/exit",
             summary: "Exit the REPL cleanly",
         },
-    ]
-}
+    ];

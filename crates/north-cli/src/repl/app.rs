@@ -1,6 +1,7 @@
 //! High-level REPL controller orchestrating config, precedence, commands, and `ReplClient`.
 
 mod commands;
+mod jobs;
 mod session_switch;
 mod submit;
 

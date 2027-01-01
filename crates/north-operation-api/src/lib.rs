@@ -12,6 +12,7 @@ pub mod artifact_access;
 mod behavior;
 mod contribution;
 mod error;
+pub mod jobs;
 mod registrar;
 pub mod session_binding;
 

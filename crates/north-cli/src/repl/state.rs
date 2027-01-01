@@ -30,8 +30,9 @@ pub use draft::{
     SubmissionPart, TEXT_CHIP_THRESHOLD,
 };
 pub use execution::{ActiveExecutionState, ExecutionPhaseView, LiveStep, ReasoningBlock};
+pub use north_domain::jobs::{JobLifecycle, JobOutcome, JobStatus, JobSummary};
 pub use tab::{ConversationSummary, ConversationTab};
-pub use tools::{BackgroundJobView, ToolCardState, ToolCardStatus, ToolStreamLine};
+pub use tools::{ToolCardState, ToolCardStatus, ToolStreamLine};
 pub use transcript::{MessageVisibility, TranscriptEntry, TranscriptRole};
 
 use crate::repl::command::Suggestion;
@@ -110,8 +111,8 @@ pub struct ReplState {
     pub tool_order: Vec<String>,
     /// Latest rendered mouse hit-test map and composer cursor coordinates.
     pub hit_map: crate::repl::ui::UiHitMap,
-    /// Tracked background shell jobs from `north.shell.query`.
-    pub shell_jobs: Vec<BackgroundJobView>,
+    /// Authorized supervised jobs observed via `north.jobs.query@0.1.0`.
+    pub jobs: Vec<JobSummary>,
     /// Latest context token budget observation.
     pub budget: ContextBudgetState,
     /// Staged multimodal attachments awaiting send.
@@ -205,7 +206,7 @@ impl ReplState {
             tools: BTreeMap::new(),
             tool_order: Vec::new(),
             hit_map: crate::repl::ui::UiHitMap::default(),
-            shell_jobs: Vec::new(),
+            jobs: Vec::new(),
             budget: ContextBudgetState::default(),
             attachments: Vec::new(),
             draft: ComposerDraft::new(),
